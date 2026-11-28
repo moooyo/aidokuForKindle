@@ -220,6 +220,11 @@ states, not raw frames, traces, device identities or lease credentials.
 
 ## Choose the next experiment from a valid sample
 
+The [startup portrait phase probe](PORTRAIT_PHASES.md) separates the large
+pre-display calibration interval from its reader admission and retirement.
+It is an isolated, opt-in overlay, independent of the parked optical A/B.
+It does not change the ordinary-card entry or qualify an ink endpoint.
+
 The post-release analyzer first validates the ordinary visit, matching worker,
 GUI and waiter, input bracket, scoped markers, native exit and restoration,
 framebuffer envelope and the unique loading observation. Report the preparation

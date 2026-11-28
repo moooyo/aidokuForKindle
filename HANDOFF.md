@@ -21,7 +21,7 @@ Do not reopen the original workspaces, replay the retired readback, reconstruct
 ownership, fill in a release receipt, or backfill the old cohort. WeRead is an
 off-device comparison only. No past handback proves current availability.
 
-**Next gate: [external video calibration](docs/review/startup-stock-admission-20261127/OPTICAL.md).** Keep the ordinary native Library card and do not
+**For the parked optical A/B: [external video calibration](docs/review/startup-stock-admission-20261127/OPTICAL.md).** Keep the ordinary native Library card and do not
 time a managed foreground launch. The optical interval ends at the visible
 usable Aidoku Library and subtracts only the actual loading screen's visible
 interval. The historical XTEST press/release bracket alone was about 52–54 ms;
@@ -63,6 +63,19 @@ calibration has run.
 3. If the measured bound cannot resolve the predeclared tens-of-milliseconds
    comparison, park B. Otherwise start a **new**, balanced optical cohort.
    Keep SEND and observer stages as diagnostics, never the promotion metric.
+
+**Independent next bottleneck: the [startup portrait phase probe](docs/review/startup-stock-admission-20261127/PORTRAIT_PHASES.md).** The accepted ordinary-card
+visit bounded this pre-display interval at 530–550 ms. An off-device-only
+source overlay separates reader authorization, Rust queries and sensor reads,
+record publication, helper exit, outer done acceptance, and reader retirement.
+[Host and firmware verification](docs/review/startup-stock-admission-20261127/evidence/portrait-phase-firmware-20261128.json)
+passed 28 checks and one visit per 5.20.1 guest (Scribe shell, PW6 C
+supervisor). Both guests took the no-sensor path. The guest entry is the
+managed Library waiter, not a stock card click. The pre-read segment and the
+no-sensor observation were larger leads than the rename in both guests. Do
+not move orientation reads across sensor descriptor release, switch the
+supervisor on this evidence, or infer a physical saving. The daily install
+and optical hold are unchanged.
 
 **Do not rerun initialized-Library direct-frame feasibility.** Metadata
 completion missed the latest loading draw start by 379.755 ms on Scribe and
