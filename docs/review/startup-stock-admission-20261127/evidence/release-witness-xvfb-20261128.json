@@ -1,0 +1,33 @@
+{
+  "date": "2026-11-28",
+  "host": "test-env",
+  "display": "Isolated 1860x2480 Xvfb with no TCP listener",
+  "input": "Retained guarded paired ARM XTEST fixture; synthetic card artwork and footer, not a live locator",
+  "checks_passed": 7,
+  "runtime_phase": "24 blocks with one trial per arm and rotating order; no replacement trials",
+  "arms": {
+    "control": {"trials": 24, "helper_refusals": 0},
+    "record_only": {"trials": 24, "helper_refusals": 0},
+    "query_pointer_only": {"trials": 24, "helper_refusals": 11},
+    "record_and_query_pointer": {"trials": 24, "helper_refusals": 9}
+  },
+  "recipient_received_one_matching_press_and_release_per_runtime_trial": true,
+  "point_samples_per_second_nominal": 1000,
+  "accepted_receipts_with_record_and_query_pointer": 15,
+  "paired_helper_envelope_us_in_accepted_receipts": [50015, 51055],
+  "causal_release_bound_width_us": {"min": 1175, "median": 1221, "max": 1449},
+  "software_bound_budget_us": 4000,
+  "causal_bound_passes_in_accepted_receipts": 15,
+  "ambiguous_or_missing_button_or_helper_evidence_rejected": true,
+  "slow_poll_does_not_narrow_the_interval": true,
+  "unchanged_card_guard_still_refuses_before_input": true,
+  "record_arrival_or_nominal_press_delay_used_as_release": false,
+  "disposition": "Reject concurrent pointer polling for a real timing visit; keep RECORD-only as a bench event-source candidate",
+  "helper_refusal_low_level_cause_identified": false,
+  "scribe_firmware_record_and_clock_verified": false,
+  "external_light_or_camera_qualified": false,
+  "physical_access": false,
+  "device_operation_lock_acquired": false,
+  "ready_notice_announced": false,
+  "production_input_or_launcher_changed": false
+}

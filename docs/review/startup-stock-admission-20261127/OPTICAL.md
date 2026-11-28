@@ -10,13 +10,13 @@ first-generation cleanup candidate (B) stays off the installed control until
 there is a qualifying optical comparison. The old digital cohort is closed;
 no visit or capture from it can be used as a new guard or optical sample.
 
-The v4 diagnostic operator and synthetic optical timing checks have passed on
-`test-env`. They do not qualify a real camera or event witness. No video
-capture device or `ffprobe` was available on the checked Linux host or its
-isolated toolchain; no calibrated external capture path has been supplied.
-There is consequently **no ready notice and no physical calibration result**.
-Complete the capture and witness preflight below before requesting the shared
-Scribe. Do not book the device while resolving either prerequisite.
+The v4 diagnostic operator, synthetic optical timing checks, and an isolated
+release-witness replay have passed on `test-env`. The witness replay identified
+an event-source candidate, **not** a qualified timing method. No video capture
+device or `ffprobe` was available on the checked Linux host or its isolated
+toolchain. There is **no ready notice and no physical calibration result**.
+Complete both capture and witness preflight before requesting the shared
+Scribe. Do not book it while resolving either prerequisite.
 
 ## Capture and trigger preflight (no Kindle access)
 
@@ -56,8 +56,54 @@ Scribe. Do not book the device while resolving either prerequisite.
   including delayed/missing replies, unrelated or duplicate button events, and
   a slow recording. Require a supported passive event interface for the real
   firmware; an unavailable interface or unbound cue is a stop, not permission
-  to instrument the card or substitute a different entry. No listener or
-  reference-light hardware is qualified by the current software fixtures.
+  to instrument the card or substitute a different entry. The Xvfb result
+  below qualifies neither a Scribe listener nor a reference-light device.
+
+## Release-witness bench result
+
+The [test-env replay](evidence/release-witness-xvfb-20261128.json) exercised
+an unchanged guarded, paired ARM input fixture on a new local Xvfb. RECORD
+selected only core button device events. The fixture recipient independently
+confirmed the same single press and release at the guarded location with or
+without observation. Missing or extra events, a wrong location, a refused
+helper receipt, a slow sample, and a changed Library footer were covered.
+
+Across 24 rotating blocks, the original helper refused **0/24** without an
+observer and **0/24** with RECORD alone. It refused **11/24** with rapid
+`XQueryPointer` alone and **9/24** with both. For the other 15 combined runs,
+the interval from the last still-pressed query send to the first clear reply
+was **1.175–1.449 ms** wide (median **1.221 ms**), with no use of the nominal
+press delay or the observer callback time. Those intervals demonstrate local
+resolution only. Polling materially disturbed the original acceptance rate
+in this fixture, so **do not use it during a real measurement**. The aggregate
+helper refusal does not establish its low-level cause, and no guard was changed.
+
+Keep the RECORD-only event source as a bench candidate. Next, bind its event
+clock without polling during the click: cross-check hardware/firmware support
+and timestamp error off-device, with clock probes bracketing the click and
+outside its timed section. Independently validate the capture-light delay and
+retain an interval for each visit. Do not equate packet arrival, repeated
+counter reads, or a low median with a qualified source. The bench harness is
+not a Kindle runner; do not copy it to a device or queue calibration yet.
+
+To reproduce, use a fresh `/root` or temporary Linux workspace and copy
+`tools/test_stock_release_witness.py` there. Put the retained matching paired
+ARM `fixture-input` and its `artwork.py` under `tooling/`, along with the
+public `aidoku-cover-v2.png` and ARM loader/libraries under
+`tooling/host-ocr/lib`. Identify the retained fixture by the associated
+validated production helper's byte equality, not by an old attempt or image.
+Run from the isolated toolchain on `test-env` (bound the outer process too):
+
+```sh
+/opt/kindle-toolchain/ubuntu-run "$work" env AIDOKU_XVFB_FIXTURE=1 \
+  xvfb-run -a -s '-screen 0 1860x2480x24 -nolisten tcp' \
+  python3 -IB /work/test_stock_release_witness.py
+```
+
+Keep the full fixed-arm disposition count if repeating this bench test in a
+new workspace. Do not copy fixture artifacts into a physical payload.
+
+## Review inputs
 
 On `test-env`, decode the unchanged camera clip from a private workspace with
 its qualified tools. The selected video stream's decoded presentation order
