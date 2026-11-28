@@ -58,24 +58,32 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def bound_pair(raw, core, target, helper, pointer):
-    """Use independent target evidence; XI2 raw buttons cannot report coordinates."""
+def check_raw_pair(raw, helper, pointer):
+    """Check timing evidence and source identity, not where the pair was delivered."""
     require(isinstance(helper, tuple) and len(helper) == 2 and all(type(t) is int for t in helper)
             and 0 < helper[0] and 50_000 <= helper[1]-helper[0] <= 100_000, 'click_helper_receipt_missing')
     require(len(raw) == 2 and [(e.kind,e.detail) for e in raw] == [(RAW_PRESS,1),(RAW_RELEASE,1)],
             'not_one_raw_button_pair')
     require(pointer.master > 1 and pointer.source > 1 and pointer.master != pointer.source
             and all((e.device,e.source) == pointer for e in raw), 'raw_device_identity_changed')
+    elapsed = (raw[1].server_ms-raw[0].server_ms) & WIRE_MASK
+    require(all(0 <= e.server_ms <= WIRE_MASK for e in raw) and 0 < elapsed <= 100,
+            'raw_event_timestamps_unverified')
+
+
+def bound_pair(raw, core, target, helper, pointer):
+    """Use independent target evidence; XI2 raw buttons cannot report coordinates."""
+    check_raw_pair(raw,helper,pointer)
     require(len(core) == 2 and [e.button for e in core] == [Button(PRESS,1,*target,0), Button(RELEASE,1,*target,BUTTON1)],
             'core_target_or_button_state_not_verified')
-    elapsed = (raw[1].server_ms-raw[0].server_ms) & WIRE_MASK
-    require([e.server_ms for e in raw] == [e.server_ms for e in core]
-            and all(0 <= e.server_ms <= WIRE_MASK for e in raw) and 0 < elapsed <= 100,
-            'raw_core_event_clocks_disagree')
+    require([e.server_ms for e in raw] == [e.server_ms for e in core], 'raw_core_event_clocks_disagree')
     return raw[1].server_ms
 
 
 def api():
+    FIXTURE['require_fixture']()
+    extensions = subprocess.check_output(['xdpyinfo','-queryExtensions'],timeout=5)
+    require(re.search(rb'^\s+XTEST\s+\(',extensions,re.M), 'fixture must keep the original XTEST input path')
     x,xi = C.CDLL('libX11.so.6'), C.CDLL('libXi.so.6')
     for lib,name,result,args in (
             (x,'XOpenDisplay',P,[C.c_char_p]), (x,'XCloseDisplay',I,[P]), (x,'XDefaultRootWindow',L,[P]),
@@ -165,8 +173,6 @@ class Xi2ReleaseWitness(FIXTURE['GuardedClickFixture']):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        extensions = subprocess.check_output(['xdpyinfo','-queryExtensions'],timeout=5)
-        require(re.search(rb'^\s+XTEST\s+\(',extensions,re.M), 'fixture must keep the original XTEST input path')
         cls.x,cls.xi = api()
 
     def replay(self,*,observe=True,change_view=False,iterations=1,extra_button=False,all_devices=False):

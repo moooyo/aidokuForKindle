@@ -207,9 +207,67 @@ The XI2 fixture never subscribes to RECORD. Do not start this Xvfb with
 those trial attempts stopped before input. This replay is Xvfb, not a boot of
 Scribe firmware and not a new clock or optical precision result.
 
-Next, qualify a noninterfering native target binding for XI2, matching Scribe
-firmware event/clock semantics, and the independent light/camera chain. Do
-not add a fallback click, change the normal card, or queue calibration yet.
+## XI2 target binding and delivery counterexample
+
+The [target-binding replay](evidence/xi2-target-binding-xvfb-20261128.json)
+tested a receipt-only variant of the retained ARM helper. It kept the
+original framebuffer rematch, pointer checks, XTEST requests and delay.
+Using the **existing** pointer queries, it recorded the actual rematched
+center, root and immediate child before and after the guarded pair. The
+receipt carries a slot label and the original enqueue/acknowledgement
+bracket. The fixture observer subscribed only to raw buttons and did not
+select the recipient's events, take a grab, or poll during the click.
+
+In **12 alternating pairs**, neither helper refused. In all **12** receipt
+slots, an independent child window confirmed the target and matching raw/core
+pair. The test also moved the card away from the locator coordinates and
+verified that the receipt followed the live artwork. A changed footer or
+invalid slot label sent no input; truncated, duplicate, wrong-slot, and
+out-of-envelope evidence was rejected. With a foreign window covering the
+card, the expected-child check refused, even though the helper had aimed at
+the correct root coordinates. Seven slots met the fixed Xvfb clock model
+(**2.588–3.454 ms** release intervals); five failed the existing timestamp-age
+check and were not replaced. This is not a Scribe clock measurement.
+
+**Aiming is not delivery.** In a separate fault case, a foreign client's
+existing pointer grab routed both buttons to its window away from the card.
+The recorded root and immediate child stayed correct and XI2 still showed
+one matching XTEST pair. The intended child received nothing. Therefore the
+receipt, window identity and raw events—even with an in-envelope event time—
+are insufficient to establish native card delivery. The grab was an isolated
+fault injector, not part of the measurement method. Do not query by taking
+another grab or select input on the live Kindle window to fill this gap.
+
+This path remains **unqualified for native measurement**. A plausible next
+verification is whether the existing closed-visit stock Library waiter / worker
+proof can independently bind the same single official-card dispatch. Test it
+against diversion, no dispatch, and a competing same-card launch; a later GUI
+frame alone is not proof of cause. If that still cannot disambiguate delivery,
+stop rather than relax the admission or invent a new input path. Matching
+firmware event/clock semantics and a validated external light/camera chain are
+also required before a short calibration.
+
+To repeat the experiment, use the same private XI2 preparation above. Add
+`tools/test_stock_xi2_target_binding.py` and the retained paired input source
+and `mark_points.h` from the byte-bound fixture. Generate the disposable C
+variant outside the source archive, and compile it alongside the original
+`tooling/fixture-input` using the existing ARM toolchain:
+
+```sh
+python3 -IB "$work/test_stock_xi2_target_binding.py" --generate-fixture \
+  < "$retained/tile_input.c" > "$work/tooling/target-fixture-input.c"
+/opt/kindle-toolchain/ubuntu-run "$work" zig cc -target arm-linux-gnueabihf.2.35 \
+  -O2 -Wall -Wextra -Werror -std=c11 -DAIDOKU_TEST_FRAME \
+  tooling/target-fixture-input.c tooling/host-ocr/lib/libX11.so.6 \
+  tooling/host-ocr/lib/libXtst.so.6 -Wl,--allow-shlib-undefined \
+  -o tooling/target-fixture-input
+/opt/kindle-toolchain/ubuntu-run "$work" env AIDOKU_XVFB_FIXTURE=1 \
+  xvfb-run -a -s '-screen 0 1860x2480x24 -nolisten tcp' \
+  python3 -IB /work/test_stock_xi2_target_binding.py
+```
+
+This variant refuses compilation without the synthetic framebuffer macro.
+Never add its helper or receipt format to a physical payload.
 
 ## Review inputs
 

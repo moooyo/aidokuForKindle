@@ -40,10 +40,13 @@ found no stock RECORD provider and traced `SERVERTIME` and button timestamps
 to the same Xorg clock, expected to use `CLOCK_MONOTONIC` on this firmware.
 The [XI2 bench replay](docs/review/startup-stock-admission-20261127/OPTICAL.md#xi2-raw-button-witness)
 matched all 24 raw pairs to independent core delivery without a helper refusal.
-The recipient, not the raw event, supplied the target and pointer state.
-Do not copy the RECORD witness or Xvfb clock bound to Scribe. Native target
-binding, firmware event delivery, clock precision, and capture/light remain
-unqualified. No short physical calibration has run.
+The [target-binding counterexample](docs/review/startup-stock-admission-20261127/OPTICAL.md#xi2-target-binding-and-delivery-counterexample)
+then showed that a valid helper target/slot receipt and matching raw events
+can coexist with delivery to a different window under an existing grab.
+Do not promote that receipt, the RECORD witness, or the Xvfb clock bound to
+Scribe. Next check independent native dispatch attribution with the existing
+closed-visit waiter/worker proof. Native delivery, firmware event clock, and
+capture/light remain unqualified. No physical calibration has run.
 
 1. Use a fresh private workspace and the [host verification procedure](docs/review/startup-stock-admission-20261127/README.md#maintainer-verification-on-test-env).
    The new refusal details are diagnostic only. Do not change any guard or
