@@ -326,25 +326,25 @@ def sample_pointer(x,control,expected_root):
     return Reading(start,end,rx.value,ry.value,state.value & INPUT_STATE)
 
 
-def recipient_events(x,recipient,root):
+def recipient_events(x,recipient,root,window=None):
     x.XSync(recipient,0)
     result = []
     while x.XPending(recipient):
         item = XEvent()
         x.XNextEvent(recipient,C.byref(item))
         e = item.button
-        if e.kind not in (PRESS,RELEASE) or e.sent or not e.same_screen or e.root != root or len(result) >= 16:
+        if (e.kind not in (PRESS,RELEASE) or e.sent or not e.same_screen or e.root != root
+                or (window is not None and e.window != window) or len(result) >= 16):
             raise ValueError('invalid fixture recipient event')
-        result.append(TimedButton(Button(e.kind,e.button,e.root_x,e.root_y,e.state & INPUT_STATE),e.time & 0xffffffff))
+        result.append(TimedButton(Button(e.kind,e.button,e.root_x,e.root_y,e.state & 0xffffffff),e.time & 0xffffffff))
     return result
 
 
-class ReleaseWitness(unittest.TestCase):
+class GuardedClickFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         require_fixture()
         from PIL import Image, ImageDraw, ImageFont
-        cls.x,cls.record = libraries()
         art = runpy.run_path(str(KIT/'artwork.py'))
         cls.official = official = Image.open(KIT/'aidoku-cover-v2.png').convert('L')
         tile = official.resize((240,320),Image.Resampling.LANCZOS)
@@ -367,13 +367,33 @@ class ReleaseWitness(unittest.TestCase):
         cls.click = ['qemu-arm','-cpu','cortex-a9',libs/'ld-linux-armhf.so.3','--inhibit-cache',
                      '--library-path',libs,KIT/'fixture-input','tap',cls.guard]
 
-    def replay(self,*,iterations=1,change_view=False,unrelated=False,skip_poll=False,observe=True,poll=True,clock_probe=None):
-        if clock_probe and (not observe or poll or iterations != 1 or change_view or unrelated or skip_poll):
-            raise ValueError('clock replay requires one passive guarded pair with no query during input')
+    def write_model(self,change_view):
         model = self.frame.copy()
         if change_view:
             model.putpixel((610,2442),255)
         self.model.write_bytes(model.tobytes())
+
+    def helper_receipt(self,result,change_view):
+        code,raw,error = result
+        if change_view:
+            self.assertEqual((code,raw,error),(2,b'',b'refused library_footer_changed\n'))
+        elif (code,raw,error)!=(2,b'',b'refused unconfirmed_click_pair\n'):
+            self.assertEqual(code,0,error)
+            self.assertRegex(raw,rb'\A[0-9]{1,16} [0-9]{1,16}\n\Z')
+            return tuple(map(int,raw.split()))
+        return None  # The existing helper said this slot cannot be measured.
+
+
+class ReleaseWitness(GuardedClickFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.x,cls.record = libraries()
+
+    def replay(self,*,iterations=1,change_view=False,unrelated=False,skip_poll=False,observe=True,poll=True,clock_probe=None):
+        if clock_probe and (not observe or poll or iterations != 1 or change_view or unrelated or skip_poll):
+            raise ValueError('clock replay requires one passive guarded pair with no query during input')
+        self.write_model(change_view)
         x = self.x
         with ExitStack() as stack:
             recipient = stack.enter_context(display(x))
@@ -406,14 +426,7 @@ class ReleaseWitness(unittest.TestCase):
                             click.communicate(timeout=2)
                 if poll:
                     readings.append(sample_pointer(x,control,root))
-                if change_view:
-                    self.assertEqual((click.returncode,raw,error),(2,b'',b'refused library_footer_changed\n'))
-                elif (click.returncode,raw,error)==(2,b'',b'refused unconfirmed_click_pair\n'):
-                    old = None  # The existing helper said this slot cannot be measured.
-                else:
-                    self.assertEqual(click.returncode,0,error)
-                    self.assertRegex(raw,rb'\A[0-9]{1,16} [0-9]{1,16}\n\Z')
-                    old = tuple(map(int,raw.split()))
+                old = self.helper_receipt((click.returncode,raw,error),change_view)
                 if skip_poll:
                     self.assertTrue(paused,'pause did not cover a press')
             after = probe() if probe else None

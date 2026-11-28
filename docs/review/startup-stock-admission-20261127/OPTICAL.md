@@ -168,14 +168,48 @@ call sites, extracted the embedded boot-kernel configuration, and checked
 `include/linux/jiffies.h` in the matching Amazon source. It did not
 negotiate extensions with a running Kindle display.
 
-**Next witness candidate: XI2 raw buttons.** The image has the XInput
-initializer, XI2 query/select and raw-event conversion/delivery code, and a
-matching `libXi`. That makes XI2 worth a separate offline replay, not an
-approved fallback. Check whether it sees exactly the original guarded XTEST
-pair without altering delivery or helper acceptance. A raw button event does
-not itself provide root coordinates or core button state; preserve independent
-binding to the guarded card and slot. Qualify firmware semantics and the
-external light/camera chain before requesting a fresh physical calibration.
+The image has the XInput initializer, XI2 query/select and raw-event
+conversion/delivery code, and a matching `libXi`. The [XI2 bench replay](#xi2-raw-button-witness)
+below tests that alternative without reverting the same-build finding about
+RECORD. Firmware delivery and the clock bound are still unqualified.
+
+## XI2 raw-button witness
+
+In the [isolated replay](evidence/release-witness-xi2-xvfb-20261128.json),
+XI 2.1 raw button observation matched all **24/24** guarded ARM XTEST pairs
+with an independent child window's core delivery. The original helper refused
+neither the 24 control slots nor the 24 observed slots. There was no observer
+X request, grab, pointer poll, or clock read during input. The original
+artwork/footer checks and paired down/up requests were unchanged.
+
+Subscribe only to raw buttons on the root, using `XIAllMasterDevices`. Binding
+requires the expected master and its XTEST source as identified from the
+fixture roster, and exactly one press and release of button 1. `XIAllDevices`
+reports both master and source copies of each action; the duplicate-report
+configuration is a negative case, not a way to count two clicks. An unrelated
+button, an extra pair, missing data, a source/target/timestamp mismatch, or an
+unaccepted original helper receipt cannot produce a bound event. The changed
+footer still refuses before any raw or core input.
+
+The fixture confirms the **same 32-bit timestamps** in the raw and delivered
+core pair. The independent recipient supplies the actual target window, root
+coordinates, and core button state. **XI2 raw buttons do not supply those
+fields on their own.** This does not yet show how to prove a target on the
+stock Library without selecting or interfering with its events. A production
+witness must bind the live guarded card and owned slot independently; a mouse
+press with a matching timestamp or a guessed pointer position is insufficient.
+
+To reproduce, use the same private toolchain/artwork preparation as the RECORD
+bench above; add `tools/test_stock_xi2_release_witness.py` to that workspace and
+run it instead of `test_stock_release_witness.py` on a fresh isolated display.
+The XI2 fixture never subscribes to RECORD. Do not start this Xvfb with
+`-extension RECORD`: that switch also disabled XTEST on the tested build, so
+those trial attempts stopped before input. This replay is Xvfb, not a boot of
+Scribe firmware and not a new clock or optical precision result.
+
+Next, qualify a noninterfering native target binding for XI2, matching Scribe
+firmware event/clock semantics, and the independent light/camera chain. Do
+not add a fallback click, change the normal card, or queue calibration yet.
 
 ## Review inputs
 
