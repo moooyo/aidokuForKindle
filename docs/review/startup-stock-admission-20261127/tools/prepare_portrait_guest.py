@@ -73,20 +73,40 @@ def write(path, content):
         stream.write(content)
 
 
-def prepare(work):
+def prepare(work, *, preread=False):
     if work.parent != Path('/root') or not work.name.startswith('aidoku-portrait-phases-') or work.stat().st_mode & 0o077:
         raise ValueError('Use a new private /root/aidoku-portrait-phases-* lab on test-env')
     driver = reversible((work / 'guest-driver.py').read_text(), DRIVER)
+    if preread:
+        driver = reversible(driver, (
+            ('self.repository.parent / "portrait_phase_report.py"',
+             'self.repository.parent / "portrait_preread_report.py"'),
+            # Keep both pre-read visits on the default shell path. The full
+            # probe with the optional C supervisor did not qualify on PW6.
+            ('''            if self.arguments.profile == "pw6":
+                supervisor = self.repository.parent / "bin/aidoku-startup-portrait"
+                destination = f"{self.guest_root}/app/aidoku-startup-portrait"
+                self.put(supervisor, destination, "755")
+                self.guest(f"cmp -s - {shlex.quote(destination)}", payload=supervisor.read_bytes())
+            attempted_bind = True
+''', '            attempted_bind = True\n'),
+            ('''            if self.arguments.profile == "pw6":
+                self.guest(f"printf 'portrait=native\\n' > {root}/data/startup-options")
+            cover_root = self.guest_root + "/data"
+''', '            cover_root = self.guest_root + "/data"\n'),
+        ))
     runner = reversible((work / 'verify-firmware.sh').read_text(), RUNNER)
     compile(driver, '<generated guest driver>', 'exec')
     write(work / 'source/scripts/verify-launcher-only-qa.py', driver)
     write(work / 'verify-portrait-firmware.sh', runner)
-    with (work / 'portrait_phase_report.py').open('xb') as stream:
-        stream.write((HERE / 'portrait_phase_report.py').read_bytes())
+    for name in ('portrait_phase_report.py', 'portrait_preread_report.py') if preread else ('portrait_phase_report.py',):
+        with (work / name).open('xb') as stream:
+            stream.write((HERE / name).read_bytes())
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work', type=Path)
+    parser.add_argument('--preread', action='store_true', help='Require the opt-in wrapper and AQ2 pre-read timing streams')
     args = parser.parse_args()
-    prepare(args.work.resolve(strict=True))
+    prepare(args.work.resolve(strict=True), preread=args.preread)

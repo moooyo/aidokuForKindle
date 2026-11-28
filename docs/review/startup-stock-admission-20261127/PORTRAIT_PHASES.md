@@ -97,6 +97,91 @@ those leads in a representative sample, not a supervisor switch or guard
 change based on this table. The sensor-present path and ordinary-card
 physical calibration have not been qualified.
 
+## Pre-read refinement
+
+The [pre-read overlay](tools/portrait_preread_sources.py) refines three broad
+parts of a successful combined AQ2 visit:
+
+- **Supervisor to Rust main.** The supervisor's launch request, the QA shell
+  wrapper's entry and pre-`exec` stamp, and the first Rust mark distinguish
+  wrapper work from the remaining process and runtime start. The wrapper is
+  **not installed on Kindle**. Its body reads fixture files and runs commands
+  that a direct production ELF launch does not. The `exec`-request interval
+  still includes scheduling, execution and Rust runtime entry; it is not an
+  isolated measurement of the `execve` syscall or ELF I/O.
+- **Rust main to query setup.** The probe separates argument parsing, signal
+  setup, opening the private directory, validating the existing ownership
+  chain and records, and resolving the native query helper. It does not
+  elide an owned process or record check, even in a fixture.
+- **AQ2 handshake.** The parent measures spawn, pipe setup and validated
+  hello. The child separately measures entry, LIPC library load and symbol
+  resolution, `LipcOpenNoName`, and the hello write. Spawn return and child
+  entry can overlap; hello validation can precede the child's logged write
+  return. The [pre-read analyzer](tools/portrait_preread_report.py) adds these
+  causal constraints to the same worker's original phase model. Do not add
+  overlapping parent and child intervals.
+
+The C helper buffers seven timestamps and appends them to the publisher's
+pinned log only at clean session exit. No diagnostic bytes enter AQ2 stdout,
+and no log work occurs between its first mark and hello. The Rust publisher
+still does not pass its log descriptor to the query child. A missing or
+inconsistent stream, AQ1, or legacy fallback does not qualify as a pre-read
+sample. It does not alter the actual launcher fallback or deadline.
+
+To reproduce, substitute `portrait_preread_sources.py` for the base generator
+in the commands below, copy the overlay's `packaging/tests/emulator-wrapper.sh`
+into the scratch source's matching fixture path, and use the same Rust build.
+Also copy the overlay's `scripts/build-native-query.sh` to the scratch source
+and run `sh scripts/build-native-query.sh ../bin/aidoku-native-query` inside the
+build wrapper instead of copying the packaged helper. Use the guest adapter
+with `--preread`. Run `test_portrait_preread.py` against the unmodified export before
+overwriting any scratch sources. Neither these executables nor the QA wrapper
+belongs in an installation bundle. The pre-read adapter keeps the default
+shell supervisor on both profiles; the original, smaller overlay still has
+its separate optional C-supervisor QA route.
+
+### Pre-read findings
+
+[The follow-up record](evidence/portrait-preread-firmware-20261128.json) includes
+45 passing host checks, the successful ARM build, and one closed default-shell
+visit on each isolated 5.20.1 guest. Both had AQ2 and the combined sleep reply,
+and neither recognized a portrait sensor. Values below are wall-clock bounds
+rounded outwards, not paired results or real-device budgets.
+
+| Software interval | Scribe | PW6 |
+| --- | ---: | ---: |
+| QA wrapper body (absent in production) | 80–100 ms | 40–60 ms |
+| Wrapper's ELF exec request to Rust main | 157–168 ms | 219–230 ms |
+| Full Rust argument parser | 118.3–118.4 ms | 127.2–127.3 ms |
+| Initial lifecycle lease validation | 106.1–106.2 ms | 66.6–66.7 ms |
+| Native query session open, end to end | 128.3–128.4 ms | 167.6–167.7 ms |
+| AQ2 child loads LIPC and resolves symbols | 29.1–29.2 ms | 31.5–31.6 ms |
+| AQ2 child opens its LIPC handle | 23.7–23.8 ms | 25.7–25.8 ms |
+| Complete AQ2 hello visible to Rust validation | 0.8–1.1 ms | 0–0.4 ms |
+
+Two attempts with the **full** probe on PW6's optional C supervisor refused
+calibration before display takeover. The last helper mark was the QA
+wrapper's pre-exec boundary; the Rust batch did not flush and its stderr was
+empty. The elapsed reader lifetime is consistent with the supervisor budget,
+but the log cannot prove the terminating condition or its last internal stage.
+Both launcher fixtures were restored and the guests stopped; neither refusal
+is timed as a success. The initial PW6 boot also hit the emulator's known
+overfull notification queue refusal. The existing emulator-only recovery
+retained the original queue under a separate name and restarted `system_setup`.
+One narrower C-supervisor control passed using the same Rust ELF with the
+original QA wrapper, packaged AQ2 helper and base supervisor tracing. Several
+inputs differ from the failed runs, so that control does not identify a cause
+or qualify the full probe with the optional supervisor. No budget or guard
+was relaxed.
+
+The full parser is the next contained optimization hypothesis: an offline
+candidate would recognize only the installed launcher's canonical startup
+portrait arguments, keep the same executable and signal, lease and publication
+checks, and leave all other CLI inputs on the existing parser. Measure it with
+matched trials and a wrapper-only control before inferring any savings. Do
+not weaken lease validation, change AQ2's timeout or switch supervisors
+based on these runs. No such parser candidate has been implemented here.
+
 ## Reproduce off-device
 
 Use `ssh test-env` for all builds and checks. Start with an unmodified source

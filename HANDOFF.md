@@ -77,6 +77,18 @@ not move orientation reads across sensor descriptor release, switch the
 supervisor on this evidence, or infer a physical saving. The daily install
 and optical hold are unchanged.
 
+**Pre-read split completed off-device.** The [follow-up](docs/review/startup-stock-admission-20261127/PORTRAIT_PHASES.md#pre-read-findings)
+separates the QA-only shell wrapper from Rust entry, full argument parsing,
+lease validation and the AQ2 child handshake. One default-shell visit passed
+on each guest; the full Rust parser took about 118 ms on Scribe and 127 ms
+on PW6, while AQ2 hello visibility to validation was at most about 1 ms.
+Two full-probe PW6 C-supervisor attempts refused calibration and were cleaned
+up; the narrower C control passed but does not explain the refusals. Keep
+that optional route out of full pre-read qualification. A canonical-argument
+parser fast path is an offline hypothesis only; test it against the existing
+CLI and guards before any promotion. No production source or real-device
+state was changed by this work.
+
 **Do not rerun initialized-Library direct-frame feasibility.** Metadata
 completion missed the latest loading draw start by 379.755 ms on Scribe and
 367.411 ms on PW6. Keep the loading frame and existing display/input checks;

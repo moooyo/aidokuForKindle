@@ -216,18 +216,28 @@ OVERLAYS = {
 }
 
 
-def generate(source, output):
-    if (source / TRACE).exists() or output.is_relative_to(source):
-        raise ValueError('Use an unmodified source tree and a separate, new overlay directory')
+def render(source):
+    if (source / TRACE).exists():
+        raise ValueError('Use an unmodified source tree')
     records = {name: reversible((source / name).read_bytes().decode('utf-8'), patches).encode('utf-8')
                for name, patches in OVERLAYS.items()}
     records[TRACE] = Path(__file__).with_name('portrait_phase_trace.rs').read_bytes()
+    return records
+
+
+def write_overlay(source, output, records):
+    if output.is_relative_to(source):
+        raise ValueError('Use a separate, new overlay directory')
     output.mkdir(mode=0o700)
     for name, data in records.items():
         destination = output / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         with destination.open('xb') as stream:
             stream.write(data)
+
+
+def generate(source, output):
+    write_overlay(source, output, render(source))
 
 
 if __name__ == '__main__':

@@ -43,7 +43,7 @@ def clock(stamp, shell):
     return [int(stamp), int(stamp) + 1]
 
 
-def summarize(raw, worker_pid):
+def summarize(raw, worker_pid, *, constrain=None):
     """Use a same-boot log of a fresh, externally bound worker; not a visit attestation."""
     require(isinstance(raw, bytes) and 0 < len(raw) <= MAX_LOG_BYTES
             and raw.endswith(b'\n') and b'\0' not in raw, 'Invalid worker log')
@@ -137,6 +137,10 @@ def summarize(raw, worker_pid):
     if 'done_rename_returned' in times:
         edges.extend((('done_visible', 'done_rename_returned'),
                       ('done_rename_returned', 'reader_cleanup_returned')))
+    extra = ()
+    if constrain is not None:
+        more_edges, extra = constrain(times, where, identities, worker_pid, supervisor_notice, session_name, bool(sleep))
+        edges.extend(more_edges)
     for _ in range(len(times)):
         for earlier, later in edges:
             a, b = times[earlier], times[later]
@@ -173,7 +177,7 @@ def summarize(raw, worker_pid):
     native = ('power_before', 'mode_before', 'framebuffer_before', 'sensor_observation',
               'wm_direction_before', 'framebuffer_after_and_compare', 'wm_direction_after_and_compare',
               'mode_after_and_compare', 'power_after')
-    return {
+    report = {
         'schema_version': 1, 'scope': 'one software portrait transaction; not input, panel or first-screen timing',
         'supervisor': supervisor_notice, 'query_session': session_name.removeprefix('session_'),
         'sensor_present': sensor_name == 'sensor_present', 'combined_capability': bool(sleep),
@@ -191,6 +195,9 @@ def summarize(raw, worker_pid):
         'native_operations_us': {name: span(a, b) for name, a, b in zip(native, state_names[:-1], state_names[1:], strict=True)
                                  if sensor_name == 'sensor_present' or not name.startswith('wm_direction')},
     }
+    if extra:
+        report['additional_phases_us'] = {name: span(a, b) for name, a, b in extra}
+    return report
 
 
 if __name__ == '__main__':

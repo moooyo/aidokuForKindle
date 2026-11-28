@@ -1,0 +1,147 @@
+{
+  "date": "2026-11-28",
+  "host": "test-env",
+  "source_base": "bb84b04",
+  "scope": "Off-device software boundaries. Full pre-read tracing qualified with the default shell supervisor, one successful managed Library visit per Kindle 5.20.1 guest. Not a paired benchmark.",
+  "host_checks_passed": {
+    "pre_read_and_aq_wire": 17,
+    "original_portrait_and_launcher": 12,
+    "original_supervisor_contract": 16
+  },
+  "arm_build": {
+    "application": "armv7-unknown-linux-musleabihf",
+    "c_helpers": "ARM hard-float glibc ABI",
+    "cargo_jobs": 6,
+    "output_mount": "xfs"
+  },
+  "guest_profiles": {
+    "scribe": {
+      "firmware": "5.20.1",
+      "geometry": [1860, 2480],
+      "supervisor": "shell",
+      "sensor_present": false,
+      "query_session": "aq2",
+      "combined_sleep_capability": true,
+      "verified_library_settings_and_initial_fence": true,
+      "verified_same_worker_and_boot": true,
+      "verified_native_restore_unmount_and_guest_stop": true,
+      "ancestor_phases_us": {
+        "supervisor_to_rust_main": [357328, 367329],
+        "rust_entry_to_calibration": [125772, 125774],
+        "publisher_admission": [112581, 112583],
+        "query_session_open": [128335, 128337]
+      },
+      "portrait_total_us": [1970000, 1990000],
+      "portrait_begin_to_first_power_check_us": [995880, 1005881],
+      "pre_read_parts_us": {
+        "permit_to_launch_request": [10000, 30000],
+        "launch_request_to_wrapper_entry": [80000, 100000],
+        "qa_wrapper_body": [80000, 100000],
+        "wrapper_exec_request_to_rust_main": [157328, 167329],
+        "rust_entry_and_keeper_check": [5284, 5286],
+        "parse_arguments": [118311, 118313],
+        "argument_dispatch_and_trace_setup": [1989, 1991],
+        "install_shutdown_signals": [108, 110],
+        "dispatch_to_capture": [76, 78],
+        "open_private_directory": [4909, 4911],
+        "validate_initial_lease": [106103, 106105],
+        "check_startup_records": [1567, 1569],
+        "resolve_query_helper": [28722, 28724],
+        "resolve_to_query_spawn": [451, 453],
+        "query_spawn_call": [22348, 22350],
+        "query_pipe_setup": [114, 116],
+        "wait_for_valid_hello": [76439, 76441],
+        "query_spawn_request_to_c_main": [44021, 44023],
+        "query_c_main_to_load": [454, 456],
+        "query_load_and_resolve_lipc": [29184, 29186],
+        "query_open_lipc_handle": [23742, 23744],
+        "query_hello_write_call": [181, 183],
+        "query_hello_visible_to_validated": [848, 1032]
+      }
+    },
+    "pw6": {
+      "firmware": "5.20.1",
+      "geometry": [1272, 1696],
+      "supervisor": "shell",
+      "sensor_present": false,
+      "query_session": "aq2",
+      "combined_sleep_capability": true,
+      "verified_library_settings_and_initial_fence": true,
+      "verified_same_worker_and_boot": true,
+      "verified_native_restore_unmount_and_guest_stop": true,
+      "ancestor_phases_us": {
+        "supervisor_to_rust_main": [329885, 339886],
+        "rust_entry_to_calibration": [133472, 133474],
+        "publisher_admission": [82829, 82831],
+        "query_session_open": [167646, 167648]
+      },
+      "portrait_total_us": [1630000, 1650000],
+      "portrait_begin_to_first_power_check_us": [952756, 962757],
+      "pre_read_parts_us": {
+        "permit_to_launch_request": [20000, 40000],
+        "launch_request_to_wrapper_entry": [20000, 40000],
+        "qa_wrapper_body": [40000, 60000],
+        "wrapper_exec_request_to_rust_main": [219885, 229886],
+        "rust_entry_and_keeper_check": [3477, 3479],
+        "parse_arguments": [127263, 127265],
+        "argument_dispatch_and_trace_setup": [2520, 2522],
+        "install_shutdown_signals": [110, 112],
+        "dispatch_to_capture": [98, 100],
+        "open_private_directory": [15905, 15907],
+        "validate_initial_lease": [66667, 66669],
+        "check_startup_records": [255, 257],
+        "resolve_query_helper": [9595, 9597],
+        "resolve_to_query_spawn": [114, 116],
+        "query_spawn_call": [47021, 47023],
+        "query_pipe_setup": [149, 151],
+        "wait_for_valid_hello": [110401, 110403],
+        "query_spawn_request_to_c_main": [99536, 99538],
+        "query_c_main_to_load": [277, 279],
+        "query_load_and_resolve_lipc": [31518, 31520],
+        "query_open_lipc_handle": [25721, 25723],
+        "query_hello_write_call": [1800, 1802],
+        "query_hello_visible_to_validated": [0, 325]
+      }
+    }
+  },
+  "initial_pw6_simulator_boot_recovery": {
+    "overfull_queue_retained_by_rename_bytes": 65571,
+    "system_setup_restarted": true,
+    "original_queue_contents_not_deleted": true
+  },
+  "excluded_pw6_native_full_probe_visits": [
+    {
+      "supervisor": "native",
+      "outcome": "calibration_refused_before_display_takeover",
+      "last_helper_stamp": "pre_wrapper_exec",
+      "rust_batch_flushed": false,
+      "portrait_stderr_empty": true,
+      "reader_fork_to_cleanup_return_us": [2320000, 2340000],
+      "timeout_proven": false,
+      "fixture_restored_and_stopped": true
+    },
+    {
+      "supervisor": "native",
+      "outcome": "calibration_refused_before_display_takeover",
+      "last_helper_stamp": "pre_wrapper_exec",
+      "rust_batch_flushed": false,
+      "portrait_stderr_empty": true,
+      "reader_fork_to_cleanup_return_us": [2380000, 2400000],
+      "timeout_proven": false,
+      "fixture_restored_and_stopped": true
+    }
+  ],
+  "narrower_pw6_native_control": {
+    "same_instrumented_rust_elf": true,
+    "base_launcher_and_c_supervisor_trace": true,
+    "unmodified_qa_wrapper_and_packaged_aq2_worker": true,
+    "guest_passed_and_stopped": true,
+    "portrait_total_us": [2380000, 2400000],
+    "not_a_pre_read_sample": true
+  },
+  "production_behavior_changed": false,
+  "physical_access": false,
+  "stock_card_dispatch_exercised": false,
+  "visible_ink_timed": false,
+  "optional_native_full_pre_read_path_qualified": false
+}
