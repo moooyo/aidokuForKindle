@@ -78,16 +78,38 @@ resolution only. Polling materially disturbed the original acceptance rate
 in this fixture, so **do not use it during a real measurement**. The aggregate
 helper refusal does not establish its low-level cause, and no guard was changed.
 
-Keep the RECORD-only event source as a bench candidate. Next, bind its event
-clock without polling during the click: cross-check hardware/firmware support
-and timestamp error off-device, with clock probes bracketing the click and
-outside its timed section. Independently validate the capture-light delay and
-retain an interval for each visit. Do not equate packet arrival, repeated
-counter reads, or a low median with a qualified source. The bench harness is
-not a Kindle runner; do not copy it to a device or queue calibration yet.
+Keep the RECORD-only event source as a bench candidate. The separate
+[clock replay](evidence/release-event-clock-xvfb-20261128.json) read four
+64-bit XSync `SERVERTIME` values before and after each guarded input, with
+no pointer or clock query during the click. It matched the recorded button
+pair and its 32-bit wire timestamps against the fixture recipient. The
+interval mapper binds the timestamp's wrap epoch, keeps the full request and
+reply brackets, and checks a caller-supplied stamp-age and relative-rate
+model. It does not derive this model from a low median or from the counter's
+advertised resolution. The helper's original receipt is an independent
+consistency check, not a way to narrow an otherwise invalid interval.
+
+In 24 alternating pairs, this setup did not trigger an input-helper refusal
+(0/24, versus 1/24 for the unobserved control). The local `SERVERTIME` field
+advertised 4 ms resolution. A distinct 2 ms fixture-only bound for timestamp
+rounding and age was checked against the local monotonic clocks at every
+probe. **Eight** observed slots failed that anchor check; they were not timed
+or replaced. The other **16** returned **2.553–3.492 ms** release intervals
+(median **3.334 ms**), all within the 4 ms software budget. The bench model
+can resolve the event when its checks hold; this is **not** a qualified clock
+for the Scribe or proof of a reliable end-to-end optical method.
+
+Next, independently verify the same-version Scribe RECORD/SYNC support and
+clock source, timestamp age between probes, and reference-light time and
+response. Do not increase the assumed span merely to admit rejected slots.
+The retained BusyBox replay does not contain a matching X server. No qualified
+capture or light chain is available. The bench harness is not a Kindle runner;
+do not copy it to the device or queue calibration yet.
 
 To reproduce, use a fresh `/root` or temporary Linux workspace and copy
-`tools/test_stock_release_witness.py` there. Put the retained matching paired
+`tools/test_stock_release_witness.py`, `tools/release_event_clock.py`, and
+`tools/test_release_event_clock.py` there. Run the independent interval tests
+with `python3 -IB "$work/test_release_event_clock.py"` on `test-env`. Put the retained matching paired
 ARM `fixture-input` and its `artwork.py` under `tooling/`, along with the
 public `aidoku-cover-v2.png` and ARM loader/libraries under
 `tooling/host-ocr/lib`. Identify the retained fixture by the associated

@@ -25,6 +25,9 @@ PRESS, RELEASE, BUTTON1 = 4, 5, 0x100
 INPUT_STATE = 0x1fff
 SOFTWARE_BUDGET_US = 4_000  # Leave part of the 8 ms optical budget for the rig.
 P, I, U, L, B, H = C.c_void_p, C.c_int, C.c_uint, C.c_ulong, C.c_ubyte, C.c_ushort
+MONOTONIC_COARSE = 6  # Linux clock ID; no claim about the target firmware.
+BENCH_STAMP_SPAN_NS = 2_000_000
+BENCH_RATE_ERROR_PPM = 100
 
 
 def boot_ns():
@@ -37,6 +40,11 @@ class Button(NamedTuple):
     x: int
     y: int
     state: int
+
+
+class TimedButton(NamedTuple):
+    button: Button
+    server_ms: int
 
 
 class Reading(NamedTuple):
@@ -172,7 +180,8 @@ def record_stream(context):
                 if kind not in (PRESS,RELEASE) or len(events) >= 16:
                     bad = True
                     return
-                events.append(Button(kind,button,col,row,mask & INPUT_STATE))
+                stamp, = struct.unpack_from('=I',raw,i+4)
+                events.append(TimedButton(Button(kind,button,col,row,mask & INPUT_STATE),stamp))
         finally:
             record.XRecordFreeData(ptr)
 
@@ -220,7 +229,91 @@ class Witness:
         raw,error = self.reader.communicate(timeout=2)
         if self.reader.returncode or not 0 < len(raw) <= 1024:
             raise ValueError(f'RECORD result not observed: {error[:240]!r}')
-        return [Button(*item) for item in json.loads(raw)]
+        return [TimedButton(Button(*button),stamp) for button,stamp in json.loads(raw)]
+
+
+class SyncValue(C.Structure):
+    _fields_ = [('hi',I),('lo',U)]
+
+    def value(self):
+        return (self.hi << 32) | self.lo
+
+
+class SyncCounter(C.Structure):
+    _fields_ = [('name',C.c_char_p),('counter',L),('resolution',SyncValue)]
+
+
+class ServerClock:
+    """XSync SERVERTIME over a fixture connection; no queries during input."""
+
+    def __init__(self,make_probe):
+        self.make_probe = make_probe
+        self.sync = C.CDLL('libXext.so.6')
+        for name, result, args in (
+                ('XSyncInitialize',I,[P,C.POINTER(I),C.POINTER(I)]),
+                ('XSyncListSystemCounters',C.POINTER(SyncCounter),[P,C.POINTER(I)]),
+                ('XSyncFreeSystemCounterList',None,[C.POINTER(SyncCounter)]),
+                ('XSyncQueryCounter',I,[P,L,C.POINTER(SyncValue)])):
+            fn = getattr(self.sync,name)
+            fn.restype,fn.argtypes = result,args
+        if time.clock_getres(MONOTONIC_COARSE) > .001:
+            raise ValueError('bench_kernel_clock_too_coarse')
+
+    def bind(self,control):
+        a,b,count = I(),I(),I()
+        if not self.sync.XSyncInitialize(control,C.byref(a),C.byref(b)):
+            raise ValueError('bench_sync_extension_unavailable')
+        counters = self.sync.XSyncListSystemCounters(control,C.byref(count))
+        if not counters:
+            raise ValueError('bench_server_counter_unavailable')
+        try:
+            if not 0 < count.value <= 256:
+                raise ValueError('bench_system_counter_count_invalid')
+            server, = [(item.counter,item.resolution.value()) for item in counters[:count.value]
+                       if item.name == b'SERVERTIME']
+        finally:
+            self.sync.XSyncFreeSystemCounterList(counters)
+        counter,self.resolution_ms = server
+        if not counter or not 1 <= self.resolution_ms <= 10:
+            raise ValueError('bench_server_counter_unverified')
+
+        self.offsets,self.ages = [],[]
+        self.coarse_agrees = True
+
+        def probe_set():
+            results = []
+            for i in range(4):
+                if i:
+                    time.sleep(.0014)
+                value = SyncValue()
+                coarse_before = time.clock_gettime_ns(MONOTONIC_COARSE)
+                mono_before = time.monotonic_ns()
+                sent = boot_ns()
+                mono_at_send = time.monotonic_ns()
+                ok = self.sync.XSyncQueryCounter(control,counter,C.byref(value))
+                mono_at_reply = time.monotonic_ns()
+                received = boot_ns()
+                mono_after = time.monotonic_ns()
+                coarse_after = time.clock_gettime_ns(MONOTONIC_COARSE)
+                if not ok:
+                    raise ValueError('bench_server_counter_query_failed')
+                stamp = value.value()
+                # Independently check the model at each anchor against the
+                # local kernel timekeeper. This is not a bound for unprobed
+                # firmware clocks, and consistency alone cannot qualify one.
+                self.coarse_agrees &= coarse_before//1_000_000 <= stamp <= coarse_after//1_000_000
+                self.ages.append(mono_after-stamp*1_000_000)
+                self.offsets.extend(((sent-mono_at_send,sent-mono_before),
+                                     (received-mono_after,received-mono_at_reply)))
+                results.append(self.make_probe(stamp,sent,received))
+            return results
+        return probe_set
+
+    def check_model(self):
+        if not self.coarse_agrees or not all(0 <= age <= BENCH_STAMP_SPAN_NS for age in self.ages):
+            raise ValueError('bench_stamp_span_not_verified_at_anchors')
+        if max(lo for lo,_ in self.offsets) > min(hi for _,hi in self.offsets):
+            raise ValueError('bench_boottime_monotonic_offset_changed')
 
 
 def sample_pointer(x,control,expected_root):
@@ -242,7 +335,7 @@ def recipient_events(x,recipient,root):
         e = item.button
         if e.kind not in (PRESS,RELEASE) or e.sent or not e.same_screen or e.root != root or len(result) >= 16:
             raise ValueError('invalid fixture recipient event')
-        result.append(Button(e.kind,e.button,e.root_x,e.root_y,e.state & INPUT_STATE))
+        result.append(TimedButton(Button(e.kind,e.button,e.root_x,e.root_y,e.state & INPUT_STATE),e.time & 0xffffffff))
     return result
 
 
@@ -274,7 +367,9 @@ class ReleaseWitness(unittest.TestCase):
         cls.click = ['qemu-arm','-cpu','cortex-a9',libs/'ld-linux-armhf.so.3','--inhibit-cache',
                      '--library-path',libs,KIT/'fixture-input','tap',cls.guard]
 
-    def replay(self,*,iterations=1,change_view=False,unrelated=False,skip_poll=False,observe=True,poll=True):
+    def replay(self,*,iterations=1,change_view=False,unrelated=False,skip_poll=False,observe=True,poll=True,clock_probe=None):
+        if clock_probe and (not observe or poll or iterations != 1 or change_view or unrelated or skip_poll):
+            raise ValueError('clock replay requires one passive guarded pair with no query during input')
         model = self.frame.copy()
         if change_view:
             model.putpixel((610,2442),255)
@@ -285,8 +380,10 @@ class ReleaseWitness(unittest.TestCase):
             root = x.XDefaultRootWindow(recipient)
             x.XSelectInput(recipient,root,(1<<2)|(1<<3))  # The test app, not the observer.
             x.XSync(recipient,0)
-            control = stack.enter_context(display(x)) if observe or poll else None
+            control = stack.enter_context(display(x)) if observe or poll or clock_probe else None
             witness = stack.enter_context(Witness(x,self.record,control).run()) if observe else None
+            probe = clock_probe(control) if clock_probe else None
+            before = probe() if probe else None
             readings,old = [sample_pointer(x,control,root)] if poll else [],None
             for _ in range(iterations):
                 with subprocess.Popen(self.click,cwd=self.work,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as click:
@@ -319,20 +416,62 @@ class ReleaseWitness(unittest.TestCase):
                     old = tuple(map(int,raw.split()))
                 if skip_poll:
                     self.assertTrue(paused,'pause did not cover a press')
+            after = probe() if probe else None
             if unrelated:
                 subprocess.run(['xdotool','click','3'],check=True,timeout=2)
-            if not witness:
-                return recipient_events(x,recipient,root), [], old
-            # Stop the recording before retrieving the complete event list.
-            # Callback delivery is not used as a clock.
-            seen = witness.finish()
-            self.assertEqual(recipient_events(x,recipient,root),seen)
-            return seen,readings,old
+            if witness:
+                # Callback delivery is not used as a clock.
+                seen = witness.finish()
+                self.assertEqual(recipient_events(x,recipient,root),seen)
+            else:
+                seen = recipient_events(x,recipient,root)
+            if probe:
+                return seen,old,before,after
+            return [event.button for event in seen],readings if witness else [],old
 
     def observed(self, replay):
         events,readings,old = replay
         low,high = bracket(events,readings,self.target,old)
         return high-low
+
+    def test_clock_probed_outside_the_paired_click(self):
+        clock = runpy.run_path(str(ROOT/'release_event_clock.py'))
+        server = ServerClock(clock['Probe'])
+        counts = {name:{'trials':0,'helper_refusals':0} for name in ('control','record_clock')}
+        clock_refusals, widths, ages, round_trips = {}, [], [], []
+        for block in range(24):
+            for use_clock in ((False,True) if block%2==0 else (True,False)):
+                arm = counts['record_clock' if use_clock else 'control']
+                arm['trials'] += 1
+                if not use_clock:
+                    events,_,old = self.replay(observe=False,poll=False)
+                    self.assertEqual(events,[Button(PRESS,1,*self.target,0),Button(RELEASE,1,*self.target,BUTTON1)])
+                    arm['helper_refusals'] += old is None
+                    continue
+                events,old,before,after = self.replay(poll=False,clock_probe=server.bind)
+                self.assertEqual([e.button for e in events],
+                                 [Button(PRESS,1,*self.target,0),Button(RELEASE,1,*self.target,BUTTON1)])
+                ages.extend(server.ages)
+                round_trips.extend(p.received_ns-p.sent_ns for p in (*before,*after))
+                if old is None:
+                    arm['helper_refusals'] += 1
+                    continue  # Keep the refused slot; the observer cannot replace the original receipt.
+                try:
+                    server.check_model()
+                    low,high = clock['witnessed_pair'](events,self.target,old,before,after,
+                        stamp_span_ns=BENCH_STAMP_SPAN_NS,rate_error_ppm=BENCH_RATE_ERROR_PPM)
+                except ValueError as exc:
+                    reason = str(exc)
+                    clock_refusals[reason] = clock_refusals.get(reason,0)+1
+                    continue
+                widths.append((high-low+999)//1000)
+        self.assertTrue(widths,'no accepted server-clock bound')
+        print(json.dumps({'clock_arms':counts,'clock_refusals':clock_refusals,'server_resolution_field_ms':server.resolution_ms,
+                          'bench_stamp_span_ns':BENCH_STAMP_SPAN_NS,'bench_rate_error_ppm':BENCH_RATE_ERROR_PPM,
+                          'anchor_stamp_age_upper_ns':[min(ages),max(ages)],'anchor_round_trip_ns':[min(round_trips),max(round_trips)],
+                          'server_release_width_us':{'min':min(widths),'median':statistics.median(widths),'max':max(widths)},
+                          'bounds_computed':len(widths),'bounds_within_software_budget':sum(w<=SOFTWARE_BUDGET_US for w in widths)}),
+              flush=True)
 
     def test_paired_arm_click_widths(self):
         modes = {'control':(False,False),'record_only':(True,False),'poll_only':(False,True),'record_and_poll':(True,True)}

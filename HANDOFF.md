@@ -30,10 +30,13 @@ Qualify the camera, reference clock, and a narrower independently verified
 release witness off-device first. The [v4 operator and synthetic optical
 checks](docs/review/startup-stock-admission-20261127/evidence/stock-admission-v4-optical-preflight.json)
 passed 103 Linux/ARM fixture checks. The [Xvfb release-witness replay](docs/review/startup-stock-admission-20261127/OPTICAL.md#release-witness-bench-result)
-left RECORD-only as a candidate. Concurrent pointer polling narrowed accepted
-bounds but caused input-helper refusals; do not use it in a real trial. The
-Scribe event clock and capture/light chain are still unqualified. No short
-physical calibration has run.
+left RECORD-only as a candidate. Concurrent pointer polling caused
+input-helper refusals and must not run during a real trial. The separate
+[pre/post clock replay](docs/review/startup-stock-admission-20261127/evidence/release-event-clock-xvfb-20261128.json)
+kept all 24 original click receipts; 16 yielded 2.553–3.492 ms software
+release intervals and eight failed the timestamp-age check. Do not copy the
+Xvfb model to Scribe. A matching Scribe event clock and the capture/light
+chain are still unqualified; no short physical calibration has run.
 
 1. Use a fresh private workspace and the [host verification procedure](docs/review/startup-stock-admission-20261127/README.md#maintainer-verification-on-test-env).
    The new refusal details are diagnostic only. Do not change any guard or
