@@ -2,57 +2,52 @@
 
 ## Start here: 2026-11-28 (Asia/Shanghai)
 
-**Offline work only since the last handback.** The v2 locator found one whole
-Aidoku card without input. The separate v2 measurement stopped at read-only
-admission with `timeout_selftest_failed`: no upload, launcher mount, card
-opening or sample. Both visits were independently released; the last handback
-was at 03:24:35 Asia/Shanghai on November 28. No Aidoku lease, connection or
-cleanup remains. Do not retry the v2 workspace. The v3 locator on `test-env`
-is a new, unused plan; it has no live guard or measurement payload. Obtain
-fresh authorization and a coordinated handback before any device commands.
+**Keep the installed control. Do not resume the old A/B or its recovery.**
+The last independently verified Scribe daily install is Aidoku 0.1.3 from
+`f3e5070` ([delivery receipt](docs/review/startup-stock-admission-20261127/evidence/f3e5070-delivery.json)). The first-generation cleanup candidate
+(B) has not been merged or installed. The [digital results and dispositions](docs/review/startup-stock-admission-20261127/README.md#ordinary-card-pilot)
+retain one accepted v3 diagnostic, both excluded warmups, and two accepted
+formal pairs (AB, BA). B's observer was ready 60–100 ms and 30–70 ms earlier,
+respectively. The first card-to-Library SEND difference straddled zero; the
+second favored B. Neither measures visible ink or proves a first-screen gain.
 
-**The last independently verified Scribe daily install is Aidoku 0.1.3 from
-`f3e5070`.** It includes `97173d0` (background toolbar reads), `83cac53`
-(reuse the cache reconciliation lookup), and `f3e5070` (coalesce each native
-query response write). The last change was explicitly approved despite
-missing its performance screen. The installed GUI and launcher did not
-change in that delivery; both query helper copies and KPM metadata were
-verified. The current changes are diagnostic tooling only, not a new product
-build, startup optimization, or deployment. See the [delivery receipt](docs/review/startup-stock-admission-20261127/evidence/f3e5070-delivery.json).
+**Pair 3 A is administratively closed, not normally released.** It stopped
+before arming, launcher bind, and card input. An independently checked
+administrative receipt binds the original attempt, confirms native state and
+absence of its staging and journal, and records quarantine of the old owner
+record. No original-owner `release` is expected. The precise historical
+predicate is unknown. Pair 3 B and both pair 4 slots were never dispatched.
+Do not reopen the original workspaces, replay the retired readback, reconstruct
+ownership, fill in a release receipt, or backfill the old cohort. WeRead is an
+off-device comparison only. No past handback proves current availability.
 
-**Next experiment:** get one accepted ordinary-card Scribe sample with
-`launcher-generation-v1` and `stock-admission-v3`. The [same-version firmware
-replay](docs/review/startup-stock-admission-20261127/evidence/timeout-abi-20261128.json)
-reproduced the latest refusal: Scribe 5.19.5 BusyBox rejects `timeout -k`.
-The updated operator uses one direct-process KILL deadline on all tested
-firmware. It refuses failed state queries even if stdout looks plausible,
-and does not retry input after a timeout. [88 checks passed on `test-env`](docs/review/startup-stock-admission-20261127/evidence/stock-admission-v3-qualification.json),
-including the three original firmware applets and interrupted closeout. No v3
-physical access or timing sample exists. Older unclassified refusals remain
-unclassified.
+**Next gate: [external video calibration](docs/review/startup-stock-admission-20261127/OPTICAL.md).** Keep the ordinary native Library card and do not
+time a managed foreground launch. The optical interval ends at the visible
+usable Aidoku Library and subtracts only the actual loading screen's visible
+interval. The historical XTEST press/release bracket alone was about 52–54 ms;
+its nominal press delay cannot be subtracted to invent a precise trigger.
+Qualify the camera, reference clock, and a narrower independently verified
+release witness off-device first. The [v4 operator and synthetic optical
+checks](docs/review/startup-stock-admission-20261127/evidence/stock-admission-v4-optical-preflight.json)
+passed 103 Linux/ARM fixture checks. `test-env` had no enumerated video
+capture device at preparation time; no short physical calibration has run.
 
-1. Use the [host-only v3 resume procedure](docs/review/startup-stock-admission-20261127/README.md#resume-off-device-first).
-   Recheck that the private locator is unused and its reference installation
-   still applies. Never use the earlier v2 frame or package as the live guard.
-2. Follow the [ready queue](docs/review/startup-stock-admission-20261127/READY_QUEUE.md).
-   Announce ready only with approval and complete material. The actual
-   operator takes the shared OS lock immediately before the owner/token lease.
-   First take one no-input locator from the native Library. Verify return
-   before classifying its fresh frame or sealing the measurement. When ready
-   again, use a new lease; open the ordinary card at most once and only after
-   admission. If either visit is refused, stop and retain the precise reason.
-3. Evaluate only a same-visit, closed and independently released sample. The
-   historical 150–170 ms preparation stage is actionable only if it
-   reproducibly explains a long segment *and* the observer record was
-   published early enough to leave usable slack. Otherwise, investigate the
-   release-to-worker interval (0.51–0.58 s in older ordinary-card visits)
-   without bypassing the normal entry. Framebuffer and driver timestamps are
-   not the loading-excluded, actual visible Library endpoint.
+1. Use a fresh private workspace and the [host verification procedure](docs/review/startup-stock-admission-20261127/README.md#maintainer-verification-on-test-env).
+   The new refusal details are diagnostic only. Do not change any guard or
+   use a frozen v2/v3 attempt or frame for a new plan.
+2. Only when capture and trigger preflight pass, [queue a short control-only
+   calibration](docs/review/startup-stock-admission-20261127/READY_QUEUE.md).
+   Retain no-input location, private off-lease sealing, one guarded card
+   opening, native restoration, and independently verified handback. Take a
+   fresh lease for each visit and do not hold it for footage analysis.
+3. If the measured bound cannot resolve the predeclared tens-of-milliseconds
+   comparison, park B. Otherwise start a **new**, balanced optical cohort.
+   Keep SEND and observer stages as diagnostics, never the promotion metric.
 
-**Do not rerun initialized-Library direct-frame feasibility.** It is closed:
-metadata worker completion missed the latest loading draw start by 379.755 ms
-on Scribe and 367.411 ms on the independent PW6 recheck. Keep the loading
-frame and existing display/input checks. See the [closure evidence](docs/review/startup-stock-admission-20261127/evidence/initialized-library-readiness.json).
+**Do not rerun initialized-Library direct-frame feasibility.** Metadata
+completion missed the latest loading draw start by 379.755 ms on Scribe and
+367.411 ms on PW6. Keep the loading frame and existing display/input checks;
+see the [closure evidence](docs/review/startup-stock-admission-20261127/evidence/initialized-library-readiness.json).
 
 ## Historical 2026-11-26 handoff (Asia/Shanghai)
 

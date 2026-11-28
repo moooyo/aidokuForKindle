@@ -1,0 +1,171 @@
+# Scribe first screen: external-video calibration
+
+## Scope and current gate
+
+Measure a normal **Aidoku card opening from the Scribe's native Library**.
+The endpoint is the first optically visible, usable Aidoku Library, not its
+framebuffer, SEND, driver acknowledgement, or all covers arriving. Subtract
+only the interval during which the loading screen is actually visible. The
+first-generation cleanup candidate (B) stays off the installed control until
+there is a qualifying optical comparison. The old digital cohort is closed;
+no visit or capture from it can be used as a new guard or optical sample.
+
+The v4 diagnostic operator and synthetic optical timing checks have passed on
+`test-env`. They do not qualify a real camera or event witness. No video
+capture device or `ffprobe` was available on the checked Linux host or its
+isolated toolchain; no calibrated external capture path has been supplied.
+There is consequently **no ready notice and no physical calibration result**.
+Complete the capture and witness preflight below before requesting the shared
+Scribe. Do not book the device while resolving either prerequisite.
+
+## Capture and trigger preflight (no Kindle access)
+
+- Use a fixed external high-speed camera, preferably global shutter at
+  **480 fps or faster**. A real 240 fps camera can qualify only if the measured
+  bounds pass; the nominal rate is not evidence. Lock its exposure, focus,
+  geometry and gain. Frame the whole display and an in-view timing witness
+  together. Avoid flicker, glare, moiré and any occlusion of the required
+  Library regions. Preserve only private original footage and review inputs;
+  use no footage of unrelated activity and publish aggregates only.
+- Qualify the exact capture and decode path on a bench fixture. Film an
+  independent clock-driven patterned light and a target across the screen
+  region while capturing the witness. Verify exposure/readout skew of those
+  regions, the PTS clock scale against the reference, and consecutive source
+  frames across several clip positions. Test dropped/repeated frames and
+  retimed slow-motion exports with the known pattern. Do not transcode,
+  interpolate, trust metadata frame rate, or replace missing timestamps.
+  Record conservative bounds for clock-rate error (ppm) and time of exposure
+  relative to PTS (`frame_padding_us`, including readout and residual jitter).
+  Requalify if the rig, capture mode, lens position, or decode path changes.
+- Keep the existing guarded paired XTEST tap: one matching card, one press,
+  one release, no input fallback. The archived device-clock brackets were
+  **51.819–54.035 ms** wide; they begin before queuing the pair, not after its
+  nominal 50 ms server delay. They cannot resolve this experiment, even with
+  an ideal camera. Do not subtract that delay or use host command launch,
+  received SSH output, a pointer motion, or a Kindle screen update as release.
+- Prepare a **passive server-side ButtonRelease witness**, with the matching
+  button, root location and single-run identity. Bench-verify that it observes
+  the existing XTEST release rather than causing input. Use a timestamped
+  external light cue after that observation. Bound the server-event clock to
+  the reference clock and the light's actual edge to that same clock (using
+  timestamp brackets around round trips, not the midpoint or an average
+  latency). Include server timestamp quantization, scheduling/transport,
+  clock drift and measured light response. Keep a bound for **this visit**
+  on `light edge − actual release`, not the smallest bench latency. Qualify
+  the witness on an isolated X display with the same guarded event sequence,
+  including delayed/missing replies, unrelated or duplicate button events, and
+  a slow recording. Require a supported passive event interface for the real
+  firmware; an unavailable interface or unbound cue is a stop, not permission
+  to instrument the card or substitute a different entry. No listener or
+  reference-light hardware is qualified by the current software fixtures.
+
+On `test-env`, decode the unchanged camera clip from a private workspace with
+its qualified tools. The selected video stream's decoded presentation order
+must match the numbered, decoded frames reviewed by both reviewers. Keep
+original video PTS, no frame-rate filter, and verify one decoded image for
+each frame record. Example commands once the decoder is available:
+
+```sh
+ffprobe -v error -select_streams v:0 -show_streams -show_frames \
+  -show_entries stream=time_base:frame=pts -of json "$clip" > "$work/pts.json"
+ffmpeg -v error -i "$clip" -map 0:v:0 -fps_mode passthrough -start_number 0 \
+  "$frames/frame-%06d.png"
+python3 -IB "$tools/optical_first_screen.py" "$work/pts.json" "$work/edges.json"
+```
+
+This helper consumes metadata and annotations only. It rejects missing or
+nonmonotonic PTS, gaps above 5 ms after clock-rate allowance, uncertain
+ordering, and an unconfirmed Library dwell. It does not certify the physical
+recording, the trigger witness, the installation, or handback. The bench
+checks and the physical operator's exact receipt remain independent gates.
+
+## Review and precision gate
+
+Before a trial, freeze the relevant regions (loading artwork and Library
+body and navigation) and the edge rules. Use the same lighting and scene in
+both arms. Each reviewer, blind to the arm and the other's marks, labels the
+following from the untouched frames. For an edge, give the last confidently
+before and first confidently after frame; include all uncertain exposures in
+the bracket. The analyzer takes the **union** of the two reviews, not their
+intersection or midpoint. Keep the whole interval if loading disappears and
+the usable Library appears inside the same bracket; do not assume the gap is
+zero.
+
+- `release_marker`: the unique reference-light edge for the guarded release.
+  It is not the release itself. Correct it by the independently bounded delay.
+- `loading_on` and `loading_off`: when the recognizable loading page first
+  becomes visible and when it is no longer visible. Use one contiguous
+  loading interval. A blank flash, a partial transition that cannot be
+  classified, or a missed loading page is not evidence of its duration.
+- `library`: the first visibly usable Aidoku Library, including the layout,
+  readable entries or the correct empty state, and navigation. Cover
+  placeholders are allowed; ignore unrelated dynamic status indicators. Reject
+  a transient candidate that becomes unusable again. `library_through` is a
+  later frame proving at least 100 ms of uninterrupted usability, **not** the
+  endpoint added to the result.
+
+Each `edges.json` record has this form (illustrative synthetic frame indices,
+not a measured device visit):
+
+```json
+{
+  "schema": 1,
+  "clock_rate_error_ppm": 0,
+  "frame_padding_us": 0,
+  "marker_minus_release_us": [2000, 2500],
+  "reviews": [
+    {"release_marker": [10, 11], "loading_on": [60, 61], "loading_off": [120, 121], "library": [120, 121], "library_through": 150},
+    {"release_marker": [10, 11], "loading_on": [60, 61], "loading_off": [120, 121], "library": [120, 121], "library_through": 150}
+  ]
+}
+```
+
+Use integer microseconds for bounds, not nominal per-frame durations. The
+primary interval is `(loading_on - release) + (Library - loading_off)` with
+outward bounds on both intervals. Report raw release-to-Library and visible
+loading separately as context. Do not subtract an unobserved loading phase,
+or any time spent between loading disappearing and the usable screen.
+
+The calibration target is **30 ms**. Require a release bound no wider than
+**8 ms** and a loading-excluded visit bound no wider than **14 ms**, after all
+clock, exposure and labeling uncertainty. A passing pair then has width at
+most **28 ms**: savings are `[A.low − B.high, A.high − B.low]`. This is a
+measurement-resolution gate, not evidence that launch-to-launch variation
+is small. Check these bounds again for **every** accepted visit; in particular,
+a separate loading-off edge can make nominal 240 fps insufficient. Reject an
+ambiguous clip, an unverifiable cue, and any timing or custody refusal.
+
+## Short physical calibration and decision
+
+1. Prepare the capture rig, qualified locator inputs and approved credentials
+   before coordinating a fresh shared-lock visit. There is no ready batch if
+   the rig, live observation path, or authorization is missing. A prior
+   handback (including the old administrative closure) is not availability.
+2. Do a **new no-input locator** from the active native Library. Independently
+   verify return. Classify and seal its own current frame off-lease, then
+   preflight one conditional **control-only** opening. Camera capture must be
+   ready before that separate fresh lease; do not wait under lock for setup,
+   analysis, or a person to tap. Keep all existing official-card, input,
+   installation, restoration and independent absence checks. The staged
+   launcher is temporary. Do not open a book, clear cache, or change settings.
+3. Record one accepted A opening and enough dwell, then close, clean and
+   release immediately. Stop on any refusal; do not send a second input.
+   Review the footage after release. A valid optical interval below both
+   width limits qualifies the method, not B. If the calibration cannot
+   resolve 30 ms, **park B**. Do not fall back to Library SEND. If the method
+   cannot yet be calibrated at all, keep B on hold and record what is missing.
+4. Only after a passing calibration, use a **new cohort** with separately
+   excluded A and B warmups and four balanced pairs AB, BA, AB, BA. Freeze
+   one installation, artwork admission, cover-cache regime (do not reset
+   user cache), operator, camera setup, and evidence checks in advance.
+   Match procedures and tap helper in both arms; only the trace launcher's
+   guarded first-generation cleanup differs. Give each slot a fresh locator
+   and a separate fresh measurement lease. Include only exact source-bound,
+   independently cleaned and released optical visits. Keep all failures;
+   don't replace individual slots or combine cohorts.
+5. A useful preliminary pass requires all four pairs, a positive median of the
+   paired lower bounds, positive midpoint medians within each order, and at
+   least three pairs whose lower bound is above zero. The primary evidence is
+   the loading-excluded optical interval; digital stages can explain a result
+   but cannot override it. A pass nominates B for an independent confirmation,
+   not installation. Otherwise keep the installed control.

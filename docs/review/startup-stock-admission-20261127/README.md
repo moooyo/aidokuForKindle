@@ -2,11 +2,10 @@
 
 This diagnostic archive accompanies the [current handoff](../../../HANDOFF.md).
 The last verified Scribe daily development delivery is [`f3e5070`](evidence/f3e5070-delivery.json).
-`stock-admission-v3` is test tooling only; it is not part of the installed
-launcher, helper or GUI. It supersedes the archived `stock-admission-v2`
-operator for fresh plans. No Scribe `f3e5070` ordinary-card timing sample
-has been accepted. No schedule, authorization or shared lease is transferred
-by this document.
+These are test tools, not part of the installed launcher, helper or GUI.
+`stock-admission-v4` adds refusal details for **fresh** plans. V2 and v3
+workspaces are frozen evidence, not dispatchable inputs. This archive grants
+no schedule, authorization, knowledge of current availability, or lease.
 
 ## Timeout correction and handback: November 28
 
@@ -78,44 +77,90 @@ archive; a v3 measurement requires its own v3 locator and newly sealed guard.
   match the earlier inputs byte for byte; the transport differs only in the
   gzip timestamp. See the [archived test results](evidence/archive-fixtures.log).
 
+## Ordinary-card pilot
+
+The accepted v3 diagnostic measured card release to Library SEND at
+**3.313–3.366 s**, worker birth to GUI launch at **960–980 ms**, the portrait
+transaction at **530–550 ms**, observer preparation at **190–210 ms**, and
+remaining wait at **0–10 ms**. The two adjacent cleanup stages took **90–110 ms**
+together. Publication was bounded **90–170 ms** before the parent entered its wait;
+that is not a power-service subscription timestamp. Empty cleanup applies
+only to a first generation in a launcher directory just created and checked
+by the owner. A fallback generation may have real records to remove.
+
+The offline candidate (B) skips that first-generation empty cleanup only.
+Eight pairs per firmware measured conservative median observer-ready gains
+of **35–75 ms** (Scribe) and **30–70 ms** (PW6). Both maintained Library body
+pixels outside the dynamic top bar, settings navigation, and exit. The
+separate whole-launch replay did not settle the question: the Scribe control
+failed portrait calibration and the two PW6 pairs disagreed. All disposable
+firmware guests were stopped and their temporary disks removed.
+
+The physical screen planned two excluded warmups and four formal pairs in
+AB, BA, AB, BA order. These are digital results, not visible first-screen
+measurements. Positive differences favor B.
+
+| Visit or pair | Observer start to ready | Card release to Library SEND | Disposition |
+| --- | --- | --- | --- |
+| A warmup | 200–220 ms | 3.157–3.210 s | Excluded, independently returned |
+| B warmup | 90–110 ms | 1.980–2.031 s | Excluded, independently returned |
+| 1 AB | 60–100 ms earlier (preparation: 50–90 ms) | −43.914 to +62.676 ms | Both accepted and returned |
+| 2 BA | 30–70 ms earlier (preparation: 40–80 ms) | +79.811 to +185.283 ms | Both accepted and returned |
+| 3 A | No sample | No sample | Locator returned; measurement refused before arming, bind mount, or input |
+| 3 B, 4 BA | Not dispatched | Not dispatched | Do not fill the missing slots |
+
+Pair 3 A originally returned `native_snapshot` and `closeout`; readback
+remained `PENDING` even after the one permitted repair request was consumed.
+The original owner did not issue another repair. A subsequently authorized
+administrative closeout independently verified the same attempt, still
+unarmed on the admitted boot, native state and no residual mount or study
+paths. It cleaned only the owned staging and journal, and quarantined the old
+host record intact. This is **administrative closure, not an original-owner
+release**, and never a timing sample. The prepared original-owner observation
+was not sent and is retired. Do not read, edit, or replay the old attempts as
+part of this follow-up. WeRead stays an off-device comparison only; none of
+these receipts attests that the shared device is currently available.
+
+Twenty-seven isolated fault scenarios reproduced the refusal boundary. A
+persisting failure of `native()` can explain both refusals; an isolated
+snapshot write conflict need not block cleanup and a persistent boot mismatch
+rejects rather than returning `PENDING`. Overlay verification, intent files,
+or stage ownership can instead block cleanup after a different snapshot
+failure. The historical reason remains unknown. V4 splits snapshot read,
+write, and boot failures, and sends fixed `AB_DETAIL` tags for the native and
+pre-arm close/readback/finalize checks. Tags are retained separately in host
+reports; they cannot authorize retry, cleanup, mutation, or release.
+
 ## Resume off-device first
 
-No ready entry is active. On `test-env`, the owner's private state directory
-`$HOME/.local/state/aidoku-stock-admission-20261127` holds `resume-v3.json`
-(the unused v3 locator workspace pointer) and `inputs.json` (lab bindings).
-`resume.json` still identifies the historical v2 workspace. None of these
-records contains a credential or an authorization. Do not copy them into Git
-or print their contents in chat. The v3 workspace has no measurement payload
-or live guard. A missing workspace is a reason to rebuild and preflight a
-fresh plan, not to dispatch a historical frame or reuse an earlier attempt.
-
-After syncing `main`, use the configured SSH agent and start with a host-only
-check on `test-env`. The code is meant to run in the private work directory,
-not in the checkout. Read these values locally and do not echo private paths:
+Start with the [external-video precision and calibration plan](OPTICAL.md).
+There is no active ready entry or reusable live guard. On `test-env`, the
+private `inputs.json` under `$HOME/.local/state/aidoku-stock-admission-20261127`
+binds the retained lab prerequisites. Historical cohort pointers and receipts
+are evidence only; keep them private and do not dispatch from them. For the
+v4 offline result, `v4-optical-offline.json` identifies the new, unused
+qualification workspace and its capture blocker. It is not a ready notice.
+To recheck that packet on `test-env` without echoing private paths:
 
 ```sh
 state="$HOME/.local/state/aidoku-stock-admission-20261127"
 export AIDOKU_STOCK_INPUTS="$state/inputs.json"
-work=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["workspace"])' "$state/resume-v3.json")
-python3 -I "$work/run_stock_generation.py" preflight locator
+work=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["workspace"])' "$state/v4-optical-offline.json")
+python3 -IB "$work/run_stock_generation.py" preflight locator
 ```
 
-This preflight expands the pinned SSH configuration locally and checks the
-packet; it does not connect to the Kindle or acquire the lease. Verify that
-there is no send intent or attempt, and that the expected installation still
-applies. If the software version or official entry has changed, do not edit
-an old receipt or relax the comparisons; the retained plan no longer applies.
+Preflight expands the pinned SSH configuration locally and checks the packet;
+it neither connects nor acquires a lease. Verify the reference installation
+still applies. If it or the official entry has changed, use a fresh workspace
+and requalify instead of editing old receipts or relaxing comparisons.
 
-When the user authorizes continuation, follow the [ready queue](READY_QUEUE.md).
-A single explicit approval can include the locator and one conditional
-opening. Report ready only with approval and complete material. The runner
-holds the cross-project OS lock while acquiring and using the owner/token
-record; verify release immediately. First run the no-input locator from an
-already active native Library: no wake, pointer, page/tab action or launcher
-mount. The offline `seal` step requires its own v3 closed fresh frame, checks
-unambiguous Library and one whole official card, and tests the match with the
-ARM selector. Only then preflight `measure` and announce ready again; there
-is no reservation while sealing.
+Only after capture preflight and authorization, use the [ready queue](READY_QUEUE.md).
+Run the no-input locator from an already active native Library: no wake,
+pointer, page/tab action or launcher mount. Verify release before offline
+`seal` of the fresh same-version locator, an unambiguous Library match, and
+one whole official card via the ARM selector. Then preflight one conditional
+measurement and use a separate fresh lease. Do not reserve the device while
+sealing, setting up recording, or analyzing footage.
 
 The physical runner takes the approved expiry and per-visit budget through
 `--approval-expires` and `--max-visit-seconds`. The respective minimums are
@@ -167,8 +212,11 @@ firmware startup or physical visit. The final `qualify_stock_operator.py`
 requires the seven integrated suites' real logs and regenerated templates.
 The [v3 qualification](evidence/stock-admission-v3-qualification.json) is
 historical evidence, not the preflight or approval for a different payload.
-The archived reports contain aggregates and refusal/release states, not raw
-frames, traces, device identities or lease credentials.
+The [v4 preflight record](evidence/stock-admission-v4-optical-preflight.json)
+summarizes 75 integrated checks, 18 additional launcher/lock regressions, and
+10 synthetic optical checks. No independent light, camera, or device visit
+was qualified. The archived reports contain aggregates and refusal/release
+states, not raw frames, traces, device identities or lease credentials.
 
 ## Choose the next experiment from a valid sample
 

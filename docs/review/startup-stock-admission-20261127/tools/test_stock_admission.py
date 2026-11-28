@@ -163,6 +163,33 @@ class AdmissionTests(unittest.TestCase):
                 (m.root/'df-value').write_text(value+'\n')
                 self.refuse(m,reason)
 
+    def test_post_upload_native_failure_retains_the_specific_query_reason(self):
+        for fault, reason in (('live_reader','reader_state_unverified'),
+                              ('sleeping','power_not_active_or_unreadable'),
+                              ('native_background','native_foreground_unverified'),
+                              ('statusbar_down','statusbar_unverified'),
+                              ('window_stopped','window_manager_unverified')):
+            with self.subTest(fault=fault):
+                m = self.fixture('measure')
+                # Reserve creates the real fixture journal; stage upload uses
+                # these utilities to populate the synthetic reference files.
+                for name in ('mkdir','cp','chmod','dirname'):
+                    (m.bin/name).symlink_to(shutil.which(name))
+                m.device.assert_reply(m.invoke(),'ADMITTED','admit')
+                m.device.assert_reply(m.invoke('reserve'),'RESERVED','reserve')
+                source = FIXTURE['replace'](m.device.script.read_text(), 'native_before=$(native snapshot)',
+                                            f': >"$model/{fault}"\nnative_before=$(native snapshot)')
+                m.device.script.write_text(source)
+                result = m.invoke('run')
+                self.assertEqual((result.returncode,result.stdout,result.stderr),(1,b'',(
+                    f'AB_DETAIL snapshot_{reason}\nAB_REFUSED native_snapshot_read_failed\n'
+                    f'AB_DETAIL close_{reason}\nAB_DETAIL close_native_unverified\nAB_REFUSED closeout\n').encode()))
+                result = m.invoke('readback')
+                self.assertEqual((result.returncode,result.stdout,result.stderr),(0,
+                    f'AB_READBACK_PENDING measure {LABEL} {BOOT}\n'.encode(),
+                    f'AB_DETAIL readback_{reason}\nAB_DETAIL readback_native_unverified\n'.encode()))
+                self.assertFalse((m.device.state/'armed').exists() or (m.root/'clicks').exists() or m.device.inputs())
+
     def test_timeout_is_only_required_for_measure_and_failure_is_diagnostic(self):
         for kind in ('locator','measure'):
             m = self.fixture(kind)

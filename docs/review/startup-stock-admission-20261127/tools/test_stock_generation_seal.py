@@ -40,9 +40,11 @@ class SealingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'invalid_locator_qualification'):
                 RUN['verify_locator'](root)
             old = root/'device.sh'
-            old.write_bytes((HERE/'measure-template.sh').read_bytes().replace(b'stock-admission-v3', b'stock-admission-v2'))
-            with self.assertRaisesRegex(ValueError, 'wrong_device_template'):
-                RUN['script_at'](old, 'measure')
+            for version in (b'stock-admission-v2', b'stock-admission-v3'):
+                with self.subTest(version=version):
+                    old.write_bytes((HERE/'measure-template.sh').read_bytes().replace(RUN['OPERATOR'].encode('ascii'), version))
+                    with self.assertRaisesRegex(ValueError, 'wrong_device_template'):
+                        RUN['script_at'](old, 'measure')
 
     def test_full_measurement_envelope_in_disposable_directory_only(self):
         frame, = (p for p in private_path('historical_fixture').glob('attempt-*/locator.frame') if (p.parent/'released').is_file()

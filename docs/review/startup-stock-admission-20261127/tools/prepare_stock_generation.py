@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 private_path = runpy.run_path(str(HERE/'stock_private_inputs.py'))['private_path']
 SOURCE = 'f3e5070577e74a29552f772491edac660ec62a53'
 DIAGNOSTIC = 'launcher-generation-v1'
-OPERATOR = 'stock-admission-v3'
+OPERATOR = 'stock-admission-v4'
 QUERY = 'aidoku/app/aidoku-native-query'
 APP = 'aidoku/app/aidoku'
 RELEASE_PROOFS = ('owner_and_token_checked', 'native_restored_and_connections_closed', 'lease_directory_absent_after_release')
@@ -54,7 +54,10 @@ def annotate_native_admission(text):
     original = text[start:end]
     annotated = change(original, 'native() (\n', '''native() (
     native_reject() {
-        if [ "${1:-}" = admission ]; then printf '%s\\n' "$2" >&8; fi
+        case "${1:-}" in
+            admission) printf '%s\\n' "$2" >&8;;
+            snapshot|close|readback|finalize) diagnostic_detail "${1}_$2";;
+        esac
         exit 1
     }
 ''')
@@ -110,7 +113,9 @@ def make_device(original, kind):
     text = change(text, '    for f in "$pkg/payload/aidoku/app/aidoku" "$pkg/payload.tsv"',
                   '    for f in "$pkg/payload/aidoku/app/aidoku" "$pkg/payload/aidoku/app/aidoku-native-query" "$pkg/payload.tsv"')
     text = change(text, 'native_before=$(native) && put "$state/native" "$native_before" && cp "$boot" "$state/boot" || fail native_snapshot',
-                  'native_before=$(native) && put "$state/native" "$native_before" && same_boot || fail native_snapshot')
+                  '''native_before=$(native snapshot) || fail native_snapshot_read_failed
+put "$state/native" "$native_before" || fail native_snapshot_write_failed
+same_boot || fail native_snapshot_boot_unverified''')
     original_tab = 'sh "$stage/input/navigation.sh" library "$label" >/dev/null || fail navigation\n'
     observe_tab = '''stock_view=$(sh "$stage/input/navigation.sh" inspect "$label") &&
     printf '%s\\n' "$stock_view" | grep -Eq '^library [0-9]+ [0-9]+$' || fail already_on_library_required

@@ -3,6 +3,9 @@
 
 admission_reason() { printf '%s\n' "$1"; exit 1; }
 
+# Details are for postmortems, never a proof of restoration or a retry signal.
+diagnostic_detail() { printf 'AB_DETAIL %s\n' "$1" >&2; return 1; }
+
 stock_admit() (
     [ "$(id -u)" = 0 ] || admission_reason privilege_unverified
     directory "$media" && directory "$home" && directory "$home/app" && directory "$data" &&
@@ -52,7 +55,9 @@ close_original() (
 
 close_owned() (
     policy=$1
-    close_scope || exit 1
+    detail_scope=close
+    if [ "$policy" = readback ]; then detail_scope=readback; fi
+    close_scope || { diagnostic_detail "${detail_scope}_scope_unverified"; exit 1; }
     # A delayed repair request may observe a spent intent, but it must not
     # repeat the repair steps. Only the call that claimed it can send input.
     if [ "$policy" = repair ] && ! absent "$state/input-restore-intent"; then policy=confirm; fi
@@ -60,13 +65,16 @@ close_owned() (
     if line "$state/closed" "$label"; then
         already_closed=yes
     else
-        absent "$state/closed" || exit 1
+        absent "$state/closed" || { diagnostic_detail "${detail_scope}_record_unverified"; exit 1; }
     fi
     if absent "$state/armed"; then
         # This journal could have received files, but it could not navigate or click.
-        no_overlay && native >/dev/null && absent "$state/tap-intent" && absent "$state/active-slot" &&
-            absent "$state/input-restore-intent" || exit 1
-        absent "$stage" || stage_owned || exit 1
+        no_overlay || { diagnostic_detail "${detail_scope}_overlay_unverified"; exit 1; }
+        native "$detail_scope" >/dev/null || { diagnostic_detail "${detail_scope}_native_unverified"; exit 1; }
+        absent "$state/tap-intent" || { diagnostic_detail "${detail_scope}_tap_intent_present"; exit 1; }
+        absent "$state/active-slot" || { diagnostic_detail "${detail_scope}_active_slot_present"; exit 1; }
+        absent "$state/input-restore-intent" || { diagnostic_detail "${detail_scope}_restore_intent_present"; exit 1; }
+        absent "$stage" || stage_owned || { diagnostic_detail "${detail_scope}_stage_owner_unverified"; exit 1; }
     else
         line "$state/armed" "$label" && stage_owned || exit 1
         if [ "$policy" = repair ] && [ "$already_closed" = no ]; then
@@ -84,7 +92,7 @@ close_owned() (
             stock_original && no_overlay && lights compare || exit 1
         fi
     fi
-    close_scope || exit 1
+    close_scope || { diagnostic_detail "${detail_scope}_scope_unverified"; exit 1; }
     @READBACK_RETURN@
     { [ "$already_closed" = yes ] || put "$state/closed" "$label"; } && owned_receipt
 )
@@ -92,11 +100,19 @@ close_owned() (
 @READBACK_FUNCTIONS@
 
 finalize_owned() (
-    current_boot_is && stock_lock_is_current && line "$state/reserved" "$label" && line "$state/closed" "$label" &&
-        no_overlay && native >/dev/null || exit 1
-    if ! absent "$stage"; then stage_owned && rm -rf "$stage" || exit 1; fi
-    absent "$stage" && stock_lock_is_current && rm -rf "$state" && clean_absent &&
-        printf 'AB_FINALIZED %s %s\n' "$kind" "$label"
+    close_scope || { diagnostic_detail finalize_scope_unverified; exit 1; }
+    line "$state/closed" "$label" || { diagnostic_detail finalize_record_unverified; exit 1; }
+    no_overlay || { diagnostic_detail finalize_overlay_unverified; exit 1; }
+    native finalize >/dev/null || { diagnostic_detail finalize_native_unverified; exit 1; }
+    if ! absent "$stage"; then
+        stage_owned || { diagnostic_detail finalize_stage_owner_unverified; exit 1; }
+        rm -rf "$stage" || { diagnostic_detail finalize_stage_remove_failed; exit 1; }
+    fi
+    absent "$stage" || { diagnostic_detail finalize_stage_remaining; exit 1; }
+    stock_lock_is_current || { diagnostic_detail finalize_scope_unverified; exit 1; }
+    rm -rf "$state" || { diagnostic_detail finalize_journal_remove_failed; exit 1; }
+    clean_absent || { diagnostic_detail finalize_residue_unverified; exit 1; }
+    printf 'AB_FINALIZED %s %s\n' "$kind" "$label"
 )
 
 case "$action" in

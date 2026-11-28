@@ -24,7 +24,7 @@ _private = runpy.run_path(str(HERE/'stock_private_inputs.py'))
 private_path, device_hostname = (_private[k] for k in ('private_path', 'device_hostname'))
 SOURCE = 'f3e5070577e74a29552f772491edac660ec62a53'
 DIAGNOSTIC = 'launcher-generation-v1'
-OPERATOR = 'stock-admission-v3'
+OPERATOR = 'stock-admission-v4'
 OPERATION_LOCK_MODULE = Path('/usr/local/lib/kindle-physical/device_lock.py')
 KINDS = ('locator', 'measure')
 COMMON_TOOLS = ('flock', 'usleep', 'cmp', 'stat', 'readlink', 'gzip', 'base64', 'sqlite3')
@@ -40,6 +40,18 @@ MEASURE_ADMISSION_REASONS = frozenset({'timeout_probe_target_missing', 'timeout_
 }
 ADMIT_BOOT_REASONS = frozenset({'boot_unreadable', 'boot_invalid'})
 RESERVE_BOOT_REASONS = frozenset({'reservation_boot_unverified'})
+# This allowlist is evidence only. Keep it separate from AB_REFUSED and the
+# exact stdout receipts that govern retry, restoration, and release.
+NATIVE_DETAILS = ('hardware_unverified', 'reader_state_unverified', 'power_not_active_or_unreadable',
+                  'native_foreground_unverified', 'statusbar_unverified', 'window_manager_unverified')
+PREARM_DETAILS = ('scope_unverified', 'record_unverified', 'overlay_unverified', 'native_unverified',
+                  'tap_intent_present', 'active_slot_present', 'restore_intent_present', 'stage_owner_unverified')
+DIAGNOSTIC_DETAILS = frozenset(
+    [f'{scope}_{detail}' for scope in ('snapshot', 'close', 'readback', 'finalize') for detail in NATIVE_DETAILS]
+    + [f'{scope}_{detail}' for scope in ('close', 'readback') for detail in PREARM_DETAILS]
+    + [f'finalize_{detail}' for detail in (*PREARM_DETAILS[:4], 'stage_owner_unverified', 'stage_remove_failed',
+                                          'stage_remaining', 'journal_remove_failed', 'residue_unverified')]
+)
 QUALIFICATION = 'stock-admission-qualified.json'
 RELEASE_PROOFS = ('owner_and_token_checked', 'native_restored_and_connections_closed', 'lease_directory_absent_after_release')
 ATTEMPT = re.compile(r'attempt-([0-9a-f]{16})')
@@ -229,6 +241,13 @@ def ssh_transport(lease, request, argv, source, kind, label, env, operations):
         refusals = [tag.decode('ascii') for tag in re.findall(rb'^AB_REFUSED ([a-z_]{1,64})$', err, re.M)[:12]]
         operation.update(status=status, refusals=refusals)
         require(len(out) <= 7*1024**2 and len(err) <= 65536, 'oversized_device_reply')
+        if type(status) is int and status in (0, 1):
+            detail = (row.decode('ascii') for row in re.findall(rb'^AB_DETAIL ([a-z_]{1,64})\n', err, re.M))
+            allowed = {'run': ('snapshot_', 'close_'), 'close': ('close_',), 'confirm-close': ('close_',),
+                       'readback': ('readback_',), 'finalize': ('finalize_',)}.get(action, ())
+            tags = list(dict.fromkeys(tag for tag in detail if tag in DIAGNOSTIC_DETAILS and tag.startswith(allowed)))
+            if tags:
+                operation['details'] = tags[:8]
         return status, out
     return exchange
 
@@ -631,7 +650,8 @@ def main():
                 and qualification['operator'] == OPERATOR and qualification['physical_access'] is False
                 and all(qualification[key] is True for key in ('both_integrated_device_variants_verified',
                     'linux_disconnection_fixtures_passed', 'guarded_arm_home_to_library_recovery_verified',
-                    'read_only_admission_fixtures_passed', 'scribe_5195_direct_kill_verified',
+                    'read_only_admission_fixtures_passed', 'snapshot_and_prearm_refusal_details_verified',
+                    'diagnostic_details_do_not_authorize_retry_or_release', 'scribe_5195_direct_kill_verified',
                     'hard_timeout_closeout_fixture_passed', 'firmware_watchdog_journal_fd_scope_verified',
                     'bounded_busy_finalization_fixture_passed', 'shared_operation_lock_scope_verified')),
                 'operator_not_qualified_off_device')

@@ -20,7 +20,7 @@ def qualify():
     host = runpy.run_path(str(HERE/'run_stock_generation.py'))
     require(HERE.parent == Path('/root') and HERE.name.startswith('aidoku-stock-generation-20261127.') and
             not HERE.stat().st_mode & 0o077, 'wrong_private_workspace')
-    counts = {'phase':4, 'recovery':46, 'sealing':3, 'transport':4, 'native':3, 'firmware-timeout':3, 'admission':7}
+    counts = {'phase':4, 'recovery':49, 'sealing':3, 'transport':5, 'native':3, 'firmware-timeout':3, 'admission':8}
     for name, count in counts.items():
         log = (HERE/f'logs/{name}.log').read_text()
         require(log.splitlines()[-1] == 'OK' and re.search(rf'^Ran {count} tests? in ', log, re.M),
@@ -56,6 +56,8 @@ def qualify():
               'host_close_timeout_exact_readback_and_verified_release': True,
               'host_close_timeout_without_exact_readback_does_not_release': True,
               'read_only_admission_fixtures_passed': True,
+              'snapshot_and_prearm_refusal_details_verified': True,
+              'diagnostic_details_do_not_authorize_retry_or_release': True,
               'bound_reserve_refusal_before_journal_releases_untouched': True,
               'unknown_reserve_disposition_keeps_ownership': True,
               'timed_out_admission_reply_never_authorizes_reserve': True,

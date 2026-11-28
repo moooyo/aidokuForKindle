@@ -206,6 +206,13 @@ chmod 700 "$stage/clock" "$stage/input/framewatch" "$stage/input/tile-input"
 printf '%s\n' "$kind" >"$stage/plan-kind"
 if [ "$kind" = measure ]; then printf 'trace fixture\n' >"$stage/trace-launch.sh"; fi'''
         source = replace(source, 'tar -xzf - -C "$stage" || fail stage_upload', body)
+        source = replace(source, 'native_before=$(native snapshot)', r'''# Inject after the last stage/reference check, not at initial admission.
+case "${FIXTURE_SNAPSHOT:-}" in
+    native) : >"$model/native_busy";;
+    write) printf 'fixture no-clobber sentinel\n' >"$state/native";;
+    boot) printf '11111111-2222-3333-4444-666666666666\n' >"$boot";;
+esac
+native_before=$(native snapshot)''')
         # Some fixtures choose to park after opening the real FD but before flock.
         gate = 'exec 9<"$state"; flock -n 9 || fail operation_running\ncurrent_boot_is && stock_run_may_stage'
         source = replace(source, gate, '''exec 9<"$state"
@@ -221,8 +228,9 @@ current_boot_is && stock_run_may_stage''')
     def argv(self, action, boot=BOOT):
         return ['sh',str(self.script),action,LABEL,'stock','500',boot if action != 'admit' else '-']
 
-    def call(self, action, boot=BOOT):
-        return subprocess.run(self.argv(action, boot), capture_output=True, timeout=12)
+    def call(self, action, boot=BOOT, *, snapshot_fault=''):
+        return subprocess.run(self.argv(action, boot), env=dict(os.environ, FIXTURE_SNAPSHOT=snapshot_fault),
+                              capture_output=True, timeout=12)
 
     def expect(self, action, marker, boot=BOOT):
         p = self.call(action, boot)
@@ -316,6 +324,79 @@ number() { case "$1" in ''|*[!0-9]*) return 1;; esac; }
                             if behind.poll() is None:
                                 (d.root/'resume').touch(exist_ok=True)
                                 behind.communicate(timeout=9)
+
+    def test_snapshot_failures_split_before_any_stimulus(self):
+        for fault, tag in (('native','read_failed'),('write','write_failed'),('boot','boot_unverified')):
+            with self.subTest(fault=fault):
+                d = self.fixture('measure')
+                d.expect('admit','ADMITTED')
+                d.expect('reserve','RESERVED')
+                result = d.call('run', snapshot_fault=fault)
+                self.assertEqual(result.returncode,1,result)
+                self.assertIn(f'AB_REFUSED native_snapshot_{tag}\n'.encode(),result.stderr)
+                self.assertTrue(d.stage.is_dir())
+                self.assertFalse(any((d.state/name).exists() for name in ('armed','tap-intent','active-slot','input-restore-intent')))
+                self.assertFalse((d.root/'clicks').exists() or (d.root/'bound_mount').exists() or d.inputs())
+                if fault == 'write':
+                    self.assertEqual((d.state/'native').read_text(),'fixture no-clobber sentinel\n')
+                    self.assertEqual(result.stdout, f'AB_RESTORED measure {LABEL}\n'.encode())
+                    d.expect('finalize','FINALIZED')
+                    d.expect('absent','ABSENT')
+                elif fault == 'native':
+                    self.assertIn(b'AB_DETAIL close_native_unverified\n',result.stderr)
+                    self.assertEqual(d.expect('readback','READBACK_PENDING').stderr,
+                                     b'AB_DETAIL readback_native_unverified\n')
+                    (d.root/'native_busy').unlink()
+                    d.expect('readback','READBACK_UNTOUCHED')
+                    self.assertFalse((d.state/'closed').exists())
+                    d.expect('confirm-close','RESTORED')
+                    d.expect('finalize','FINALIZED')
+                    d.expect('absent','ABSENT')
+                else:
+                    self.assertIn(b'AB_DETAIL close_scope_unverified\n',result.stderr)
+                    self.assertEqual(d.call('readback').stderr,b'AB_REFUSED different_boot\n')
+
+    def test_prearm_details_never_change_readback_or_remove_residue(self):
+        for fault, tag, verb in (
+                ('foreign_mount','overlay_unverified','PENDING'), ('tap-intent','tap_intent_present','PENDING'),
+                ('active-slot','active_slot_present','PENDING'), ('input-restore-intent','restore_intent_present',None),
+                ('owner','stage_owner_unverified','PENDING'), ('closed','record_unverified',None)):
+            with self.subTest(fault=fault):
+                d = self.fixture('measure')
+                d.expect('reserve','RESERVED')
+                self.assertEqual(d.call('run',snapshot_fault='native').returncode,1)
+                (d.root/'native_busy').unlink()
+                path = d.stage/'owner' if fault == 'owner' else d.root/fault if fault == 'foreign_mount' else d.state/fault
+                path.write_bytes(b'foreign\n')
+                observed = d.call('readback')
+                detail = f'AB_DETAIL readback_{tag}\n'.encode()
+                if verb:
+                    d.assert_reply(observed, 'READBACK_'+verb, 'readback')
+                    self.assertEqual(observed.stderr,detail)
+                else:
+                    self.assertEqual((observed.returncode,observed.stdout,observed.stderr),
+                                     (1,b'',detail+b'AB_REFUSED readback_unverified\n'))
+                self.assertEqual(d.call('close').stderr,f'AB_DETAIL close_{tag}\nAB_REFUSED closeout\n'.encode())
+                self.assertEqual(d.call('finalize').stderr,b'AB_DETAIL finalize_record_unverified\nAB_REFUSED finalize\n')
+                self.assertEqual(path.read_bytes(),b'foreign\n')
+                self.assertTrue(d.stage.is_dir() and d.state.is_dir())
+                self.assertFalse((d.state/'armed').exists() or (d.root/'clicks').exists() or d.inputs())
+
+    def test_finalization_reports_the_guard_that_preserved_owned_state(self):
+        for fault, tag in (('foreign_mount','overlay_unverified'),('native_busy','native_unverified'),
+                           ('owner','stage_owner_unverified')):
+            with self.subTest(fault=fault):
+                d = self.fixture('measure')
+                d.expect('reserve','RESERVED')
+                failed = d.call('run',snapshot_fault='write')
+                self.assertEqual(failed.returncode,1)
+                self.assertEqual((d.state/'closed').read_text(),LABEL+'\n')
+                path = d.stage/'owner' if fault == 'owner' else d.root/fault
+                path.write_text('fixture barrier\n')
+                self.assertEqual(d.call('finalize').stderr,f'AB_DETAIL finalize_{tag}\nAB_REFUSED finalize\n'.encode())
+                self.assertTrue(d.stage.is_dir() and d.state.is_dir())
+                self.assertEqual(path.read_text(),'fixture barrier\n')
+                self.assertFalse((d.root/'clicks').exists() or d.inputs())
 
     def test_empty_or_new_boot_never_proves_mutable_operation_restored(self):
         d = self.fixture('measure')

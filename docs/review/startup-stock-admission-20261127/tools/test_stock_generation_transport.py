@@ -17,6 +17,32 @@ RUN, BASE, BOOT, LABEL, HOME, VIEW = (FIX[name] for name in ('RUN','BASE','BOOT'
 
 
 class TransportReplay(unittest.TestCase):
+    def test_detail_tokens_are_bounded_and_do_not_replace_exact_readback(self):
+        frame = f'AB_READBACK_PENDING measure {LABEL} {BOOT}\n'.encode()
+
+        class FixtureLease:
+            @staticmethod
+            def status(_request):
+                return {'ownership_verified':True}
+        with tempfile.TemporaryDirectory(prefix='stock-details-wire-') as name:
+            endpoint = Path(name)/'endpoint.sh'
+            endpoint.write_bytes(b'''#!/bin/sh
+printf '%s' "$FRAME"
+printf '%s\\n' 'AB_DETAIL readback_tap_intent_present' 'AB_DETAIL readback_tap_intent_present' \\
+    'AB_DETAIL readback_unknown' 'AB_DETAIL close_stage_owner_unverified' 'private system output' >&2
+printf '%s' 'AB_DETAIL readback_record_unverified' >&2
+if [ "$SLOW" = yes ]; then exec sleep 15; fi
+''')
+            endpoint.chmod(0o700)
+            for slow, expected in (('no', 0), ('yes', 'timeout')):
+                operations = []
+                exchange = RUN['ssh_transport'](FixtureLease(),None,[str(endpoint)],b'',
+                                                'measure',LABEL,dict(os.environ,FRAME=frame.decode(),SLOW=slow),operations)
+                status, raw = exchange('readback',1,boot=BOOT)
+                self.assertEqual((status,raw),(expected,frame))
+                self.assertEqual(operations[-1]['refusals'],[])
+                self.assertEqual(operations[-1].get('details'), ['readback_tap_intent_present'] if slow=='no' else None)
+
     def test_admission_text_is_not_trusted_when_transport_never_completes(self):
         for accepted in (True, False):
             with self.subTest(device_gate_passed=accepted), tempfile.TemporaryDirectory(prefix='stock-admit-wire-') as directory:

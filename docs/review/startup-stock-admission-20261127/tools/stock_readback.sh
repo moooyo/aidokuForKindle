@@ -11,7 +11,7 @@ readback_result() {
 }
 
 readback_owned() (
-    close_scope || exit 1
+    close_scope || { diagnostic_detail readback_scope_unverified; exit 1; }
     if close_owned readback; then
         exit 0
     fi
