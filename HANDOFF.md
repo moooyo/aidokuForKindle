@@ -105,9 +105,15 @@ and evdev checks were much smaller. Scribe rejected a name-hinted node and
 reopened the roster; PW6 had no metadata candidate. A recognized sensor,
 stale/malformed hints and error/ambiguity paths passed functional fixtures,
 not hardware timing. Keep an empty shortlist non-authoritative and preserve
-all file-drop and WM-direction order. If continuing, identify endpoint and
-kernel release paths off-device before proposing a narrowly proven duplicate
-inspection improvement. No production code or device state changed.
+all file-drop and WM-direction order. The [firmware release audit](docs/review/startup-stock-admission-20261127/EVDEV_RELEASE.md)
+then matched the stock Scribe 5.19.5 and both 5.20.1 guest kernels, including
+byte-matching the guests' boot partitions. Final evdev client retirement
+waits for ordinary RCU even with other opens; input-handle retirement and
+last-user driver close are separate conditional steps. Static sources do not
+attribute the measured time or prove which slot was the last reader. If
+continuing, use a guest non-last-client control or prove duplicate-open
+elimination without weakening identity, errors or order. No production code
+or device state changed.
 
 **Do not rerun initialized-Library direct-frame feasibility.** Metadata
 completion missed the latest loading draw start by 379.755 ms on Scribe and

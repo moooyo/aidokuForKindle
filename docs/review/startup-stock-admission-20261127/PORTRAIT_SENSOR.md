@@ -106,12 +106,13 @@ Scribe run used exclusive `mkdir` with a host-chosen random path and a
 same-boot inode/mode recheck. The PW6 run already qualified and was not repeated.
 
 **Do not turn this into an empty-shortlist shortcut.** The functional fixture
-with a misleading empty hint still discovers a sensor via evdev. The next
-useful check is to map endpoint classes and release paths for the reviewed
-firmware, separately from any actual sensor observation. Seek a condition
-that proves a duplicate inspection can be eliminated, not a way to retain
-an event descriptor past the WM-direction read, skip a negative scan by
-profile, or loosen an ambiguity/error check. No candidate is promoted.
+with a misleading empty hint still discovers a sensor via evdev. The separate
+[firmware release audit](EVDEV_RELEASE.md) verified a per-client RCU wait and
+separated the last-user input close path, without allocating the measured
+time to either. Seek a condition that proves a duplicate inspection can be
+eliminated, not a way to retain an event descriptor past the WM-direction
+read, skip a negative scan by profile, or loosen an ambiguity/error check.
+No candidate is promoted.
 
 ## Reproduce on test-env
 
