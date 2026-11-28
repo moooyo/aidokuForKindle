@@ -180,7 +180,8 @@ portrait arguments, keep the same executable and signal, lease and publication
 checks, and leave all other CLI inputs on the existing parser. Measure it with
 matched trials and a wrapper-only control before inferring any savings. Do
 not weaken lease validation, change AQ2's timeout or switch supervisors
-based on these runs. No such parser candidate has been implemented here.
+based on these runs. The separate [offline parser A/B](PORTRAIT_ARGV_AB.md)
+implements and tests the hypothesis only in a scratch build.
 
 ## Reproduce off-device
 

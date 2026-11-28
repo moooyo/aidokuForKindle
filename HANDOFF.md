@@ -84,10 +84,18 @@ on each guest; the full Rust parser took about 118 ms on Scribe and 127 ms
 on PW6, while AQ2 hello visibility to validation was at most about 1 ms.
 Two full-probe PW6 C-supervisor attempts refused calibration and were cleaned
 up; the narrower C control passed but does not explain the refusals. Keep
-that optional route out of full pre-read qualification. A canonical-argument
-parser fast path is an offline hypothesis only; test it against the existing
-CLI and guards before any promotion. No production source or real-device
-state was changed by this work.
+that optional route out of full pre-read qualification.
+
+**Do not promote the [canonical-argument fast parser](docs/review/startup-stock-admission-20261127/PORTRAIT_ARGV_AB.md#outcome-do-not-promote).**
+The offline default-shell A/B verified argument and owner-refusal equivalence.
+The parser improved in every valid pair, but whole portrait calibration did
+not pass the predeclared screen on either guest. Scribe lost two of four
+pairs to calibration refusals and was slower in both remaining pairs; PW6
+completed the four pairs with one faster, two slower and one unresolved.
+Keep the current production parser, the ordinary-card entry and the optical
+hold. Do not retry the fixed cohort or relax its guards. The scratch source
+overlay and aggregate evidence are retained; nothing was installed on the
+physical Kindle.
 
 **Do not rerun initialized-Library direct-frame feasibility.** Metadata
 completion missed the latest loading draw start by 379.755 ms on Scribe and
