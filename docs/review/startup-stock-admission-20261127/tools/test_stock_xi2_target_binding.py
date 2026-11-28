@@ -117,7 +117,8 @@ class TargetBinding(FIXTURE['GuardedClickFixture']):
             fn.restype,fn.argtypes = result,args
         cls.instrumented = [*cls.click[:-3],FIXTURE['KIT']/'target-fixture-input','tap',cls.guard,SLOT]
 
-    def replay_target(self, *, variant=True, moved=False, change_view=False, grab=False, cover=False, record_clock=False, slot=SLOT):
+    def replay_target(self, *, variant=True, moved=False, change_view=False, grab=False, cover=False,
+                      record_clock=False, slot=SLOT, after_delivery=None):
         frame = self.frame.copy()
         target = self.target
         if moved:
@@ -166,6 +167,8 @@ class TargetBinding(FIXTURE['GuardedClickFixture']):
             raw = observer.finish()
             delivered = FIXTURE['recipient_events'](x,library,root,child)
             diverted = FIXTURE['recipient_events'](x,other,root,window) if grab or cover else []
+            if after_delivery is not None:
+                after_delivery(delivered)
             return run,raw,observer.pointer,delivered,diverted,target,root,child,clock,before,after
 
     def test_receipt_candidate_preserves_guarded_pair(self):

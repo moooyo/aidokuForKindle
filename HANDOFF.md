@@ -43,10 +43,14 @@ matched all 24 raw pairs to independent core delivery without a helper refusal.
 The [target-binding counterexample](docs/review/startup-stock-admission-20261127/OPTICAL.md#xi2-target-binding-and-delivery-counterexample)
 then showed that a valid helper target/slot receipt and matching raw events
 can coexist with delivery to a different window under an existing grab.
-Do not promote that receipt, the RECORD witness, or the Xvfb clock bound to
-Scribe. Next check independent native dispatch attribution with the existing
-closed-visit waiter/worker proof. Native delivery, firmware event clock, and
-capture/light remain unqualified. No physical calibration has run.
+The [dispatch attribution replay](docs/review/startup-stock-admission-20261127/OPTICAL.md#stock-dispatch-attribution)
+also accepted the same closed process shape when a separate request opened
+the document after the witnessed click was diverted. Keep these checks for
+process identity and cleanup, not input attribution. Park the optical A/B
+until independent native delivery or dispatch evidence is available. Do not
+promote the fixture receipts, RECORD witness, or Xvfb clock bound to Scribe.
+Firmware event timing and capture/light remain unqualified. No physical
+calibration has run.
 
 1. Use a fresh private workspace and the [host verification procedure](docs/review/startup-stock-admission-20261127/README.md#maintainer-verification-on-test-env).
    The new refusal details are diagnostic only. Do not change any guard or

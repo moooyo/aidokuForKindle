@@ -15,8 +15,10 @@ release-witness replay have passed on `test-env`. The [same-version firmware
 check](#scribe-5195-firmware-clock) found no RECORD provider in the stock Xorg
 image. Do not use the RECORD-based witness on that Scribe. No video capture
 or `ffprobe` was available on the checked Linux host or its isolated toolchain.
-There is **no ready notice and no physical calibration result**. Complete a
-supported witness and capture preflight before requesting the shared device.
+There is **no ready notice and no physical calibration result**. The
+[dispatch replay](#stock-dispatch-attribution) ruled out the existing process
+proof as an independent delivery witness. Keep the study parked unless a
+supported witness and capture chain can independently pass preflight.
 
 ## Capture and trigger preflight (no Kindle access)
 
@@ -238,14 +240,10 @@ are insufficient to establish native card delivery. The grab was an isolated
 fault injector, not part of the measurement method. Do not query by taking
 another grab or select input on the live Kindle window to fill this gap.
 
-This path remains **unqualified for native measurement**. A plausible next
-verification is whether the existing closed-visit stock Library waiter / worker
-proof can independently bind the same single official-card dispatch. Test it
-against diversion, no dispatch, and a competing same-card launch; a later GUI
-frame alone is not proof of cause. If that still cannot disambiguate delivery,
-stop rather than relax the admission or invent a new input path. Matching
-firmware event/clock semantics and a validated external light/camera chain are
-also required before a short calibration.
+The [dispatch attribution replay](#stock-dispatch-attribution) below checks
+whether the existing stock Library waiter / worker proof can close this gap.
+Neither the target receipt nor a later GUI frame is independent evidence of
+delivery.
 
 To repeat the experiment, use the same private XI2 preparation above. Add
 `tools/test_stock_xi2_target_binding.py` and the retained paired input source
@@ -268,6 +266,50 @@ python3 -IB "$work/test_stock_xi2_target_binding.py" --generate-fixture \
 
 This variant refuses compilation without the synthetic framebuffer macro.
 Never add its helper or receipt format to a physical payload.
+
+## Stock dispatch attribution
+
+The [offline dispatch replay](evidence/stock-dispatch-attribution-xvfb-20261128.json)
+exercised the existing generated `owned_app`, exit, sample, and birth-order
+checks over real Linux process, descriptor, mount and log identities. The
+ordinary document script was relocated into the private workspace. A modeled
+Library recipient and a separate modeled request could each invoke that same
+document. The downstream launcher tree and GUI output were fixture stand-ins;
+this did not run the stock Kindle dispatcher or the full physical runner.
+
+- If the witnessed pair reached the intended fixture recipient and it invoked
+  the document, the waiter/worker/runner/GUI checks and bounded exit passed.
+- If the witnessed pair was diverted and nothing invoked the document, process
+  binding refused. No dispatch, the wrong waiter, copied log text on a
+  different descriptor, and a second start marker also refused.
+- If the witnessed pair was diverted **but a separate request invoked the same
+  document**, the entire tested process/exit check passed. Only one start
+  record belonged to this launch, the same mounted launcher was used, and the
+  waiter's whole birth bucket was after the pair bracket. The intended
+  recipient still got no buttons. Tighter clock ordering does not resolve
+  the cause, and neither a valid log nor a later GUI frame identifies it.
+
+The existing safeguards remain useful for identifying and safely closing the
+launched generation, not attributing it to a particular input release. The
+`stock-tap` intent is written by the test before dispatch. The document script
+executes the `--library` waiter and the waiter marks managed startup; neither
+receives a causal identifier for the observed button pair. Do not reinterpret
+these fields as native input-delivery receipts or reclassify the prior digital
+samples. **Park the optical A/B and keep B off the installed control** unless a
+separate, noninterfering observation proves native delivery or binds that
+exact button event to the native dispatch. No additional launch or timeout
+change fixes this identification gap. Firmware event/clock semantics and
+external light/camera calibration remain separate prerequisites.
+
+To reproduce, use the same private XI2 target preparation above. Copy the
+current `tools/` scripts and the product's document launcher at
+`source/packaging/kindle/document-launcher.sh` into that workspace. Use
+`prepare_stock_generation.py`'s `make_device` on the retained common measure
+template to create `measure-template.sh` in the workspace; copy the retained
+common `stage_evidence.py` alongside it. Do not load old attempt records.
+Run the test via the same isolated PID/mount namespace and Xvfb command,
+substituting `/work/test_stock_dispatch_attribution.py`. Its file overlay
+and synthetic process group must never run on a physical device.
 
 ## Review inputs
 
