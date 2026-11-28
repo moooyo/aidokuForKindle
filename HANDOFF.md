@@ -97,6 +97,18 @@ hold. Do not retry the fixed cohort or relax its guards. The scratch source
 overlay and aggregate evidence are retained; nothing was installed on the
 physical Kindle.
 
+**Sensor discovery split: [offline results](docs/review/startup-stock-admission-20261127/PORTRAIT_SENSOR.md#results-and-next-gate).**
+Eight read-only control/probe pairs per 5.20.1 guest put the median
+instrumented no-sensor call at 316 ms (Scribe) and 163 ms (PW6). Retiring
+non-selected and tentative event descriptors dominated; metadata, opens,
+and evdev checks were much smaller. Scribe rejected a name-hinted node and
+reopened the roster; PW6 had no metadata candidate. A recognized sensor,
+stale/malformed hints and error/ambiguity paths passed functional fixtures,
+not hardware timing. Keep an empty shortlist non-authoritative and preserve
+all file-drop and WM-direction order. If continuing, identify endpoint and
+kernel release paths off-device before proposing a narrowly proven duplicate
+inspection improvement. No production code or device state changed.
+
 **Do not rerun initialized-Library direct-frame feasibility.** Metadata
 completion missed the latest loading draw start by 379.755 ms on Scribe and
 367.411 ms on PW6. Keep the loading frame and existing display/input checks;

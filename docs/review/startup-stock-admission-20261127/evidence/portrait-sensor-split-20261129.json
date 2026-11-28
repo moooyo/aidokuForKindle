@@ -1,0 +1,324 @@
+{
+  "date": "2026-11-29",
+  "started": "2026-11-28",
+  "host": "test-env",
+  "source_base": "8521b6d",
+  "scope": "Standalone ARM observer against unmodified Linux input devices in isolated Kindle 5.20.1 firmware guests. Not a complete launch, actual sensor hardware, or first-screen timing.",
+  "comparison": "Original discovery sources versus the same discovery logic with inner marks; not an optimization A/B.",
+  "build": {
+    "target": "armv7-unknown-linux-musleabihf",
+    "output_fs": "xfs",
+    "cargo_jobs": 6
+  },
+  "host_verification_passed": {
+    "existing_backend_tests": 20,
+    "synthetic_evdev_route_and_lifecycle_tests": 8,
+    "report_and_directory_receipt_tests": 5
+  },
+  "synthetic_present_or_bad_metadata_timing_not_used": true,
+  "earlier_scribe_guest_attempts_excluded": [
+    {
+      "reason": "private directory identity receipt refused",
+      "probes_timed": false,
+      "guest_stopped": true
+    },
+    {
+      "reason": "unclassified isolated command refusal",
+      "probes_timed": false,
+      "guest_stopped": true
+    },
+    {
+      "reason": "private directory setup exited 1",
+      "probes_timed": false,
+      "guest_stopped": true
+    }
+  ],
+  "historical_template_check": {
+    "busybox_generated_suffix": "six random characters plus any leading literal Xs",
+    "proved_full_guest_failure_cause": false
+  },
+  "scribe_successful_directory_setup": "host-chosen random path, exclusive mkdir, verified boot/device/inode/mode",
+  "guest_profiles": {
+    "scribe": {
+      "firmware": "5.20.1",
+      "owned_directory_removed": true,
+      "guest_shutdown_verified": true,
+      "outcome": "absent",
+      "route": "fallback_inspect",
+      "excluded_warmups": 2,
+      "successful_pairs": 8,
+      "pairs": [
+        {
+          "order": "ab",
+          "plain_wall_ns": 477966077,
+          "timed_wall_ns": 360770692,
+          "timed_minus_plain_ns": -117195385
+        },
+        {
+          "order": "ba",
+          "plain_wall_ns": 342824461,
+          "timed_wall_ns": 384019923,
+          "timed_minus_plain_ns": 41195462
+        },
+        {
+          "order": "ba",
+          "plain_wall_ns": 288256923,
+          "timed_wall_ns": 322487846,
+          "timed_minus_plain_ns": 34230923
+        },
+        {
+          "order": "ab",
+          "plain_wall_ns": 321405385,
+          "timed_wall_ns": 309527231,
+          "timed_minus_plain_ns": -11878154
+        },
+        {
+          "order": "ab",
+          "plain_wall_ns": 274501307,
+          "timed_wall_ns": 287531846,
+          "timed_minus_plain_ns": 13030539
+        },
+        {
+          "order": "ba",
+          "plain_wall_ns": 298993769,
+          "timed_wall_ns": 236061000,
+          "timed_minus_plain_ns": -62932769
+        },
+        {
+          "order": "ba",
+          "plain_wall_ns": 299084462,
+          "timed_wall_ns": 271058308,
+          "timed_minus_plain_ns": -28026154
+        },
+        {
+          "order": "ab",
+          "plain_wall_ns": 334283385,
+          "timed_wall_ns": 327549154,
+          "timed_minus_plain_ns": -6734231
+        }
+      ],
+      "median_plain_wall_ns": 310244923.5,
+      "median_timed_wall_ns": 316007538.5,
+      "median_timed_thread_cpu_ns": 8938464.0,
+      "median_fallback_drop_share": 0.7615741318136497,
+      "median_all_event_drops_ns": 296745653.0,
+      "timed_wall_range_ns": [236061000, 384019923],
+      "median_timed_minus_plain_ns": -9306192.5,
+      "timed_minus_plain_range_ns": [-117195385, 41195462],
+      "phases": {
+        "metadata": {
+          "count_range": [1, 1],
+          "median_per_visit_sum_ns": 4190692.5,
+          "maximum_one_call_ns": 56477692
+        },
+        "metadata_recheck": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "candidate_open": {
+          "count_range": [1, 1],
+          "median_per_visit_sum_ns": 110461.5,
+          "maximum_one_call_ns": 12696384
+        },
+        "candidate_identity": {
+          "count_range": [1, 1],
+          "median_per_visit_sum_ns": 27115.5,
+          "maximum_one_call_ns": 220846
+        },
+        "candidate_inspect": {
+          "count_range": [1, 1],
+          "median_per_visit_sum_ns": 70384.5,
+          "maximum_one_call_ns": 532615
+        },
+        "candidate_drop": {
+          "count_range": [1, 1],
+          "median_per_visit_sum_ns": 39644461.0,
+          "maximum_one_call_ns": 84614153
+        },
+        "fallback_scan": {
+          "count_range": [1, 1],
+          "median_per_visit_sum_ns": 251132692.0,
+          "maximum_one_call_ns": 281542077
+        },
+        "fallback_open": {
+          "count_range": [5, 5],
+          "median_per_visit_sum_ns": 1106922.5,
+          "maximum_one_call_ns": 993538
+        },
+        "fallback_missing": {
+          "count_range": [27, 27],
+          "median_per_visit_sum_ns": 1271577.0,
+          "maximum_one_call_ns": 4162923
+        },
+        "fallback_open_error": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "fallback_inspect": {
+          "count_range": [5, 5],
+          "median_per_visit_sum_ns": 401230.5,
+          "maximum_one_call_ns": 182308
+        },
+        "fallback_drop": {
+          "count_range": [5, 5],
+          "median_per_visit_sum_ns": 246958115.5,
+          "maximum_one_call_ns": 119903692
+        },
+        "read_pose": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "selected_drop": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        }
+      }
+    },
+    "pw6": {
+      "firmware": "5.20.1",
+      "owned_directory_removed": true,
+      "guest_shutdown_verified": true,
+      "outcome": "absent",
+      "route": "fallback_no_candidate",
+      "excluded_warmups": 2,
+      "successful_pairs": 8,
+      "pairs": [
+        {
+          "order": "ab",
+          "plain_wall_ns": 187051846,
+          "timed_wall_ns": 164082461,
+          "timed_minus_plain_ns": -22969385
+        },
+        {
+          "order": "ba",
+          "plain_wall_ns": 187623923,
+          "timed_wall_ns": 169928308,
+          "timed_minus_plain_ns": -17695615
+        },
+        {
+          "order": "ba",
+          "plain_wall_ns": 158462616,
+          "timed_wall_ns": 196693308,
+          "timed_minus_plain_ns": 38230692
+        },
+        {
+          "order": "ab",
+          "plain_wall_ns": 166692616,
+          "timed_wall_ns": 156077308,
+          "timed_minus_plain_ns": -10615308
+        },
+        {
+          "order": "ab",
+          "plain_wall_ns": 142302077,
+          "timed_wall_ns": 137936615,
+          "timed_minus_plain_ns": -4365462
+        },
+        {
+          "order": "ba",
+          "plain_wall_ns": 184828308,
+          "timed_wall_ns": 162146539,
+          "timed_minus_plain_ns": -22681769
+        },
+        {
+          "order": "ba",
+          "plain_wall_ns": 159711770,
+          "timed_wall_ns": 184901231,
+          "timed_minus_plain_ns": 25189461
+        },
+        {
+          "order": "ab",
+          "plain_wall_ns": 169072846,
+          "timed_wall_ns": 150337307,
+          "timed_minus_plain_ns": -18735539
+        }
+      ],
+      "median_plain_wall_ns": 167882731.0,
+      "median_timed_wall_ns": 163114500.0,
+      "median_timed_thread_cpu_ns": 6008886.0,
+      "median_fallback_drop_share": 0.9680265737973076,
+      "median_all_event_drops_ns": 152878692.5,
+      "timed_wall_range_ns": [137936615, 196693308],
+      "median_timed_minus_plain_ns": -14155461.5,
+      "timed_minus_plain_range_ns": [-22969385, 38230692],
+      "phases": {
+        "metadata": {
+          "count_range": [1, 1],
+          "median_per_visit_sum_ns": 2198385.0,
+          "maximum_one_call_ns": 24961307
+        },
+        "metadata_recheck": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "candidate_open": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "candidate_identity": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "candidate_inspect": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "candidate_drop": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "fallback_scan": {
+          "count_range": [1, 1],
+          "median_per_visit_sum_ns": 155258807.5,
+          "maximum_one_call_ns": 194547230
+        },
+        "fallback_open": {
+          "count_range": [3, 3],
+          "median_per_visit_sum_ns": 547692.5,
+          "maximum_one_call_ns": 361846
+        },
+        "fallback_missing": {
+          "count_range": [29, 29],
+          "median_per_visit_sum_ns": 1128267.5,
+          "maximum_one_call_ns": 440846
+        },
+        "fallback_open_error": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "fallback_inspect": {
+          "count_range": [3, 3],
+          "median_per_visit_sum_ns": 263615.0,
+          "maximum_one_call_ns": 379770
+        },
+        "fallback_drop": {
+          "count_range": [3, 3],
+          "median_per_visit_sum_ns": 152878692.5,
+          "maximum_one_call_ns": 99840923
+        },
+        "read_pose": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        },
+        "selected_drop": {
+          "count_range": [0, 0],
+          "median_per_visit_sum_ns": 0.0,
+          "maximum_one_call_ns": 0
+        }
+      }
+    }
+  },
+  "physical_access": false,
+  "production_logic_changed": false,
+  "disposition": "The no-sensor fallback wall time is concentrated in retiring existing event descriptors. Do not elide the authoritative scan, trust an empty metadata shortlist, or move WM reads before a descriptor drop. Qualify the actual sensor path separately."
+}

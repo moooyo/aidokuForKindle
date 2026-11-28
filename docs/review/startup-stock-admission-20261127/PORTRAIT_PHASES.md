@@ -244,4 +244,6 @@ not emulate a stock Library card press. Do not use any of these intervals to
 promote B, claim visible ink timing, or change the ordinary-card entry. A slow
 no-sensor observation in QEMU is not a measurement of a Scribe with a working
 accelerometer. Likewise, a wide done-acceptance interval is not a reason to
-shorten the poll or relax the completion guard.
+shorten the poll or relax the completion guard. The separate [sensor split](PORTRAIT_SENSOR.md#results-and-next-gate)
+compares the no-sensor fallback against its original modules in standalone
+read-only guest processes, not the full launch.
