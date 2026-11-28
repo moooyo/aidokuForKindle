@@ -11,12 +11,12 @@ there is a qualifying optical comparison. The old digital cohort is closed;
 no visit or capture from it can be used as a new guard or optical sample.
 
 The v4 diagnostic operator, synthetic optical timing checks, and an isolated
-release-witness replay have passed on `test-env`. The witness replay identified
-an event-source candidate, **not** a qualified timing method. No video capture
-device or `ffprobe` was available on the checked Linux host or its isolated
-toolchain. There is **no ready notice and no physical calibration result**.
-Complete both capture and witness preflight before requesting the shared
-Scribe. Do not book it while resolving either prerequisite.
+release-witness replay have passed on `test-env`. The [same-version firmware
+check](#scribe-5195-firmware-clock) found no RECORD provider in the stock Xorg
+image. Do not use the RECORD-based witness on that Scribe. No video capture
+or `ffprobe` was available on the checked Linux host or its isolated toolchain.
+There is **no ready notice and no physical calibration result**. Complete a
+supported witness and capture preflight before requesting the shared device.
 
 ## Capture and trigger preflight (no Kindle access)
 
@@ -78,7 +78,7 @@ resolution only. Polling materially disturbed the original acceptance rate
 in this fixture, so **do not use it during a real measurement**. The aggregate
 helper refusal does not establish its low-level cause, and no guard was changed.
 
-Keep the RECORD-only event source as a bench candidate. The separate
+RECORD alone was effective as an event source in Xvfb. The separate
 [clock replay](evidence/release-event-clock-xvfb-20261128.json) read four
 64-bit XSync `SERVERTIME` values before and after each guarded input, with
 no pointer or clock query during the click. It matched the recorded button
@@ -99,12 +99,9 @@ or replaced. The other **16** returned **2.553–3.492 ms** release intervals
 can resolve the event when its checks hold; this is **not** a qualified clock
 for the Scribe or proof of a reliable end-to-end optical method.
 
-Next, independently verify the same-version Scribe RECORD/SYNC support and
-clock source, timestamp age between probes, and reference-light time and
-response. Do not increase the assumed span merely to admit rejected slots.
-The retained BusyBox replay does not contain a matching X server. No qualified
-capture or light chain is available. The bench harness is not a Kindle runner;
-do not copy it to the device or queue calibration yet.
+Do not widen the assumed timestamp span to admit rejected slots. The
+following firmware result rules out taking this RECORD harness to the stock
+Scribe, regardless of its Xvfb precision.
 
 To reproduce, use a fresh `/root` or temporary Linux workspace and copy
 `tools/test_stock_release_witness.py`, `tools/release_event_clock.py`, and
@@ -124,6 +121,61 @@ Run from the isolated toolchain on `test-env` (bound the outer process too):
 
 Keep the full fixed-arm disposition count if repeating this bench test in a
 new workspace. Do not copy fixture artifacts into a physical payload.
+
+## Scribe 5.19.5 firmware clock
+
+The [same-build static review](evidence/firmware-event-clock-scribe-5195.json)
+used Amazon's Scribe 5.19.5 recovery update and Linux source release on
+`test-env`. The unmodified, read-only root filesystem reported build
+`058-juno_1905_barolo_bellatrix3-479432` and contained the ARM Xorg 1.20.14
+binary. No vendor firmware program was run or installed.
+
+- **No stock server-side RECORD provider.** The server's built-in table
+  registers `SYNC` and `XTEST`; no RECORD name, initializer, or default
+  server module was found. The stock `x.conf` / `makexconfig` / `lxinit`
+  startup files showed no added provider. The generated runtime configuration
+  was not inspected. `libXtst` has `XRecordQueryVersion` and related **client**
+  APIs, which do not add an extension to the server.
+- **The clock path is shared.** XTEST button handling calls
+  `GetPointerEvents`, which takes its time from `GetTimeInMillis`. The
+  `SERVERTIME` callback for SYNC `QueryCounter` samples that same function
+  and extends the 32-bit millisecond value across wrap. The counter's 4 ms
+  resolution field is metadata, not a measured error or event-age bound.
+- **Do not carry over the Xvfb coarse-clock model.** `GetTimeInMillis` uses
+  `CLOCK_MONOTONIC_COARSE` only at a reported resolution below 1 ms. The
+  recovery `boot.img` embeds a Linux 4.9.77-lab126 configuration with `HZ=100`;
+  the matching kernel's `posix_get_coarse_res` returns `KTIME_LOW_RES`, which
+  is the 10 ms tick for that build. The expected successful Xorg branch is
+  therefore `CLOCK_MONOTONIC`, with `gettimeofday` on clock failure. This is
+  a static deduction, not an observed branch or a rate bound. The input
+  helper uses `CLOCK_BOOTTIME`; any new witness must verify their same-boot
+  relation, timestamp age, and protection against steps or suspend.
+
+To repeat the static inventory, extract the linked official update using the
+existing KindleTool into a new private directory on `test-env`. Decompress
+`rootfs.img.gz` there, but do not mount it or run a binary from it. Keep the
+inspector outside the extraction directory:
+
+```sh
+python3 -IB "$tools/inspect_scribe_x11.py" "$extracted/rootfs.img"
+```
+
+The inventory alone does not establish extension registration or clock
+semantics. The additional static review traced the ARM `Xorg` extension
+initializers, the SYNC `SERVERTIME` query callback and `GetPointerEvents`
+call sites, extracted the embedded boot-kernel configuration, and checked
+`kernel/time/posix-timers.c`, `include/linux/ktime.h` and
+`include/linux/jiffies.h` in the matching Amazon source. It did not
+negotiate extensions with a running Kindle display.
+
+**Next witness candidate: XI2 raw buttons.** The image has the XInput
+initializer, XI2 query/select and raw-event conversion/delivery code, and a
+matching `libXi`. That makes XI2 worth a separate offline replay, not an
+approved fallback. Check whether it sees exactly the original guarded XTEST
+pair without altering delivery or helper acceptance. A raw button event does
+not itself provide root coordinates or core button state; preserve independent
+binding to the guarded card and slot. Qualify firmware semantics and the
+external light/camera chain before requesting a fresh physical calibration.
 
 ## Review inputs
 

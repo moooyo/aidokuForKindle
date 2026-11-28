@@ -34,9 +34,14 @@ left RECORD-only as a candidate. Concurrent pointer polling caused
 input-helper refusals and must not run during a real trial. The separate
 [pre/post clock replay](docs/review/startup-stock-admission-20261127/evidence/release-event-clock-xvfb-20261128.json)
 kept all 24 original click receipts; 16 yielded 2.553–3.492 ms software
-release intervals and eight failed the timestamp-age check. Do not copy the
-Xvfb model to Scribe. A matching Scribe event clock and the capture/light
-chain are still unqualified; no short physical calibration has run.
+release intervals and eight failed the timestamp-age check. The
+[same-build Scribe review](docs/review/startup-stock-admission-20261127/OPTICAL.md#scribe-5195-firmware-clock)
+found no stock RECORD provider and traced `SERVERTIME` and button timestamps
+to the same Xorg clock, expected to use `CLOCK_MONOTONIC` on this firmware.
+Retain XI2 raw buttons only as an offline candidate; do not copy the RECORD
+witness or Xvfb clock bound to Scribe. Firmware event delivery, the clock
+bound, and capture/light chain are unqualified. No short physical
+calibration has run.
 
 1. Use a fresh private workspace and the [host verification procedure](docs/review/startup-stock-admission-20261127/README.md#maintainer-verification-on-test-env).
    The new refusal details are diagnostic only. Do not change any guard or
