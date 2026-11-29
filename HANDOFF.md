@@ -2,15 +2,31 @@
 
 ## Start here: 2026-11-29 (Asia/Shanghai)
 
-**Slint constructor subdivision: [firmware-only result](docs/review/startup-stock-admission-20261127/SLINT_CONSTRUCTOR.md#results-eager-globals-and-the-initial-tree-account-for-most-measured-cpu).** In all four qualified detailed visits, eager shared-global initialization
+**Prioritize the pre-loading launcher chain.** A read-only replay of the
+already returned ordinary-card v2 Scribe sample gives 475.913–537.135 ms from
+release bracket to worker birth, 890–910 ms from worker birth to GUI birth, and
+480–491 ms from GUI birth to loading SEND. The direct release-to-loading-SEND
+bracket is 1,866–1,918 ms. The record lacks a waiter birth tick and internal launcher
+marks. Do not mix it with the older pilot's 530–550 ms portrait transaction.
+The [same-file coarse launcher comparison](docs/review/startup-stock-admission-20261127/LAUNCHER_COARSE.md#validation-on-test-env)
+qualified both Scribe guest slots and the first PW6 slot. PW6's reopen refused
+portrait calibration before display takeover; do not backfill it. Both guests
+restored and stopped. The large Scribe repeat-open variation occurred mainly in
+display takeover and GUI-to-loading time. Use the guests to qualify the timing
+joins, not to predict physical savings. The next useful evidence requires a new
+ordinary-card Scribe plan that binds coarse launcher and loading marks in the
+same visit. Defer further Slint micro-optimization; leave the ordinary card,
+evdev fallback, installed program and optical hold unchanged.
+
+**Slint constructor subdivision (completed; further subdivision deferred): [firmware-only result](docs/review/startup-stock-admission-20261127/SLINT_CONSTRUCTOR.md#results-eager-globals-and-the-initial-tree-account-for-most-measured-cpu).** In all four qualified detailed visits, eager shared-global initialization
 and initial tree instantiation were the largest adjacent spans. Together they
 accounted for 66–71% of measured constructor-thread CPU. The same-ELF outer/
 detail comparisons were too variable to resolve instrumentation overhead.
 The first Scribe cohort's two calibration refusals and one shutdown timeout
 remain excluded; both complete follow-up profile cohorts restored and stopped.
 No physical timing or first-screen saving follows. Keep all current behavior;
-a next scratch probe can localize expensive shared initializers and initial
-tree work before proposing a deferral.
+individual shared initializers and initial tree costs are not the current
+optimization target.
 
 **Window initialization subdivision: [firmware-only result](docs/review/startup-stock-admission-20261127/WINDOW_INIT.md#results-the-generated-constructor-dominates-the-window-interval).** Two closed starts per profile put `AppWindow::new()` at
 96–98% of the window bracket on Scribe and 94–99% on PW6. The signal wakeup
@@ -28,10 +44,10 @@ kept the official native card and qualified its target before the temporary
 app bind. GUI birth to loading SEND was 480–491 ms. Backend installation
 (151.103 ms) included 64.520 ms of calibration recheck. The largest adjacent
 subspan was backend ready to window constructed (123.900 ms); the startup
-style read was 88.537 ms. Split `AppWindow::new`, signal-wakeup connection and
-initial projection next; do not remove the sensor fallback or display/input
-checks. The legacy loading sampler did not meet its two-dark-point threshold
-for the half-turn Simplified Chinese label. No visible timing, before/after
+style read was 88.537 ms. The two guest-only window follow-ups are above. Do not
+remove the sensor fallback or display/input checks. The legacy loading sampler
+did not meet its two-dark-point threshold for the half-turn Simplified Chinese
+label. No visible timing, before/after
 comparison, or loading duration was established. The original programs and
 native state were restored, files removed, and the original owner/token
 released at **12:53:56.340940 Asia/Shanghai**. There is no Aidoku pending device
