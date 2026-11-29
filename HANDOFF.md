@@ -2,6 +2,16 @@
 
 ## Start here: 2026-11-29 (Asia/Shanghai)
 
+**Slint constructor subdivision: [firmware-only result](docs/review/startup-stock-admission-20261127/SLINT_CONSTRUCTOR.md#results-eager-globals-and-the-initial-tree-account-for-most-measured-cpu).** In all four qualified detailed visits, eager shared-global initialization
+and initial tree instantiation were the largest adjacent spans. Together they
+accounted for 66–71% of measured constructor-thread CPU. The same-ELF outer/
+detail comparisons were too variable to resolve instrumentation overhead.
+The first Scribe cohort's two calibration refusals and one shutdown timeout
+remain excluded; both complete follow-up profile cohorts restored and stopped.
+No physical timing or first-screen saving follows. Keep all current behavior;
+a next scratch probe can localize expensive shared initializers and initial
+tree work before proposing a deferral.
+
 **Window initialization subdivision: [firmware-only result](docs/review/startup-stock-admission-20261127/WINDOW_INIT.md#results-the-generated-constructor-dominates-the-window-interval).** Two closed starts per profile put `AppWindow::new()` at
 96–98% of the window bracket on Scribe and 94–99% on PW6. The signal wakeup
 connection took about 0.3–1.0 ms across all four guest visits; the projection

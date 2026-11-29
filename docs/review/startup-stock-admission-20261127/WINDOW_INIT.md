@@ -118,5 +118,6 @@ and bindings), adapter acquisition and user initialization, and initial tree
 instantiation in a new scratch build of the generated code. Keep wall and
 thread CPU separate in that comparison and measure the instrumentation's
 effect before attributing a substage. Do not attempt to save the wall residual
-by skipping widget or global initialization. This cohort is not physical
-validation, a timing A/B, or an optical first-screen result.
+by skipping widget or global initialization. The [generated-constructor
+follow-up](SLINT_CONSTRUCTOR.md) completed that subdivision in both guests;
+it does not reinterpret any of these samples or the earlier physical visit.

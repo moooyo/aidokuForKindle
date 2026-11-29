@@ -1,0 +1,601 @@
+{
+  "diagnostic": "slint-constructor-phases-v1",
+  "slint_version": "1.17.1",
+  "host": "test-env",
+  "physical_access": false,
+  "optical_result": false,
+  "ordinary_card_emulated": false,
+  "design": "Same staged ELF, same guest boot per profile, fresh process and equivalent six-book fixture per slot; outer/detail/detail/outer",
+  "exact_published_launcher_and_query": true,
+  "cargo_jobs": 6,
+  "program_bytes": 51453776,
+  "cohorts": [
+    {
+      "profile": "scribe",
+      "firmware": "5.20.1",
+      "geometry": [
+        1860,
+        2480
+      ],
+      "tag": "split-01",
+      "guest_stopped": true,
+      "fixture_and_native_state_restored": true,
+      "visits": [
+        {
+          "slot": 1,
+          "mode": "outer",
+          "passed": false,
+          "reason": "app_shutdown_contract_refused"
+        },
+        {
+          "slot": 2,
+          "mode": "detail",
+          "passed": false,
+          "reason": "portrait_calibration_refused_before_gui"
+        },
+        {
+          "slot": 3,
+          "mode": "detail",
+          "passed": false,
+          "reason": "portrait_calibration_refused_before_gui"
+        },
+        {
+          "slot": 4,
+          "mode": "outer",
+          "passed": true,
+          "calibration_mode": "fixed",
+          "window_wall_us": 313565,
+          "window_thread_cpu_us": 39981,
+          "rust_main_to_loading_send_us": 2544408
+        }
+      ],
+      "valid_pairs": []
+    },
+    {
+      "profile": "pw6",
+      "firmware": "5.20.1",
+      "geometry": [
+        1272,
+        1696
+      ],
+      "tag": "split-01",
+      "guest_stopped": true,
+      "fixture_and_native_state_restored": true,
+      "visits": [
+        {
+          "slot": 1,
+          "mode": "outer",
+          "passed": true,
+          "calibration_mode": "fixed",
+          "window_wall_us": 360947,
+          "window_thread_cpu_us": 88235,
+          "rust_main_to_loading_send_us": 1707844
+        },
+        {
+          "slot": 2,
+          "mode": "detail",
+          "passed": true,
+          "calibration_mode": "fixed",
+          "window_wall_us": 89258,
+          "window_thread_cpu_us": 35815,
+          "rust_main_to_loading_send_us": 1784150,
+          "subdivision": {
+            "generated": {
+              "wall_us": [
+                86901,
+                87010
+              ],
+              "thread_cpu_us": 35192
+            },
+            "phases": {
+              "backend_confirmation": {
+                "wall_us": [
+                  124,
+                  201
+                ],
+                "thread_cpu_us": 161
+              },
+              "allocate_root": {
+                "wall_us": [
+                  278,
+                  303
+                ],
+                "thread_cpu_us": 287
+              },
+              "allocate_shared_globals": {
+                "wall_us": [
+                  2127,
+                  2163
+                ],
+                "thread_cpu_us": 2119
+              },
+              "initialize_shared_globals": {
+                "wall_us": [
+                  37189,
+                  37235
+                ],
+                "thread_cpu_us": 12086
+              },
+              "register_item_tree": {
+                "wall_us": [
+                  6981,
+                  7044
+                ],
+                "thread_cpu_us": 2162
+              },
+              "install_root_bindings": {
+                "wall_us": [
+                  1190,
+                  1350
+                ],
+                "thread_cpu_us": 1274
+              },
+              "return_inner_component": {
+                "wall_us": [
+                  255,
+                  404
+                ],
+                "thread_cpu_us": 307
+              },
+              "acquire_window_adapter": {
+                "wall_us": [
+                  6640,
+                  6671
+                ],
+                "thread_cpu_us": 3355
+              },
+              "user_init_and_focus": {
+                "wall_us": [
+                  2267,
+                  2301
+                ],
+                "thread_cpu_us": 1108
+              },
+              "reacquire_window_adapter": {
+                "wall_us": [
+                  32,
+                  65
+                ],
+                "thread_cpu_us": 47
+              },
+              "instantiate_initial_tree": {
+                "wall_us": [
+                  29523,
+                  29568
+                ],
+                "thread_cpu_us": 12286
+              }
+            },
+            "adapter_initialization": {
+              "parent": "acquire_window_adapter",
+              "wall_us": [
+                6518,
+                6556
+              ],
+              "thread_cpu_us": 3242
+            },
+            "clock_bracket_wall_us": {
+              "sum": 442,
+              "maximum": 125
+            }
+          }
+        },
+        {
+          "slot": 3,
+          "mode": "detail",
+          "passed": true,
+          "calibration_mode": "fixed",
+          "window_wall_us": 87191,
+          "window_thread_cpu_us": 36477,
+          "rust_main_to_loading_send_us": 719329,
+          "subdivision": {
+            "generated": {
+              "wall_us": [
+                83818,
+                83929
+              ],
+              "thread_cpu_us": 35389
+            },
+            "phases": {
+              "backend_confirmation": {
+                "wall_us": [
+                  156,
+                  242
+                ],
+                "thread_cpu_us": 198
+              },
+              "allocate_root": {
+                "wall_us": [
+                  237,
+                  265
+                ],
+                "thread_cpu_us": 249
+              },
+              "allocate_shared_globals": {
+                "wall_us": [
+                  2064,
+                  2094
+                ],
+                "thread_cpu_us": 2053
+              },
+              "initialize_shared_globals": {
+                "wall_us": [
+                  27715,
+                  27839
+                ],
+                "thread_cpu_us": 11609
+              },
+              "register_item_tree": {
+                "wall_us": [
+                  14937,
+                  15081
+                ],
+                "thread_cpu_us": 3149
+              },
+              "install_root_bindings": {
+                "wall_us": [
+                  927,
+                  1001
+                ],
+                "thread_cpu_us": 954
+              },
+              "return_inner_component": {
+                "wall_us": [
+                  28,
+                  69
+                ],
+                "thread_cpu_us": 47
+              },
+              "acquire_window_adapter": {
+                "wall_us": [
+                  6321,
+                  6332
+                ],
+                "thread_cpu_us": 3102
+              },
+              "user_init_and_focus": {
+                "wall_us": [
+                  2244,
+                  2275
+                ],
+                "thread_cpu_us": 1129
+              },
+              "reacquire_window_adapter": {
+                "wall_us": [
+                  30,
+                  61
+                ],
+                "thread_cpu_us": 43
+              },
+              "instantiate_initial_tree": {
+                "wall_us": [
+                  28891,
+                  28938
+                ],
+                "thread_cpu_us": 12856
+              }
+            },
+            "adapter_initialization": {
+              "parent": "acquire_window_adapter",
+              "wall_us": [
+                6226,
+                6258
+              ],
+              "thread_cpu_us": 3019
+            },
+            "clock_bracket_wall_us": {
+              "sum": 411,
+              "maximum": 106
+            }
+          }
+        },
+        {
+          "slot": 4,
+          "mode": "outer",
+          "passed": true,
+          "calibration_mode": "fixed",
+          "window_wall_us": 110590,
+          "window_thread_cpu_us": 36981,
+          "rust_main_to_loading_send_us": 780029
+        }
+      ],
+      "valid_pairs": [
+        {
+          "slots": [
+            1,
+            2
+          ],
+          "detail_minus_outer_window_wall_us": -271689,
+          "detail_minus_outer_window_thread_cpu_us": -52420
+        },
+        {
+          "slots": [
+            3,
+            4
+          ],
+          "detail_minus_outer_window_wall_us": -23399,
+          "detail_minus_outer_window_thread_cpu_us": -504
+        }
+      ]
+    },
+    {
+      "profile": "scribe",
+      "firmware": "5.20.1",
+      "geometry": [
+        1860,
+        2480
+      ],
+      "tag": "split-02",
+      "guest_stopped": true,
+      "fixture_and_native_state_restored": true,
+      "visits": [
+        {
+          "slot": 1,
+          "mode": "outer",
+          "passed": true,
+          "calibration_mode": "fixed",
+          "window_wall_us": 117844,
+          "window_thread_cpu_us": 30624,
+          "rust_main_to_loading_send_us": 985616
+        },
+        {
+          "slot": 2,
+          "mode": "detail",
+          "passed": true,
+          "calibration_mode": "fixed",
+          "window_wall_us": 291331,
+          "window_thread_cpu_us": 43555,
+          "rust_main_to_loading_send_us": 2650205,
+          "subdivision": {
+            "generated": {
+              "wall_us": [
+                270596,
+                270724
+              ],
+              "thread_cpu_us": 42556
+            },
+            "phases": {
+              "backend_confirmation": {
+                "wall_us": [
+                  7755,
+                  7867
+                ],
+                "thread_cpu_us": 558
+              },
+              "allocate_root": {
+                "wall_us": [
+                  9078,
+                  9147
+                ],
+                "thread_cpu_us": 428
+              },
+              "allocate_shared_globals": {
+                "wall_us": [
+                  3103,
+                  3152
+                ],
+                "thread_cpu_us": 2838
+              },
+              "initialize_shared_globals": {
+                "wall_us": [
+                  53505,
+                  53703
+                ],
+                "thread_cpu_us": 13176
+              },
+              "register_item_tree": {
+                "wall_us": [
+                  52167,
+                  52384
+                ],
+                "thread_cpu_us": 3546
+              },
+              "install_root_bindings": {
+                "wall_us": [
+                  1040,
+                  1120
+                ],
+                "thread_cpu_us": 1080
+              },
+              "return_inner_component": {
+                "wall_us": [
+                  34,
+                  81
+                ],
+                "thread_cpu_us": 52
+              },
+              "acquire_window_adapter": {
+                "wall_us": [
+                  30508,
+                  30529
+                ],
+                "thread_cpu_us": 4220
+              },
+              "user_init_and_focus": {
+                "wall_us": [
+                  22794,
+                  22847
+                ],
+                "thread_cpu_us": 1702
+              },
+              "reacquire_window_adapter": {
+                "wall_us": [
+                  51,
+                  102
+                ],
+                "thread_cpu_us": 73
+              },
+              "instantiate_initial_tree": {
+                "wall_us": [
+                  90142,
+                  90211
+                ],
+                "thread_cpu_us": 14883
+              }
+            },
+            "adapter_initialization": {
+              "parent": "acquire_window_adapter",
+              "wall_us": [
+                30272,
+                30376
+              ],
+              "thread_cpu_us": 4010
+            },
+            "clock_bracket_wall_us": {
+              "sum": 651,
+              "maximum": 175
+            }
+          }
+        },
+        {
+          "slot": 3,
+          "mode": "detail",
+          "passed": true,
+          "calibration_mode": "fixed",
+          "window_wall_us": 106011,
+          "window_thread_cpu_us": 39342,
+          "rust_main_to_loading_send_us": 1324434,
+          "subdivision": {
+            "generated": {
+              "wall_us": [
+                94919,
+                95077
+              ],
+              "thread_cpu_us": 38312
+            },
+            "phases": {
+              "backend_confirmation": {
+                "wall_us": [
+                  201,
+                  322
+                ],
+                "thread_cpu_us": 243
+              },
+              "allocate_root": {
+                "wall_us": [
+                  238,
+                  266
+                ],
+                "thread_cpu_us": 254
+              },
+              "allocate_shared_globals": {
+                "wall_us": [
+                  8290,
+                  8338
+                ],
+                "thread_cpu_us": 3152
+              },
+              "initialize_shared_globals": {
+                "wall_us": [
+                  22069,
+                  22254
+                ],
+                "thread_cpu_us": 11599
+              },
+              "register_item_tree": {
+                "wall_us": [
+                  10850,
+                  11039
+                ],
+                "thread_cpu_us": 2571
+              },
+              "install_root_bindings": {
+                "wall_us": [
+                  1276,
+                  1352
+                ],
+                "thread_cpu_us": 1093
+              },
+              "return_inner_component": {
+                "wall_us": [
+                  34,
+                  84
+                ],
+                "thread_cpu_us": 53
+              },
+              "acquire_window_adapter": {
+                "wall_us": [
+                  5434,
+                  5453
+                ],
+                "thread_cpu_us": 2794
+              },
+              "user_init_and_focus": {
+                "wall_us": [
+                  1775,
+                  1801
+                ],
+                "thread_cpu_us": 1044
+              },
+              "reacquire_window_adapter": {
+                "wall_us": [
+                  65,
+                  96
+                ],
+                "thread_cpu_us": 81
+              },
+              "instantiate_initial_tree": {
+                "wall_us": [
+                  44348,
+                  44411
+                ],
+                "thread_cpu_us": 15428
+              }
+            },
+            "adapter_initialization": {
+              "parent": "acquire_window_adapter",
+              "wall_us": [
+                5328,
+                5360
+              ],
+              "thread_cpu_us": 2695
+            },
+            "clock_bracket_wall_us": {
+              "sum": 529,
+              "maximum": 153
+            }
+          }
+        },
+        {
+          "slot": 4,
+          "mode": "outer",
+          "passed": true,
+          "calibration_mode": "fixed",
+          "window_wall_us": 287252,
+          "window_thread_cpu_us": 89203,
+          "rust_main_to_loading_send_us": 1182597
+        }
+      ],
+      "valid_pairs": [
+        {
+          "slots": [
+            1,
+            2
+          ],
+          "detail_minus_outer_window_wall_us": 173487,
+          "detail_minus_outer_window_thread_cpu_us": 12931
+        },
+        {
+          "slots": [
+            3,
+            4
+          ],
+          "detail_minus_outer_window_wall_us": -181241,
+          "detail_minus_outer_window_thread_cpu_us": -49861
+        }
+      ]
+    }
+  ],
+  "date": "2026-11-29",
+  "production_reference": "f3e5070",
+  "tracked_probe_base": "db53864",
+  "host_checks": {
+    "base_gui": 14,
+    "constructor": 8,
+    "original_v1_wire": 4,
+    "arm_helper_refusal_parity": 4,
+    "compiled_generated_source_reversible": true,
+    "exact_final_overlay_matches_build": true,
+    "actual_probe_rejected_by_physical_packer": true
+  }
+}
