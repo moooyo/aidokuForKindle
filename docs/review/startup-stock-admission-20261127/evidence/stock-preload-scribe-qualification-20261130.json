@@ -1,0 +1,89 @@
+{
+  "diagnostic": "stock-preload-v1",
+  "control_source": "f3e5070",
+  "physical_access": false,
+  "target_profile": "scribe",
+  "stock_card_emulated": false,
+  "published_query_unchanged": true,
+  "launcher_exact_reversible_overlay": true,
+  "program_bytes": 51449616,
+  "profiles": [
+    {
+      "profile": "scribe",
+      "firmware": "5.20.1",
+      "geometry": [
+        1860,
+        2480
+      ],
+      "guest_stopped": true,
+      "native_restore_and_fixture_cleanup": true,
+      "cohort": "scribe-only-initial",
+      "visits": [
+        {
+          "slot": "first",
+          "passed": true,
+          "calibration": {
+            "supervisor": "shell",
+            "query_session": "aq2",
+            "automatic": false
+          },
+          "same_frame_confirmed": true
+        },
+        {
+          "slot": "reopen",
+          "passed": false,
+          "refusal": "portrait_refused_before_gui",
+          "publisher_checked_and_finishing_logged": false,
+          "publisher_stderr": "empty"
+        }
+      ]
+    },
+    {
+      "profile": "scribe",
+      "firmware": "5.20.1",
+      "geometry": [
+        1860,
+        2480
+      ],
+      "guest_stopped": true,
+      "native_restore_and_fixture_cleanup": true,
+      "cohort": "scribe-only-confirm",
+      "visits": [
+        {
+          "slot": "first",
+          "passed": true,
+          "calibration": {
+            "supervisor": "shell",
+            "query_session": "aq2",
+            "automatic": false
+          },
+          "same_frame_confirmed": true
+        },
+        {
+          "slot": "reopen",
+          "passed": false,
+          "refusal": "portrait_refused_before_gui",
+          "publisher_checked_and_finishing_logged": false,
+          "publisher_stderr": "empty"
+        }
+      ]
+    }
+  ],
+  "physical_attempts": 0,
+  "physical_lease_acquired": false,
+  "locator_prepared": false,
+  "host_safety_checks": {
+    "recovery": 49,
+    "transport": 5,
+    "native": 3,
+    "firmware-timeout": 2,
+    "admission": 8,
+    "lock": 5,
+    "paired-mounts": 9
+  },
+  "host_safety_checks_passed": 81,
+  "synthetic_preload_packet_checks_passed": 10,
+  "host_checks_total": 91,
+  "physical_qualification_passed": false,
+  "blocked_reason": "scribe_no_complete_two_start_cohort"
+}

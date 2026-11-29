@@ -2,6 +2,19 @@
 
 ## Start here: 2026-11-30 (Asia/Shanghai)
 
+**Scribe-only follow-up: prepared host checks passed; no physical dispatch.**
+The ordinary-card diagnostic now qualifies only Scribe. It still requires one
+intact same-ELF first/reopen firmware cohort under the existing identity,
+frame, input and closeout checks. The production compatibility policy and
+physical operator safeguards are unchanged. In the [scoped repeat](docs/review/startup-stock-admission-20261127/evidence/stock-preload-scribe-qualification-20261130.json),
+91 host checks passed (10 use a synthetic, non-dispatchable packet). Both
+5.20.1 Scribe guest boots accepted their first slot but refused portrait
+calibration on reopen before display takeover. Publisher stderr was empty;
+there is no confirmed failure predicate. Both guests restored and stopped.
+No live locator, measurement payload, lease or device connection was made.
+Do not splice the first slots or rerun those attempts as success. The last
+valid physical timing remains the visit below.
+
 **Ordinary-card pre-loading probe: one closed physical Scribe software sample.**
 The [result](docs/review/startup-stock-admission-20261127/STOCK_PRELOAD.md#physical-scribe-result-2026-11-30)
 joins the launcher and GUI marks of the same regular Library card opening.

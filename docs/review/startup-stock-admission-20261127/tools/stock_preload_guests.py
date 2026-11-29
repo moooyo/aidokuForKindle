@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the exact combined probe through the managed entry in two firmware guests."""
+"""Qualify the exact ordinary-card probe on the isolated Scribe firmware guest."""
 
 import argparse
 import json
@@ -117,14 +117,13 @@ def qualify(work, bundle, cohort_names):
     require(work.parent == Path('/root') and work.name.startswith('aidoku-gui-startup-preload-')
             and not work.stat().st_mode & 0o077, 'Use the private preload firmware lab on test-env')
     cohorts = [name.split(':', 1) for name in cohort_names]
-    require(len(cohort_names) == len(set(cohort_names)) and all(len(entry) == 2 and entry[0] in Q['PROFILES']
-            and re.fullmatch(r'[a-z0-9-]+', entry[1]) for entry in cohorts)
-            and {entry[0] for entry in cohorts} == set(Q['PROFILES']), 'Provide distinct PROFILE:SUFFIX cohorts for both profiles')
-    for profile in Q['PROFILES']:
-        machine = Q['PROFILES'][profile][0]
-        emulator = Path('/root/aidoku-emulator')
-        for path in (emulator / f'run/{machine}.pid', emulator / f'eink-emulator/machines/{machine}/{machine}.qmp.sock'):
-            require(not path.exists() and not path.is_symlink(), 'The named disposable guest still has control paths')
+    require(1 <= len(cohorts) <= 2 and len(cohorts) == len(set(cohort_names))
+            and all(len(entry) == 2 and entry[0] == 'scribe' and re.fullmatch(r'[a-z0-9-]+', entry[1])
+                    for entry in cohorts), 'Provide one or two distinct scribe:SUFFIX cohorts')
+    machine = Q['PROFILES']['scribe'][0]
+    emulator = Path('/root/aidoku-emulator')
+    for path in (emulator / f'run/{machine}.pid', emulator / f'eink-emulator/machines/{machine}/{machine}.qmp.sock'):
+        require(not path.exists() and not path.is_symlink(), 'The named Scribe guest still has control paths')
     with zipfile.ZipFile(bundle) as published:
         control = published.read(C['LAUNCHER'])
         require((work / 'source/packaging/kindle/launch.sh').read_bytes() == control
@@ -134,7 +133,8 @@ def qualify(work, bundle, cohort_names):
     require(S['PUBLISHER'] in elf and S['GUI'] + b' pid=' in elf, 'Expected the combined diagnostic executable')
     rows = [cohort(work, profile, suffix) for profile, suffix in cohorts]
     return {'diagnostic': P['DIAGNOSTIC'], 'control_source': 'f3e5070', 'physical_access': False,
-            'stock_card_emulated': False, 'published_query_unchanged': True, 'launcher_exact_reversible_overlay': True,
+            'target_profile': 'scribe', 'stock_card_emulated': False,
+            'published_query_unchanged': True, 'launcher_exact_reversible_overlay': True,
             'program_bytes': len(elf), 'profiles': rows}
 
 

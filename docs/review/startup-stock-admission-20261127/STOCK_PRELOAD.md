@@ -90,21 +90,23 @@ install -m 755 "$work/target/armv7-unknown-linux-musleabihf/release/aidoku" "$wo
 python3 -IB "$work/tooling/stock_preload_guests.py" prepare "$work" "$BUNDLE"
 ```
 
-Run the generated `verify-preload-firmware.sh` once per profile under a fresh
-suffix and retain all slots, including refusals. Each profile must have a
-complete two-start, same-file cohort with independent boot identity, confirmed
-frames, Settings round trip, app exit, fixture removal and guest shutdown.
-Earlier refused slots are never replaced. A later fresh cohort can qualify
-separately without combining starts across boots. Replay all cohorts with
-`stock_preload_guests.py qualify WORK BUNDLE PROFILE:SUFFIX ...`.
+This diagnostic targets **physical Scribe only**. Run the generated
+`verify-preload-firmware.sh` with `scribe` and a fresh suffix. An intact
+same-file first/reopen cohort must confirm boot and frame identity, Settings
+round trip, app exit, fixture removal and guest shutdown. Retain all slots,
+including refusals. One new cohort may qualify separately; do not combine
+starts across boots. Replay every executed Scribe cohort with
+`stock_preload_guests.py qualify WORK BUNDLE scribe:SUFFIX ...`. PW6 is not
+part of this diagnostic's admission. The production compatibility policy and
+other test workflows are unchanged.
 
 The [operator generator](tools/prepare_stock_preload.py) prepares only a
 no-input locator and the unsealed measurement template in a new private
 `aidoku-stock-preload-*` workspace. It does not create an attempt or connect to
 a device. Generation also permits an incomplete firmware proof for offline
 fixtures; neither qualification nor `run` accepts it. Run the existing
-admission, disconnection/transport, lock, ARM/Xvfb and three-firmware ABI
-checks on the new templates. Run `test_stock_preload.py` on a disposable
+admission, disconnection/transport, lock, ARM/Xvfb and Scribe 5.19.5/5.20.1
+ABI checks on the new templates. Run `test_stock_preload.py` on a disposable
 synthetic packet and `test_stock_preload_mounts.py` in a private Linux mount
 namespace with `AIDOKU_PRELOAD_HOST_MOUNT_NS` set to the parent namespace.
 These tests do not use a historical device capture as live artwork. The
@@ -118,21 +120,25 @@ raw frame, raw log or private path belongs in public evidence.
 ```sh
 export AIDOKU_STOCK_INPUTS="$HOME/.local/state/aidoku-stock-admission-20261127/inputs.json"
 python3 -IB "$work/tooling/stock_preload_guests.py" qualify "$work" "$BUNDLE" \
-  scribe:TAG pw6:TAG >"$work/preload-firmware.json"
+  scribe:TAG >"$work/preload-firmware.json"
 python3 -IB "$work/tooling/prepare_stock_preload.py" generate "$operator" \
   "$work/bin/aidoku" "$work/diagnostic-launch.sh" "$work/preload-firmware.json"
 python3 -IB "$operator/run_stock_generation.py" preflight locator >"$operator/logs/preflight.log"
 # Run the final suites with the generated templates and record their logs before qualification.
-python3 -IB "$operator/prepare_stock_preload.py" qualify "$work" scribe:TAG pw6:TAG
+python3 -IB "$operator/prepare_stock_preload.py" qualify "$work" scribe:TAG
 ```
 
 Pass every executed cohort to both commands, including closed refusals.
 Preflight expands the known physical SSH configuration with `ssh -G` only;
 it opens no physical connection, creates no attempt and acquires no lease.
+For another visit with unchanged inputs, retain the exact tested ELF,
+launcher, query helper and replayable guest qualification on `test-env` so
+preparation need not rebuild the probe. This does not make the previous
+operator workspace, locator, card capture, sealed payload or lease reusable.
 
-## Offline qualification before dispatch
+## Original two-profile qualification before the first dispatch
 
-The [sanitized qualification](evidence/stock-preload-offline-20261129.json)
+The [historical sanitized qualification](evidence/stock-preload-offline-20261129.json)
 records the exact ARMv7 release probe and **92 passing host checks**. One
 first slot passed on each profile in the first two guest boots. Their reopen
 slots refused portrait calibration before display takeover; no exact failure
@@ -205,3 +211,20 @@ time to one operation. First reconcile the available lifecycle work with
 those same-visit boundaries. Do not treat the whole observed wait as
 removable, relax power/portrait/input guards, or resume Slint micro-tuning
 from this sample. No candidate has been selected or installed.
+
+## Scribe-only follow-up: blocked before physical admission
+
+The revised diagnostic requires Scribe evidence only. It still binds the exact
+ELF and launcher to a complete two-start Scribe cohort and rejects a record
+containing only refused or cross-boot slots. The physical card, lease and
+recovery guards are unchanged. PW6 was not tested as part of this follow-up;
+its production support is outside this diagnostic's scope.
+
+The [scoped record](evidence/stock-preload-scribe-qualification-20261130.json)
+contains two closed 5.20.1 Scribe guest boots. Both first slots passed; both
+reopen slots stopped before display takeover with portrait calibration
+unavailable and empty publisher stderr. No exact refusal predicate was
+established. All 81 host guard checks and 10 synthetic packet/parser checks
+passed. Synthetic evidence is not admissible firmware evidence or a live
+locator. No new physical lease, locator, card input, or timing resulted. The
+first physical sample above remains valid and is not backfilled.

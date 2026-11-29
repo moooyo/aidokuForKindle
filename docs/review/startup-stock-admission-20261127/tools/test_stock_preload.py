@@ -228,20 +228,29 @@ bind_preload() { : >"$out/bind"; }
                 HOST['check_plan'](root, 'measure')
         self.assertFalse(any((HERE / name).exists() for name in ('measure', 'fresh-artwork.guard', 'locator-sent.json')))
 
-    def test_firmware_proof_cannot_promote_a_refused_or_missing_profile(self):
-        original = INPUTS['firmware_proof'](HERE)
+    def test_firmware_proof_requires_an_intact_scribe_cohort_and_no_other_profile(self):
+        import json
+
+        original = INPUTS['verify_guests'](HERE)
+        first = next(p for p in original['profiles'] if all(v['passed'] for v in p['visits']))
+        refused = first | {'cohort': 'refused', 'visits': [first['visits'][0], {'slot': 'reopen', 'passed': False}]}
+        complementary = first | {'cohort': 'other-refusal', 'visits': [{'slot': 'first', 'passed': False}, first['visits'][1]]}
         with tempfile.TemporaryDirectory() as name:
-            import json
             root = Path(name)
             (root / 'trace-program.elf').symlink_to(HERE / 'trace-program.elf')
             report = root / 'preload-firmware.json'
-            for profiles in (original['profiles'][:1], [
-                    {'profile': p, 'cohort': 'refused', 'firmware': '5.20.1', 'guest_stopped': True,
-                     'native_restore_and_fixture_cleanup': True, 'visits': [{'slot': 'first', 'passed': True,
-                     'same_frame_confirmed': True}, {'slot': 'reopen', 'passed': False}]} for p in ('scribe', 'pw6')]):
-                report.write_text(json.dumps(original | {'profiles': profiles}))
-                with self.assertRaises(ValueError):
-                    INPUTS['verify_guests'](root)
+            for profiles in ([first], [refused, first]):
+                expected = original | {'profiles': profiles}
+                report.write_text(json.dumps(expected))
+                self.assertEqual(INPUTS['verify_guests'](root), expected)
+            for changes in ({'profiles': []}, {'profiles': [refused, complementary]}, {'profiles': [first, first]},
+                            {'profiles': [first | {'guest_stopped': False}]}, {'profiles': [first | {'geometry': [1272, 1696]}]},
+                            {'profiles': [first | {'profile': 'pw6'}]}, {'target_profile': 'pw6'},
+                            {'profiles': [first, first | {'profile': 'pw6', 'cohort': 'other'}]}):
+                with self.subTest(changes=changes):
+                    report.write_text(json.dumps(original | changes))
+                    with self.assertRaises(ValueError):
+                        INPUTS['verify_guests'](root)
 
 
 if __name__ == '__main__':

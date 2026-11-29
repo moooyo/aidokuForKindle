@@ -20,7 +20,7 @@ private_path = runpy.run_path(str(HERE / 'stock_private_inputs.py'))['private_pa
 require, write, private_directory, read_json = (G[k] for k in ('require', 'write', 'private_directory', 'read_json'))
 reversible = D['reversible']
 DIAGNOSTIC, OPERATOR, PREFIX, SELECTED, RESTORED = (D[k] for k in ('DIAGNOSTIC', 'OPERATOR', 'WORKSPACE', 'SELECTED', 'RESTORED'))
-SUITES = {'recovery': 49, 'transport': 5, 'native': 3, 'firmware-timeout': 3, 'admission': 8, 'lock': 5,
+SUITES = {'recovery': 49, 'transport': 5, 'native': 3, 'firmware-timeout': 2, 'admission': 8, 'lock': 5,
           'preload': 10, 'paired-mounts': 9}
 
 
@@ -73,21 +73,21 @@ def firmware_proof(root):
     require(proof['diagnostic'] == DIAGNOSTIC and proof['control_source'] == 'f3e5070'
             and proof['physical_access'] is False and proof['stock_card_emulated'] is False
             and proof['launcher_exact_reversible_overlay'] is True and proof['published_query_unchanged'] is True
-            and proof['program_bytes'] == (root / SELECTED).stat().st_size
-            and 2 <= len(proof['profiles']) <= 4 and {p['profile'] for p in proof['profiles']} == {'scribe', 'pw6'}
-            and len({(p['profile'], p['cohort']) for p in proof['profiles']}) == len(proof['profiles']),
-            'Wrong combined firmware proof')
+            and proof.get('target_profile') == 'scribe' and proof['program_bytes'] == (root / SELECTED).stat().st_size
+            and 1 <= len(proof['profiles']) <= 2 and all(p['profile'] == 'scribe' for p in proof['profiles'])
+            and len({p['cohort'] for p in proof['profiles']}) == len(proof['profiles']),
+            'Wrong Scribe firmware proof')
     return proof
 
 
 def verify_guests(root):
     proof = firmware_proof(root)
     require(all(p['guest_stopped'] is True and p['native_restore_and_fixture_cleanup'] is True
-                and p['firmware'] == '5.20.1' and [r['slot'] for r in p['visits']] == ['first', 'reopen']
-                for p in proof['profiles']), 'Invalid fixed-slot firmware custody')
-    qualified = {p['profile'] for p in proof['profiles']
-                 if all(r['passed'] is True and r['same_frame_confirmed'] is True for r in p['visits'])}
-    require(qualified == {'scribe', 'pw6'}, 'Missing an intact two-start cohort per profile')
+                and p['firmware'] == '5.20.1' and p['geometry'] == [1860, 2480]
+                and [r['slot'] for r in p['visits']] == ['first', 'reopen']
+                for p in proof['profiles']), 'Invalid fixed-slot Scribe firmware custody')
+    require(any(all(r['passed'] is True and r.get('same_frame_confirmed') is True for r in p['visits'])
+                for p in proof['profiles']), 'Missing an intact two-start Scribe cohort')
     return proof
 
 
@@ -140,6 +140,7 @@ def generate_runner(body):
          "'bounded_busy_finalization_fixture_passed', 'shared_operation_lock_scope_verified',\n"
          "                    'paired_mount_qualification_verified', 'combined_firmware_qualification_verified'))"),
         ("        require(args.max_visit_seconds >= minimum_visit_seconds(kind), 'invalid_visit_budget')\n",
+         "        require(qualification.get('target_profile') == 'scribe', 'wrong_physical_target_profile')\n"
          "        probe = runpy.run_path(str(HERE / 'prepare_stock_preload.py'))\n"
          "        probe['verify_guests'](HERE)\n"
          "        probe['executable_identity'](HERE, expected=qualification['qualified_executable_identity'])\n"
@@ -220,8 +221,8 @@ def qualify(root, work, guests, names):
               'scribe_5195_direct_kill_verified', 'hard_timeout_closeout_fixture_passed', 'firmware_watchdog_journal_fd_scope_verified',
               'bounded_busy_finalization_fixture_passed', 'shared_operation_lock_scope_verified',
               'paired_mount_qualification_verified', 'combined_firmware_qualification_verified')}
-    result.update(source=prep['SOURCE'], diagnostic=DIAGNOSTIC, operator=OPERATOR, physical_access=False,
-                  targeted_checks=SUITES, locator_preflighted=True, real_measurement_sealed=False)
+    result.update(source=prep['SOURCE'], diagnostic=DIAGNOSTIC, operator=OPERATOR, target_profile='scribe',
+                  physical_access=False, targeted_checks=SUITES, locator_preflighted=True, real_measurement_sealed=False)
     host['save'](root / host['QUALIFICATION'], result | {'qualified_executable_identity': selected})
     return result
 
