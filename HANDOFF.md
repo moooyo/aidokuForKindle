@@ -2,6 +2,21 @@
 
 ## Start here: 2026-11-29 (Asia/Shanghai)
 
+**Ordinary-card pre-loading probe: offline preflight complete, no dispatch.**
+The [combined probe](docs/review/startup-stock-admission-20261127/STOCK_PRELOAD.md#offline-outcome-and-next-boundary)
+joins waiter/worker/GUI births, calibration subprocess startup, checked
+publication and reap, display handoff, and loading SEND in one visit. The
+exact scratch ARM program qualified in two fresh starts per firmware profile;
+two earlier reopen refusals remain excluded. All guests restored and stopped;
+92 host checks passed. The new private `preload-offline.json` pointer next to
+`inputs.json` locates only a preflighted no-input locator. There has been no
+physical access, lease, or measurement seal. Obtain fresh authorization before
+considering a locator; seal a separate one-opening measurement only after that
+new locator is independently returned. Do not recover an old attempt or reuse
+an old frame. A missing mount ID is unowned for automatic recovery: preserve
+both the layer and custody rather than detaching it. The ordinary card, evdev
+fallback, installed program and optical hold stay unchanged.
+
 **Prioritize the pre-loading launcher chain.** A read-only replay of the
 already returned ordinary-card v2 Scribe sample gives 475.913–537.135 ms from
 release bracket to worker birth, 890–910 ms from worker birth to GUI birth, and
