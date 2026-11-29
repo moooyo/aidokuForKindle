@@ -62,6 +62,8 @@ unsafe fn sensor_ioctl(fd: libc::c_int, request: libc::c_ulong, output: *mut lib
 '''),
     ('            let file = match candidate.open_checked() {\n'
      '                Ok(Some(file)) => file,\n                _ => {\n',
+     '            #[cfg(test)]\n'
+     '            crate::sensor_fixture::reopen::before_candidate_open();\n'
      '            let file = match candidate.open_checked() {\n'
      '                Ok(Some(file)) => crate::EventFd::new(file, crate::Step::CandidateDrop),\n'
      '                _ => {\n                    crate::route("fallback_open_check");\n'),
@@ -83,7 +85,9 @@ unsafe fn sensor_ioctl(fd: libc::c_int, request: libc::c_ulong, output: *mut lib
             crate::route("fallback_roster_changed");
         }
 '''),
-    before('    let mut found = None;\n    for index in 0..=MAX_EVENT_INDEX {\n', '    let _scan = crate::Scan::start();\n'),
+    before('    let mut found = None;\n    for index in 0..=MAX_EVENT_INDEX {\n',
+           '    #[cfg(test)]\n    crate::sensor_fixture::reopen::before_fallback();\n'
+           '    let _scan = crate::Scan::start();\n'),
     ('        let file = match open_event(index) {\n            Ok(file) => file,\n',
      '        let file = match crate::fallback_open(|| open_event(index)) {\n'
      '            Ok(file) => crate::EventFd::new(file, crate::Step::FallbackDrop),\n'),
@@ -122,6 +126,18 @@ def generate(source, output):
         (code / (name + '.rs')).write_text(modules[name])
     (code / 'main.rs').write_text(main)
     (code / 'sensor_fixture.rs').write_text(fixture)
+    (code / 'sensor_fixture').mkdir()
+    (code / 'sensor_fixture/reopen.rs').write_bytes((HERE / 'portrait_sensor_reopen.rs').read_bytes())
+    fallback_open = '        let file = match crate::fallback_open(|| open_event(index)) {\n'
+    negative_control = BASE['reversible'](modules['portrait_pose'], (
+        before(fallback_open, '        if crate::sensor_fixture::reopen::skip_fixture_slot(index) { continue; }\n'),
+    ))
+    no_tests = BASE['reversible'](negative_control, (('#[cfg(test)]\nmod tests {', '#[cfg(any())]\nmod tests {'),))
+    (code / 'sensor_fixture/portrait_pose_skip.rs').write_text(
+        '//! Deliberately incorrect counterfactual, included by the private unit fixture only.\n'
+        '#![allow(dead_code)]\n'
+        + no_tests
+    )
     (output / 'Cargo.toml').write_text(template % ('probe', libc))
     control = output / 'control'
     control.mkdir()

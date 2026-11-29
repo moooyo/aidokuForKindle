@@ -54,7 +54,10 @@ shortlist, missing/malformed/mismatched metadata, a changed roster, duplicate
 sensors, unreadable capabilities/current pose, and a digitizer with a matching
 name. The test verifies tentative retirement before fallback and that the
 selected descriptor does not survive the observation return. It does not
-model the kernel cost of dropping an actual accelerometer.
+model the kernel cost of dropping an actual accelerometer. The current
+harness also has 11 [device-change checks](EVDEV_REOPEN_GUARDS.md) for stale
+open identities, reappearance and fallback errors. They run only in the
+private test namespace and are not part of the original timing cohort.
 
 On the two isolated 5.20.1 guests, each slot is a fresh process against the
 real, unmodified guest roster and evdev ioctls. Two initial visits (one per

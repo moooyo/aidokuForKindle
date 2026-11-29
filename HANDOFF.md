@@ -115,9 +115,16 @@ kept a separate owned client through every timed close. All 96 pairs across
 four endpoints favored closing a duplicate file reference over closing a
 separate client, with about 39.3–39.6 ms for the latter medians. Last-user
 teardown is not required for the observed cost; no per-function kernel or
-physical duration was established. If continuing, prove a duplicate-open
-elimination without weakening identity, errors or order. No production code
-or physical device state changed.
+physical duration was established.
+
+The [device-change checks](docs/review/startup-stock-admission-20261127/EVDEV_REOPEN_GUARDS.md)
+reject a slot-skip shortcut: it can miss a replacement sensor, hide a later
+open or ioctl error, or turn two eligible sensors into one. Keep the
+independent fallback open and retire tentative files before the scan. The
+private tests include inode replacement with a reused device number and a
+synthetic ioctl change with unchanged node identity; neither is a claim
+about live Kindle driver behavior. No production code or physical device
+state changed.
 
 **Do not rerun initialized-Library direct-frame feasibility.** Metadata
 completion missed the latest loading draw start by 379.755 ms on Scribe and

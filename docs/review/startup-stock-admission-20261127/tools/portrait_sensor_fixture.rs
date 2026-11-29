@@ -10,12 +10,16 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-// Real private char nodes represent three different devices. Only the kernel
-// ioctl values are modeled. Unknown descriptors take the real syscall path.
-const NODES: [(u32, u32); 3] = [(1, 3), (1, 5), (1, 7)];
+// Real private char nodes supply distinct identities. Only the evdev ioctl
+// responses are modeled. Unknown descriptors take the real syscall path.
+const NODES: [(u32, u32); 4] = [(1, 3), (1, 5), (1, 7), (1, 8)];
 const BMA: &str = "bma4xy_feature";
 const KX: &str = "Kindle KX132 accelerometer";
 const OTHER: &str = "fixture-button";
+
+pub(crate) mod reopen;
+#[path = "sensor_fixture/portrait_pose_skip.rs"]
+mod portrait_pose_skip;
 
 #[derive(Clone, Copy)]
 struct Model {
@@ -32,7 +36,7 @@ const SENSOR: Model = Model { name: BMA, pose: 15, ..BUTTON };
 const SECOND: Model = Model { name: KX, pose: 15, ..BUTTON };
 
 thread_local! {
-    static MODELS: Cell<[Option<Model>; 3]> = const { Cell::new([None; 3]) };
+    static MODELS: Cell<[Option<Model>; NODES.len()]> = const { Cell::new([None; NODES.len()]) };
     static POSE_CALLS: Cell<u32> = const { Cell::new(0) };
     static EXPECT_RETIRED: Cell<bool> = const { Cell::new(false) };
     static ROSTER_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
@@ -135,27 +139,39 @@ impl Fixture {
         Self(root)
     }
 
-    fn node(&self, index: usize, model: Model, name: &str, number: Option<&str>) {
-        let leaf = format!("event{index}");
-        let path = self.0.join("input").join(&leaf);
+    fn node_path(&self, index: usize) -> PathBuf {
+        self.0.join("input").join(format!("event{index}"))
+    }
+
+    fn make_node(path: &Path, device: usize, model: Model) {
         let name_c = CString::new(path.as_os_str().as_bytes()).unwrap();
-        let (major, minor) = NODES[index];
+        let (major, minor) = NODES[device];
         assert_eq!(unsafe { libc::mknod(name_c.as_ptr(), libc::S_IFCHR | 0o600, libc::makedev(major, minor)) }, 0,
                    "create fixture node: {}", io::Error::last_os_error());
-        let sys = self.0.join("sysfs").join(leaf);
+        Self::set_model(device, model);
+    }
+
+    fn set_model(device: usize, model: Model) {
+        let mut models = MODELS.get();
+        models[device] = Some(model);
+        MODELS.set(models);
+    }
+
+    fn node(&self, index: usize, model: Model, name: &str, number: Option<&str>) {
+        Self::make_node(&self.node_path(index), index, model);
+        let (major, minor) = NODES[index];
+        let sys = self.0.join("sysfs").join(format!("event{index}"));
         fs::create_dir_all(sys.join("device")).unwrap();
         fs::write(sys.join("device/name"), format!("{name}\n")).unwrap();
         if let Some(number) = number {
             fs::write(sys.join("dev"), if number == "valid" { format!("{major}:{minor}\n") } else { number.into() }).unwrap();
         }
-        let mut models = MODELS.get();
-        models[index] = Some(model);
-        MODELS.set(models);
     }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        MODELS.set([None; 3]);
+        MODELS.set([None; NODES.len()]);
+        reopen::reset();
         EXPECT_RETIRED.set(false);
         ROSTER_PATH.with_borrow_mut(|path| { path.take(); });
         fs::remove_dir_all(&self.0).unwrap();
@@ -173,15 +189,20 @@ fn open_fixture_fds() -> usize {
         .filter(|device| NODES.iter().any(|&(a, b)| *device == libc::makedev(a, b))).count()
 }
 
-fn exercise(fixture: &Fixture, check: impl FnOnce(Result<Option<portrait_pose::NativePortraitSensorObservation>, io::Error>, Trace)) {
+fn observe<T>(fixture: &Fixture, apply: impl FnOnce() -> T) -> (T, Trace) {
     let _events = Mount::bind(&fixture.0.join("input"), Path::new("/dev/input"));
     let _sysfs = Mount::bind(&fixture.0.join("sysfs"), Path::new("/sys/class/input"));
     let open_before = open_fixture_fds();
     POSE_CALLS.set(0);
     begin(true);
-    let result = portrait_pose::observe_native_portrait_sensor();
+    let result = apply();
     let trace = finish().unwrap();
     assert_eq!(open_fixture_fds(), open_before, "descriptor survived observation return");
+    (result, trace)
+}
+
+fn exercise(fixture: &Fixture, check: impl FnOnce(Result<Option<portrait_pose::NativePortraitSensorObservation>, io::Error>, Trace)) {
+    let (result, trace) = observe(fixture, portrait_pose::observe_native_portrait_sensor);
     check(result, trace);
 }
 

@@ -64,11 +64,12 @@ already qualified runs. Both accepted guests removed the owned test
 directory and shut down. No trace, input synthesis, idle-policy change,
 or physical access was needed.
 
-The next optimization question is whether a specific repeat inspection
-can be proven redundant while still handling topology changes, ambiguity,
-and device errors. There is no evidence here for turning an empty hint
-list into absence, extending sensor lifetime past the WM read, or skipping
-an authoritative scan.
+The separate [device-change checks](EVDEV_REOPEN_GUARDS.md) show that skipping
+a rejected slot can lose a replacement sensor, hide an error or erase
+ambiguity. Keep the authoritative reopen unless a later candidate proves
+that a specific inspection is redundant without changing those outcomes.
+Do not turn an empty hint list into absence or extend sensor lifetime past the
+WM read.
 
 ## Reproduction on test-env
 
