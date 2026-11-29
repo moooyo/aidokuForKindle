@@ -1,6 +1,38 @@
 # Handoff: Kindle Library startup and reopening
 
-## Start here: 2026-11-28 (Asia/Shanghai)
+## Start here: 2026-11-29 (Asia/Shanghai)
+
+**Scribe GUI phases: one accepted software trace; no optical result.** The
+[v2 visit](docs/review/startup-stock-admission-20261127/GUI_PHASES.md#v2-physical-result-window-construction-is-the-next-interval-to-split)
+kept the official native card and qualified its target before the temporary
+app bind. GUI birth to loading SEND was 480–491 ms. Backend installation
+(151.103 ms) included 64.520 ms of calibration recheck. The largest adjacent
+subspan was backend ready to window constructed (123.900 ms); the startup
+style read was 88.537 ms. Split `AppWindow::new`, signal-wakeup connection and
+initial projection next; do not remove the sensor fallback or display/input
+checks. The legacy loading sampler did not meet its two-dark-point threshold
+for the half-turn Simplified Chinese label. No visible timing, before/after
+comparison, or loading duration was established. The original programs and
+native state were restored, files removed, and the original owner/token
+released at **12:53:56.340940 Asia/Shanghai**. There is no Aidoku pending device
+work; the released batch is consumed. Keep installed `f3e5070` and the optical
+hold, and coordinate a new lease for any later separate study.
+
+**Shared device: first GUI-profile attempt restored and released.** The
+[receipt](docs/review/startup-stock-admission-20261127/evidence/gui-startup-physical-20261129.json)
+records a released no-input locator, then a separate measurement refused at
+the live card check, after a temporary app bind but before any input. The first
+closeout and one allowed repair did not prove restoration. A later read-only
+owner check found the exact pre-input state and owned bind. One-shot unmount
+restored the original executable bytes and identity; the frozen operator
+confirmed close, independent absence and original-owner release at
+**12:36:23.034229 Asia/Shanghai**. There is no sample or leftover device
+stage from this attempt. Do not resume it, reopen its workspace, or reuse its
+frame. This verified return is not proof of current device availability.
+For a later fresh visit, qualify live card artwork before binding the app and
+recheck it at the actual tap; keep the existing action and optical bounds.
+
+## Historical 2026-11-28 handoff (Asia/Shanghai)
 
 **Keep the installed control. Do not resume the old A/B or its recovery.**
 The last independently verified Scribe daily install is Aidoku 0.1.3 from
@@ -125,6 +157,15 @@ private tests include inode replacement with a reused device number and a
 synthetic ioctl change with unchanged node identity; neither is a claim
 about live Kindle driver behavior. No production code or physical device
 state changed.
+
+**GUI startup subdivision: [probe and scope](docs/review/startup-stock-admission-20261127/GUI_PHASES.md).** Keep the evdev fallback and physical ordinary card. The scratch
+GUI probe records ownership/calibration, Slint and startup style, native
+I/O setup and the checked initial full SEND/fence. Two visits per firmware
+profile and 96 host regressions passed. All four guests used fixed direction;
+none exercises the physical Scribe automatic holding path. The default-font
+write was small on both guests, while the initial style read and rendering
+setup warranted separate inspection. Do not equate any software checkpoint
+with visible ink or reopen the parked optical B cohort.
 
 **Do not rerun initialized-Library direct-frame feasibility.** Metadata
 completion missed the latest loading draw start by 379.755 ms on Scribe and

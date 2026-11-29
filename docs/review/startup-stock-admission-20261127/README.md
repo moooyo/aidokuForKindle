@@ -224,6 +224,10 @@ The [startup portrait phase probe](PORTRAIT_PHASES.md) separates the large
 pre-display calibration interval from its reader admission and retirement.
 It is an isolated, opt-in overlay, independent of the parked optical A/B.
 It does not change the ordinary-card entry or qualify an ink endpoint.
+The separate [GUI initialization probe](GUI_PHASES.md) starts at Rust entry,
+splits backend installation and the first loading submission, and keeps the
+authoritative sensor fallback. It uses a fresh app-only operator rather than
+any of the old launcher A/B attempts.
 
 The post-release analyzer first validates the ordinary visit, matching worker,
 GUI and waiter, input bracket, scoped markers, native exit and restoration,
