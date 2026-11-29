@@ -1,11 +1,13 @@
 # Ordinary-card pre-loading probe
 
-**Offline preparation only.** This probe is for explaining the **890–910 ms**
-from launcher worker birth to GUI birth in the [closed Scribe observation](LAUNCHER_COARSE.md).
-It does not replace the ordinary native Library card or select a behavioral
-candidate. It does not time visible ink, prove that a particular button event
-caused native dispatch, or subtract the duration of a software loading state
-from the user's first-screen metric. Keep the parked optical experiment separate.
+**One Scribe software sample, no optimization comparison.** This probe was
+prepared to explain the **890–910 ms** from launcher worker birth to GUI birth
+in the [earlier closed Scribe observation](LAUNCHER_COARSE.md). The new
+[ordinary-card result](#physical-scribe-result-2026-11-30) preserves that
+entry and does not select a behavioral candidate. It does not time visible
+ink, prove that a particular button event caused native dispatch, or subtract
+the duration of a software loading state from the user's first-screen metric.
+Keep the parked optical experiment separate.
 
 ## What the probe measures
 
@@ -128,7 +130,7 @@ Pass every executed cohort to both commands, including closed refusals.
 Preflight expands the known physical SSH configuration with `ssh -G` only;
 it opens no physical connection, creates no attempt and acquires no lease.
 
-## Offline outcome and next boundary
+## Offline qualification before dispatch
 
 The [sanitized qualification](evidence/stock-preload-offline-20261129.json)
 records the exact ARMv7 release probe and **92 passing host checks**. One
@@ -142,12 +144,64 @@ accepted guest visits exercised shell/AQ2 and fixed direction, not the
 physical automatic-orientation case or ordinary-card delivery. The host
 fixtures cover alternate typed branches without claiming native timing.
 
-The private `preload-offline.json` pointer next to `inputs.json` locates the
-new unused workspace on `test-env`. Only its **no-input locator** is
-preflighted; there is no attempt, live artwork guard, or sealed measurement.
-No device connection or queue/lease request was made. Before new physical
-work, obtain current authorization and confirm the applicable original
-installation and stock Library admission. Use a fresh locator and independently
-verified release before sealing anything. Do not reuse earlier captures, or
-preempt a device or lease reserved by another operator. The qualification is
-not a first-screen result or a rollout decision.
+At offline handoff, only the **no-input locator** was preflighted. A new
+user authorization was required before dispatch; no physical operation or
+measurement seal was part of the qualification. The private pointer now
+identifies a consumed workspace. It is not a ready entry and must not be used
+for another locator, measurement, or restore. Reuse only the reviewed tools
+and qualification method, not the capture, payload, lease, or journal.
+
+## Physical Scribe result: 2026-11-30
+
+The [sanitized record](evidence/stock-preload-physical-20261130.json) covers a
+fresh no-input locator and one separately leased, guarded ordinary-card
+opening. The locator verified return at **01:51:43.756759 Asia/Shanghai**;
+its fresh image was classified and the measurement sealed off lease. The
+measurement closed and released at **01:55:59.857391 Asia/Shanghai** after
+verifying the original application, launcher, query helper, native state,
+connections and absence. Exactly one timed visit qualified. No installation
+was written; both dispositions are final, not permission to run again.
+
+The visit used **shell/AQ2 with automatic portrait calibration** and a
+newly staged diagnostic executable, not repeated opens of the installed
+file. The final captured framebuffer showed the expected empty Library and
+navigation. The display evidence is not optical; the independent loading
+pixel endpoint refused `no_unique_loading_framebuffer_match` with no missed
+scans. Strict qualification still rejects; the explicit software report
+retains that refusal and records no visible loading onset or duration.
+
+| Software span in this visit (ms, rounded outwards) | Bound |
+| --- | ---: |
+| Card release bracket → Library waiter birth | 308–370 |
+| Waiter birth → launcher worker birth | 200–220 |
+| Worker birth → start of portrait transaction | 190–210 |
+| Portrait begin → publisher Rust entry | 143–154 |
+| Publisher Rust entry → checked calibration publication | 186–187 |
+| Checked publication → portrait ready | 69–80 |
+| Portrait ready → start of display takeover | 0–10 |
+| Display takeover | 100–120 |
+| Display ready → GUI birth | 0–20 |
+| GUI birth → loading SEND | 255–266 |
+| **Worker birth → GUI birth** (direct envelope) | **720–740** |
+| **Entire checked portrait transaction** (direct envelope) | **400–420** |
+| **Release bracket → loading SEND** (direct envelope) | **1,513–1,566** |
+| **Release bracket → Library SEND** (direct envelope) | **2,148–2,200** |
+
+The direct whole-transaction bounds are not sums of independently widened
+subintervals. The release bracket was **51.354 ms** and is not independent
+proof of which native request caused the launch. The published visits are
+not a paired comparison: the earlier app-only 3.05–3.10 s and this 2.15–2.20 s
+are separate temporary diagnostics, not a measured production speedup. The
+loading-to-Library SEND span was 634.424 ms at the nominal stamps, about
+365.717 ms of it to the checked initial display/input fence; do not subtract
+those software spans as visible time.
+
+**Prioritize a structural change only if it can remove or overlap a large
+serial block.** Portrait accounts for roughly half of this visit's
+worker-to-GUI interval and its three measured parts were about 149, 187 and
+75 ms. The two outer preparation stages before portrait are also about
+200 ms each, but the waiter-to-worker bracket does not assign that elapsed
+time to one operation. First reconcile the available lifecycle work with
+those same-visit boundaries. Do not treat the whole observed wait as
+removable, relax power/portrait/input guards, or resume Slint micro-tuning
+from this sample. No candidate has been selected or installed.

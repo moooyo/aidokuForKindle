@@ -1,23 +1,34 @@
 # Handoff: Kindle Library startup and reopening
 
-## Start here: 2026-11-29 (Asia/Shanghai)
+## Start here: 2026-11-30 (Asia/Shanghai)
 
-**Ordinary-card pre-loading probe: offline preflight complete, no dispatch.**
-The [combined probe](docs/review/startup-stock-admission-20261127/STOCK_PRELOAD.md#offline-outcome-and-next-boundary)
-joins waiter/worker/GUI births, calibration subprocess startup, checked
-publication and reap, display handoff, and loading SEND in one visit. The
-exact scratch ARM program qualified in two fresh starts per firmware profile;
-two earlier reopen refusals remain excluded. All guests restored and stopped;
-92 host checks passed. The new private `preload-offline.json` pointer next to
-`inputs.json` locates only a preflighted no-input locator. There has been no
-physical access, lease, or measurement seal. Obtain fresh authorization before
-considering a locator; seal a separate one-opening measurement only after that
-new locator is independently returned. Do not recover an old attempt or reuse
-an old frame. A missing mount ID is unowned for automatic recovery: preserve
-both the layer and custody rather than detaching it. The ordinary card, evdev
-fallback, installed program and optical hold stay unchanged.
+**Ordinary-card pre-loading probe: one closed physical Scribe software sample.**
+The [result](docs/review/startup-stock-admission-20261127/STOCK_PRELOAD.md#physical-scribe-result-2026-11-30)
+joins the launcher and GUI marks of the same regular Library card opening.
+Release bracket to loading SEND was 1.514–1.565 s and to Library SEND was
+2.148–2.200 s. Worker birth to GUI birth was **720–740 ms**, including the
+**400–420 ms** entire checked portrait transaction. Its three adjacent parts
+were roughly 149 ms startup, 187 ms calibration and publication, and 75 ms
+acceptance and reap. Waiter birth to worker birth and worker preparation were
+about 200 ms each. These are elapsed spans of one diagnostic visit, not a
+before/after result or estimates of removable time. Keep the ordinary card,
+evdev fallback and display/input checks. Consider only structural savings on
+the critical path; do not resume the small Slint investigations.
 
-**Prioritize the pre-loading launcher chain.** A read-only replay of the
+The fresh no-input locator returned at **01:51:43.756759**; measurement was
+sealed off lease and ran once with a new owner/token. The original programs,
+native state and absence were verified; measurement released at
+**01:55:59.857391**. The final framebuffer showed the expected empty Library.
+Strict loading-pixel qualification still refused; no optical duration or
+native input causality was established. The prior 92 host checks and four
+closed guest boots qualified the exact probe, not physical speed. Both
+physical attempts and their workspace are consumed. Do not resume or
+recover them, or reuse any capture, lease or payload. No Aidoku device work
+is pending. The installed control remains `f3e5070`; keep the optical hold.
+
+## Historical 2026-11-29 handoff (Asia/Shanghai)
+
+**Pre-loading launcher chain before the combined physical probe.** A read-only replay of the
 already returned ordinary-card v2 Scribe sample gives 475.913–537.135 ms from
 release bracket to worker birth, 890–910 ms from worker birth to GUI birth, and
 480–491 ms from GUI birth to loading SEND. The direct release-to-loading-SEND
