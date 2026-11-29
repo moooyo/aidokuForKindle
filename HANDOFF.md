@@ -109,11 +109,15 @@ all file-drop and WM-direction order. The [firmware release audit](docs/review/s
 then matched the stock Scribe 5.19.5 and both 5.20.1 guest kernels, including
 byte-matching the guests' boot partitions. Final evdev client retirement
 waits for ordinary RCU even with other opens; input-handle retirement and
-last-user driver close are separate conditional steps. Static sources do not
-attribute the measured time or prove which slot was the last reader. If
-continuing, use a guest non-last-client control or prove duplicate-open
+last-user driver close are separate conditional steps. The subsequent
+[non-last-client control](docs/review/startup-stock-admission-20261127/EVDEV_NONLAST.md#results-the-last-client-is-not-required)
+kept a separate owned client through every timed close. All 96 pairs across
+four endpoints favored closing a duplicate file reference over closing a
+separate client, with about 39.3–39.6 ms for the latter medians. Last-user
+teardown is not required for the observed cost; no per-function kernel or
+physical duration was established. If continuing, prove a duplicate-open
 elimination without weakening identity, errors or order. No production code
-or device state changed.
+or physical device state changed.
 
 **Do not rerun initialized-Library direct-frame feasibility.** Metadata
 completion missed the latest loading draw start by 379.755 ms on Scribe and

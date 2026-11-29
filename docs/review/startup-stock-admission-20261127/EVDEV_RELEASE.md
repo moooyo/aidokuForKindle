@@ -99,16 +99,15 @@ its source registers a pressure-only orientation axis. It was not present
 as a validated sensor in those guests. PW6's serial record contains a power
 key, touch and virtual tap endpoint, not a recognized portrait sensor.
 
-The next targeted experiment, if needed, is a non-last-client close control
-in an isolated guest: keep one **owned** read-only client open on a selected
-endpoint while another independent open closes, without a grab, read or
-input operation. Compare on the same endpoint; a close with no test-held
-client is not proven to be the last one if a system reader remains. PW6's
-RCU events could give a separate correlation check after preflight, not a
-per-close causal breakdown on their own. Stay off hardware and keep the
-existing absence, ambiguity and lifetime checks. The optimization question
-remains whether a proven duplicate **independent open** can be eliminated,
-not whether to hold a sensor across the WM read or shorten kernel waits.
+The [non-last-client close control](EVDEV_NONLAST.md#results-the-last-client-is-not-required)
+subsequently kept one owned independent read-only client open in each guest.
+A separate open still took about 40 ms to close at the median on all four
+endpoints. A close with no test-held client is not proven to be the last one
+if a system reader remains; that branch was not timed. No live RCU tracing
+or hardware test was needed. Keep the existing absence, ambiguity and
+lifetime checks. The optimization question remains whether a proven
+duplicate **independent open** can be eliminated, not whether to hold a
+sensor across the WM read or shorten kernel waits.
 
 ## Reproduce the static checks
 
