@@ -3,6 +3,8 @@
 This diagnostic archive accompanies the [current handoff](../../../HANDOFF.md).
 The last verified Scribe daily development delivery is [`f3e5070`](evidence/f3e5070-delivery.json).
 These are test tools, not part of the installed launcher, helper or GUI.
+For an unmodified installed release, use the separate
+[zero-overlay ordinary-card observation](INSTALLED_CARD.md).
 `stock-admission-v4` adds refusal details for **fresh** plans. V2 and v3
 workspaces are frozen evidence, not dispatchable inputs. This archive grants
 no schedule, authorization, knowledge of current availability, or lease.

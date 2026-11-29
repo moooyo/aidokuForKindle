@@ -2,6 +2,20 @@
 
 ## Start here: 2026-11-30 (Asia/Shanghai)
 
+**Installed release, ordinary card: one closed physical Scribe sample.** The
+[zero-overlay visit](docs/review/startup-stock-admission-20261127/INSTALLED_CARD.md#physical-scribe-visit)
+opened the ordinary native card once on installed `f3e5070`, without installing
+or replacing anything. The full frame independently confirmed the empty
+Library and navigation. Release to their stable sampled framebuffer match was
+**3.024–3.153 s** and release to the existing Library SEND was **3.043–3.096 s**.
+Worker birth to GUI birth was **920–940 ms**; GUI birth to Library SEND was
+**1.676–1.687 s**, a combined post-birth span, not just drawing. These are
+software observations. No visible loading duration, net first screen, or
+paired speedup was measured. Do not mix these endpoints with the temporary
+pre-loading probe below. The locator and measurement independently returned;
+measurement release was **03:23:50.356406**. There is no pending device work.
+No capture, lease or payload from either attempt can be reused.
+
 **Scribe-only follow-up: prepared host checks passed; no physical dispatch.**
 The ordinary-card diagnostic now qualifies only Scribe. It still requires one
 intact same-ELF first/reopen firmware cohort under the existing identity,
