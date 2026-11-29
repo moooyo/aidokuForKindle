@@ -109,12 +109,65 @@ CHANGES = {
 }
 
 
-def generate(source, output):
+WINDOW_MARKS = (
+    before('    bootstrap_lifecycle::install_signal_wakeup(platform.signal_wakeup_fd())?;\n', barrier('    ', 'WindowInitBegin')),
+    after('    bootstrap_lifecycle::install_signal_wakeup(platform.signal_wakeup_fd())?;\n', barrier('    ', 'WakeupConnected')),
+    after('    let ui = AppWindow::new().context("Create the application window")?;\n', barrier('    ', 'AppWindowCreated')),
+    after('        .set_optimized_library_projection(startup_options.first_layout_optimized);\n', barrier('    ', 'ProjectionConfigured')),
+)
+
+
+def make_window_trace(trace):
+    return BASE['reversible'](trace, (
+        before('    WindowConstructed => "window_constructed",\n', '''    WindowInitBegin => "window_init_begin",
+    WakeupConnected => "wakeup_connected",
+    AppWindowCreated => "app_window_created",
+    ProjectionConfigured => "projection_configured",
+'''),
+        after('static AUTOMATIC: OnceLock<bool> = OnceLock::new();\n', '''static WINDOW_CPU_BEGIN: OnceLock<Option<u64>> = OnceLock::new();
+static WINDOW_CPU_END: OnceLock<Option<u64>> = OnceLock::new();
+'''),
+        after('fn now() -> u64 {\n', '''    clock_us(libc::CLOCK_BOOTTIME)
+}
+
+fn clock_us(clock: libc::clockid_t) -> u64 {
+'''),
+        ('libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time)', 'libc::clock_gettime(clock, &mut time)'),
+        ('''        let _ = STAMPS[stage as usize].compare_exchange(0, now(), Relaxed, Relaxed);
+''', '''        // Include both CPU reads inside the outer BOOTTIME bracket. A CPU
+        // counter failure makes this diagnostic incomplete, not the app.
+        if matches!(stage, Stage::AppWindowCreated) {
+            WINDOW_CPU_END.get_or_init(window_cpu_us);
+        }
+        let _ = STAMPS[stage as usize].compare_exchange(0, now(), Relaxed, Relaxed);
+        if matches!(stage, Stage::WakeupConnected) {
+            WINDOW_CPU_BEGIN.get_or_init(window_cpu_us);
+        }
+'''),
+        before('pub fn calibration(automatic: bool) {\n', '''fn window_cpu_us() -> Option<u64> {
+    let micros = clock_us(libc::CLOCK_THREAD_CPUTIME_ID);
+    (micros > 0).then_some(micros)
+}
+
+'''),
+        before('    let mut line = Vec::with_capacity(1_024);\n', '''    let Some(window_cpu_us) = WINDOW_CPU_END.get().copied().flatten()
+        .zip(WINDOW_CPU_BEGIN.get().copied().flatten())
+        .and_then(|(end, begin)| end.checked_sub(begin)) else { return Ok(()) };
+'''),
+        ('gui-phase v1 pid=', 'gui-phase v2 pid='),
+        before("    line.push(b'\\n');\n", '''    write!(line, " app_window_cpu_us={window_cpu_us}")?;
+'''),
+    ))
+
+
+def generate(source, output, *, window_detail=False):
     if (source / TRACE).exists():
         raise ValueError('Use the unmodified source tree')
+    changes = CHANGES | {'src/main.rs': CHANGES['src/main.rs'] + WINDOW_MARKS} if window_detail else CHANGES
     records = {name: BASE['reversible']((source / name).read_bytes().decode('utf-8'), patches).encode('utf-8')
-               for name, patches in CHANGES.items()}
-    records[TRACE] = (HERE / 'gui_phase_trace.rs').read_bytes()
+               for name, patches in changes.items()}
+    trace = (HERE / 'gui_phase_trace.rs').read_bytes()
+    records[TRACE] = make_window_trace(trace.decode('utf-8')).encode('utf-8') if window_detail else trace
     BASE['write_overlay'](source, output, records)
 
 
@@ -122,5 +175,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--window-detail', action='store_true', help='Scratch guest probe with additional window wall and CPU stamps')
     args = parser.parse_args()
-    generate(args.source.resolve(strict=True), args.output.resolve())
+    generate(args.source.resolve(strict=True), args.output.resolve(), window_detail=args.window_detail)

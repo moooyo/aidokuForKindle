@@ -65,7 +65,7 @@ class Wire(unittest.TestCase):
         self.assertNotIn(b'unrelated line', accepted.stdout)
         for bad in (log.replace(b'pid=45', b'pid=46'), log + log,
                     log.replace(b' mode=automatic', b' mode=private_value'),
-                    log.replace(b'main=100000', b'main=100000PAYLOAD'), log.replace(b'gui-phase v1', b'gui-phase v5')):
+                    log.replace(b'main=100000', b'main=100000PAYLOAD'), FIXTURE['fixture'](window_detail=True)):
             with self.subTest(bad=bad[-80:]):
                 result = invoke_awk(bad)
                 self.assertNotEqual(result.returncode, 0)

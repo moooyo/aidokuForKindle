@@ -22,6 +22,18 @@ STAGES = (
 PREFIX = ('pid', 'mode', 'sequence', 'marker', 'submitted_us', 'loading_sequence',
           'loading_marker', 'loading_us', 'fence_us')
 PHASE_FIELDS = PREFIX + STAGES[:-3]
+WINDOW_STAGES = ('window_init_begin', 'wakeup_connected', 'app_window_created', 'projection_configured')
+WINDOW_INDEX = STAGES.index('window_constructed')
+WINDOW_TIMELINE = STAGES[:WINDOW_INDEX] + WINDOW_STAGES + STAGES[WINDOW_INDEX:]
+WINDOW_FIELDS = PREFIX + WINDOW_TIMELINE[:-3] + ('app_window_cpu_us',)
+WINDOW_INTERVALS = {
+    'backend_ready_to_window_init': ('backend_ready', 'window_init_begin'),
+    'connect_signal_wakeup': ('window_init_begin', 'wakeup_connected'),
+    'construct_app_window': ('wakeup_connected', 'app_window_created'),
+    'configure_initial_projection': ('app_window_created', 'projection_configured'),
+    'projection_to_window_mark': ('projection_configured', 'window_constructed'),
+    'backend_ready_to_window_constructed': ('backend_ready', 'window_constructed'),
+}
 SUMMARY = {
     'main_to_loading_send': ('main', 'loading_us'),
     'main_to_backend_install': ('main', 'platform_ready'),
@@ -67,14 +79,15 @@ def read_record(line, prefix, fields):
     return values
 
 
-def integer(value, maximum=2**64 - 1):
-    require(re.fullmatch(r'[1-9][0-9]{0,19}', value) is not None, 'Expected a positive canonical integer')
+def integer(value, maximum=2**64 - 1, *, allow_zero=False):
+    pattern = r'0|[1-9][0-9]{0,19}' if allow_zero else r'[1-9][0-9]{0,19}'
+    require(re.fullmatch(pattern, value) is not None, 'Expected a canonical integer')
     result = int(value)
     require(result <= maximum, 'Diagnostic number out of range')
     return result
 
 
-def summarize(log, app_pid, profile, *, birth_bounds_us=None, initial=None, expected_projection=None):
+def summarize(log, app_pid, profile, *, birth_bounds_us=None, initial=None, expected_projection=None, window_detail=False):
     require(0 < len(log) <= LIMIT, 'Invalid diagnostic log size')
     layout = {'scribe': 'large', 'pw6': 'compact'}.get(profile)
     require(layout is not None and type(app_pid) is int and app_pid > 0, 'Unknown profile or missing verified application PID')
@@ -82,13 +95,14 @@ def summarize(log, app_pid, profile, *, birth_bounds_us=None, initial=None, expe
     phase, library = ([i for i, line in enumerate(lines) if line.startswith(prefix)] for prefix in (PHASE, LIBRARY))
     require(len(phase) == len(library) == 1 and phase[0] == library[0] + 1
             and phase[0] < len(lines) - 1, 'Expected one complete GUI report directly after the accepted Library SEND')
-    record = read_record(lines[phase[0]], PHASE + b' v1', PHASE_FIELDS)
+    timeline, fields, version = (WINDOW_TIMELINE, WINDOW_FIELDS, b' v2') if window_detail else (STAGES, PHASE_FIELDS, b' v1')
+    record = read_record(lines[phase[0]], PHASE + version, fields)
     receipt = read_record(lines[library[0]], LIBRARY, ('boottime_us', 'sequence', 'marker', 'layout', 'library', 'grid'))
     projection = receipt['library'], receipt['grid']
     require(receipt['layout'] == layout and projection in {('empty', 'empty'), ('nonempty', 'empty'), ('nonempty', 'nonempty')}
             and (expected_projection is None or projection == expected_projection), 'Wrong Library projection')
     require(record['mode'] in {'fixed', 'automatic'}, 'Unrecognized calibration mode')
-    value = {key: integer(raw) for key, raw in record.items() if key != 'mode'}
+    value = {key: integer(raw, allow_zero=(key == 'app_window_cpu_us')) for key, raw in record.items() if key != 'mode'}
     require(value['pid'] == app_pid, 'GUI report was not from the owned application')
     require((value['submitted_us'], value['sequence'], value['marker']) == tuple(
         integer(receipt[key]) for key in ('boottime_us', 'sequence', 'marker')), 'GUI report does not match the Library SEND')
@@ -97,14 +111,19 @@ def summarize(log, app_pid, profile, *, birth_bounds_us=None, initial=None, expe
     if initial is not None:
         # The guest verifies the same checked fence in its independent performance trace.
         require((value['loading_sequence'], value['loading_marker']) == initial, 'Wrong initial full-frame/input fence')
-    require(all(value[a] <= value[b] for a, b in zip(STAGES, STAGES[1:])), 'GUI phases are out of clock order')
+    require(all(value[a] <= value[b] for a, b in zip(timeline, timeline[1:])), 'GUI phases are out of clock order')
     require(value['submitted_us'] > value['main'], 'Zero-length startup')
-    intervals = {name: value[b] - value[a] for name, (a, b) in SUMMARY.items()}
+    definitions = SUMMARY | WINDOW_INTERVALS if window_detail else SUMMARY
+    intervals = {name: value[b] - value[a] for name, (a, b) in definitions.items()}
+    if window_detail:
+        cpu = value['app_window_cpu_us']
+        require(cpu <= intervals['construct_app_window'], 'Window thread CPU exceeds its enclosing wall interval')
+        intervals['construct_app_window_thread_cpu'] = cpu
     result = {
         'calibration_mode': record['mode'],
         'library_projection': receipt['library'],
         'checked_initial_full_and_fence': True,
-        'adjacent_phase_us': {f'{a}_to_{b}': value[b] - value[a] for a, b in zip(STAGES, STAGES[1:])},
+        'adjacent_phase_us': {f'{a}_to_{b}': value[b] - value[a] for a, b in zip(timeline, timeline[1:])},
         'software_interval_us': intervals,
     }
     if birth_bounds_us is not None:
@@ -121,7 +140,8 @@ if __name__ == '__main__':
     parser.add_argument('profile', choices=('scribe', 'pw6'))
     parser.add_argument('pid', type=int, help='PID verified by the managed visit operator')
     parser.add_argument('--birth-us', nargs=2, type=int, metavar=('LOW', 'HIGH'))
+    parser.add_argument('--window-detail', action='store_true', help='Require the guest-only v2 window record')
     args = parser.parse_args()
     with args.log.open('rb') as stream:
         print(json.dumps(summarize(stream.read(LIMIT + 1), args.pid, args.profile,
-                                   birth_bounds_us=args.birth_us), indent=2))
+                                   birth_bounds_us=args.birth_us, window_detail=args.window_detail), indent=2))

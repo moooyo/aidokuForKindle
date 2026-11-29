@@ -2,6 +2,16 @@
 
 ## Start here: 2026-11-29 (Asia/Shanghai)
 
+**Window initialization subdivision: [firmware-only result](docs/review/startup-stock-admission-20261127/WINDOW_INIT.md#results-the-generated-constructor-dominates-the-window-interval).** Two closed starts per profile put `AppWindow::new()` at
+96–98% of the window bracket on Scribe and 94–99% on PW6. The signal wakeup
+connection took about 0.3–1.0 ms across all four guest visits; the projection
+flag was small. Constructor thread CPU was much smaller than elapsed time;
+that difference is not attributed to I/O or scheduling. One calibration
+refusal and one app shutdown timeout were excluded; both guests restored
+and stopped. No new physical sample or production change. If further
+investigation is needed, split generated globals/root bindings and initial
+Slint tree instantiation in scratch; keep both lifecycle and projection calls.
+
 **Scribe GUI phases: one accepted software trace; no optical result.** The
 [v2 visit](docs/review/startup-stock-admission-20261127/GUI_PHASES.md#v2-physical-result-window-construction-is-the-next-interval-to-split)
 kept the official native card and qualified its target before the temporary

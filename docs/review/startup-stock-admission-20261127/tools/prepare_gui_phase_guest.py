@@ -73,7 +73,7 @@ def direct_helper_wrapper(original):
     return reversible(original, ((anchor + settings + dispatch, anchor + dispatch + settings),))
 
 
-def prepare(work, direct_helper=False):
+def prepare(work, direct_helper=False, *, window_detail=False):
     if work.parent != Path('/root') or not work.name.startswith('aidoku-gui-startup-') or work.stat().st_mode & 0o077:
         raise ValueError('Use a new private /root/aidoku-gui-startup-* lab on test-env')
     edits = DRIVER
@@ -84,6 +84,13 @@ def prepare(work, direct_helper=False):
         write(work / 'gui-qa-wrapper.sh', wrapper.encode('utf-8'))
     driver = reversible((work / 'guest-driver.py').read_text(), edits)
     runner = reversible((work / 'verify-firmware.sh').read_text(), RUNNER)
+    if window_detail:
+        driver = reversible(driver, ((
+            '                expected_projection=("nonempty", "nonempty"),\n',
+            '                expected_projection=("nonempty", "nonempty"), window_detail=True,\n',
+        ),))
+        runner = reversible(runner, (('pending-notifications.aidoku-gui-phases-$suffix',
+                                      'pending-notifications.aidoku-window-$suffix'),))
     compile(driver, '<generated guest driver>', 'exec')
     write(work / 'source/scripts/verify-launcher-only-qa.py', driver.encode('utf-8'))
     write(work / 'verify-gui-firmware.sh', runner.encode('utf-8'))
@@ -94,5 +101,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work', type=Path)
     parser.add_argument('--direct-helper', action='store_true', help='Bypass GUI-only fixture setup for guest helper invocations')
+    parser.add_argument('--window-detail', action='store_true', help='Require the guest-only v2 window record')
     args = parser.parse_args()
-    prepare(args.work.resolve(strict=True), args.direct_helper)
+    prepare(args.work.resolve(strict=True), args.direct_helper, window_detail=args.window_detail)

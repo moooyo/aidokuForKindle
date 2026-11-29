@@ -257,7 +257,9 @@ the existing ownership and first-frame/input barriers. The second lead is the
 style read (open, query, parse); do not remove or cache it until the source of
 its elapsed time is known and unchanged locale/night-mode behavior is shown.
 Do not spend the next iteration on default-font writes, service spawns,
-evdev fallback removal, or a renderer rewrite based on this visit.
+evdev fallback removal, or a renderer rewrite based on this visit. The
+[window-initialization follow-up](WINDOW_INIT.md) adds those marks only in
+isolated guests; it does not subdivide this physical timing retrospectively.
 
 The independent legacy loading-pixel endpoint still refused
 `no_unique_loading_framebuffer_match`. No scan was missed, and fifteen

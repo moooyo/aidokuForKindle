@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import runpy
 import tempfile
 import unittest
@@ -16,14 +17,15 @@ PHASE_FIELDS = PARSER['PHASE_FIELDS']
 summarize = PARSER['summarize']
 
 
-def fixture(*, mode='automatic', layout='large', count='nonempty', **changes):
-    report = {name: 100_000 + 101 * i for i, name in enumerate(STAGES)}
-    report.update(pid=45, mode=mode, sequence=3, marker=10, loading_sequence=1, loading_marker=4)
+def fixture(*, mode='automatic', layout='large', count='nonempty', window_detail=False, **changes):
+    timeline, fields, version = (PARSER['WINDOW_TIMELINE'], PARSER['WINDOW_FIELDS'], 2) if window_detail else (STAGES, PHASE_FIELDS, 1)
+    report = {name: 100_000 + 101 * i for i, name in enumerate(timeline)}
+    report.update(pid=45, mode=mode, sequence=3, marker=10, loading_sequence=1, loading_marker=4, app_window_cpu_us=70)
     send = ('unrelated line\n'
             f'aidoku: startup_library_submitted boottime_us={report["submitted_us"]} sequence=3 marker=10 '
             f'layout={layout} library={count} grid={count}\n')
     report.update(changes)
-    return (send + 'aidoku: gui-phase v1 ' + ' '.join(f'{key}={report[key]}' for key in PHASE_FIELDS) + '\n').encode('ascii')
+    return (send + f'aidoku: gui-phase v{version} ' + ' '.join(f'{key}={report[key]}' for key in fields) + '\n').encode('ascii')
 
 
 class GuiPhaseReport(unittest.TestCase):
@@ -82,6 +84,43 @@ class GuiPhaseReport(unittest.TestCase):
                 summarize(bad, 45, 'scribe')
 
 
+class WindowDetail(unittest.TestCase):
+    def test_partitions_the_original_window_interval_without_adding_thread_cpu(self):
+        data = summarize(fixture(window_detail=True, mode='fixed', layout='compact'), 45, 'pw6',
+                         initial=(1, 4), window_detail=True)
+        phases = data['software_interval_us']
+        for name in ('backend_ready_to_window_init', 'connect_signal_wakeup', 'construct_app_window',
+                     'configure_initial_projection', 'projection_to_window_mark'):
+            self.assertEqual(phases[name], 101)
+        self.assertEqual(phases['backend_ready_to_window_constructed'], 505)
+        self.assertEqual(phases['construct_app_window_thread_cpu'], 70)
+        self.assertEqual(sum(data['adjacent_phase_us'].values()), 32 * 101)
+
+    def test_schema_is_explicit_in_both_directions(self):
+        v1 = fixture()
+        v2 = fixture(window_detail=True)
+        for log, detail in ((v1, True), (v2, False), (v2.replace(b'gui-phase v2', b'gui-phase v1'), True)):
+            with self.subTest(detail=detail), self.assertRaises(ValueError):
+                summarize(log, 45, 'scribe', window_detail=detail)
+
+    def test_refuses_missing_or_reversed_window_marks(self):
+        v2 = fixture(window_detail=True)
+        missing = re.sub(rb' wakeup_connected=[0-9]+', b'', v2)
+        self.assertNotEqual(missing, v2)
+        with self.assertRaisesRegex(ValueError, 'field count'):
+            summarize(missing, 45, 'scribe', window_detail=True)
+        with self.assertRaisesRegex(ValueError, 'clock order'):
+            summarize(fixture(window_detail=True, window_init_begin=102_000), 45, 'scribe', window_detail=True)
+
+    def test_thread_cpu_is_bounded_and_can_share_a_clock_bucket(self):
+        shared_stamp = 100_000 + 101 * PARSER['WINDOW_TIMELINE'].index('wakeup_connected')
+        v2 = fixture(window_detail=True, app_window_created=shared_stamp, app_window_cpu_us=0)
+        self.assertEqual(summarize(v2, 45, 'scribe', window_detail=True)['software_interval_us']['construct_app_window'], 0)
+        for val, error in ((102, 'enclosing wall'), ('00', 'canonical integer'), ('-1', 'misplaced field')):
+            with self.subTest(cpu=val), self.assertRaisesRegex(ValueError, error):
+                summarize(fixture(window_detail=True, app_window_cpu_us=val), 45, 'scribe', window_detail=True)
+
+
 class GuiOverlay(unittest.TestCase):
     def test_reversible_and_separate_from_production(self):
         with tempfile.TemporaryDirectory() as work:
@@ -103,9 +142,23 @@ class GuiOverlay(unittest.TestCase):
                     SOURCES['generate'](SOURCE, path)
 
     def test_clock_fields_match_the_rust_writer(self):
-        from re import findall
-        fields = findall(r'^    \w+ => "(\w+)",', (HERE / 'gui_phase_trace.rs').read_text(), 8)
-        self.assertEqual(tuple(fields), STAGES[:-3])
+        original = (HERE / 'gui_phase_trace.rs').read_text()
+        for trace, timeline in ((original, STAGES), (SOURCES['make_window_trace'](original), PARSER['WINDOW_TIMELINE'])):
+            self.assertEqual(tuple(re.findall(r'^    \w+ => "(\w+)",', trace, re.M)), timeline[:-3])
+
+    def test_window_overlay_changes_only_main_anchors_and_probe(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            original = (SOURCE / 'src/main.rs').read_bytes()
+            SOURCES['generate'](SOURCE, root / 'base')
+            SOURCES['generate'](SOURCE, root / 'detail', window_detail=True)
+            different = {p.relative_to(root / 'detail').as_posix() for p in (root / 'detail').rglob('*')
+                         if p.is_file() and p.read_bytes() != (root / 'base' / p.relative_to(root / 'detail')).read_bytes()}
+            self.assertEqual(different, {'src/main.rs', SOURCES['TRACE']})
+            self.assertEqual((SOURCE / 'src/main.rs').read_bytes(), original)
+            patches = SOURCES['CHANGES']['src/main.rs'] + SOURCES['WINDOW_MARKS']
+            detailed = (root / 'detail/src/main.rs').read_text()
+            self.assertEqual(SOURCES['BASE']['reversible'](detailed, tuple((b, a) for a, b in reversed(patches))).encode(), original)
 
 
 if __name__ == '__main__':
