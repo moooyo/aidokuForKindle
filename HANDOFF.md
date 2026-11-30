@@ -2,7 +2,18 @@
 
 ## Start here: 2026-12-01 (Asia/Shanghai)
 
-**First Library render waits: one qualified Scribe guest, not physical.** The
+**First Library scheduler probe v2: closeout verified, timing refused.** The
+[isolated qualification](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#revised-probe-qualification-december-1)
+used one Scribe boot. The 21 host checks and five stock ash replays passed;
+both controls, Library → Settings → Library, normal exit, fixture cleanup,
+setting readback and guest stop passed. A **25.888 ms** sample envelope excess
+failed the unchanged **20 ms** admission cap. Replaying the single preserved
+log reproduced the refusal. No accepted v2 timing, replacement visit, or
+physical access. Do not prepare a physical dispatch from this record. If the
+diagnostic is needed, make the sampler lower-overhead and requalify it off
+device using the reproduction steps in the linked study; do not move the cap.
+
+**First Library render waits: one original qualified Scribe guest, not physical.** The
 [off-CPU split](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#isolated-scribe-result-december-1)
 separates **313.892–317.198 ms runnable delay** from **39.628–42.935 ms not
 runnable** in the guest's 671.355 ms first empty Library draw. The latter

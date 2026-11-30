@@ -11,6 +11,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn arm_lifetime_limit() {
+    // The guest's timeout wraps this executable, not a shell. Also give the
+    // control itself a default-action alarm in case the transport disappears.
+    // SAFETY: SIGALRM uses a standard disposition; there is no Rust handler.
+    unsafe {
+        assert_ne!(libc::signal(libc::SIGALRM, libc::SIG_DFL), libc::SIG_ERR);
+        let mut alarms: libc::sigset_t = zeroed();
+        assert_eq!(libc::sigemptyset(&mut alarms), 0);
+        assert_eq!(libc::sigaddset(&mut alarms, libc::SIGALRM), 0);
+        assert_eq!(libc::pthread_sigmask(libc::SIG_UNBLOCK, &alarms, std::ptr::null_mut()), 0);
+        libc::alarm(5);
+    }
+}
+
 fn pin_to_one_allowed_cpu() {
     // SAFETY: the affinity syscalls are passed local cpu_set_t values of the matching size.
     unsafe {
@@ -36,6 +50,7 @@ fn measure(label: &str, run: impl FnOnce()) {
 }
 
 fn main() {
+    arm_lifetime_limit();
     pin_to_one_allowed_cpu();
     measure("sleep", || thread::sleep(Duration::from_millis(240)));
 

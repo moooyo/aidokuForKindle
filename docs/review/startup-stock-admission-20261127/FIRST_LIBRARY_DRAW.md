@@ -185,20 +185,38 @@ before and after the original render span. The enclosing timestamps bound
 possible measurement-edge time; a malformed, missing, backwards or overly
 wide interval is refused. Samples must match the accepted Library frame's
 sequence, marker and BOOTTIME submission, not a subsequent GUI event. It
-records ready queue delay, total time not runnable, and its kernel I/O-wait
-subset. These are elapsed scheduler deltas, not an atomic joint snapshot or
-proof of which task, lock or device was responsible. Do not add the I/O term
-to the total blocked term.
+records CFS ready-queue delay, CFS-accounted sleep and blocking, and its
+kernel I/O-wait subset. CFS does not include every form of time off CPU:
+for example, controlled or traced stops need not enter `sum_sleep_runtime`.
+Treat the draw ranges as edge-adjusted estimates in scheduler units, not an
+atomic joint snapshot or strict `CLOCK_MONOTONIC` bounds. The kernel run-queue
+clock and the application's wall clock were not rate-calibrated. A zero
+counter therefore means no accounted time, not proof there was no delay.
+Do not add the I/O term to the CFS sleep-and-blocking total.
 
-The guest-only runner verifies its isolated identity and saves, enables if
-needed, and restores scheduler accounting. Before launching Aidoku, the
+The guest-only runner binds its settings snapshots, the controls, the Library
+case and restoration to the same guest boot. Before launching Aidoku, the
 [control binary](tools/draw_wait_control.rs) checks that a known timed sleep
-registers as not runnable without an I/O wait, and two CPU-only threads on one
-allowed core produce ready queue delay without comparable blocking. Only the
-control uses CPU affinity; the app, launcher and actual render order do not.
-No device-global state is changed outside the disposable guest.
+registers as sleep without an I/O wait, and two CPU-only threads on one
+allowed core produce ready-queue delay without comparable blocking. It has a
+five-second self-deadline and an eight-second timeout on the guest around the
+actual control executable. Only the control uses CPU affinity. The revised
+probe keeps both `/proc` snapshots outside the original resource-counter and
+CPU measurements. A non-quiescent guest or failed setting readback never emits
+the successful native-restoration marker. A failed parse preserves the first
+retrieved launcher log; early failure output is saved separately. The normal
+app, launcher and render order do not change; no device-global state is changed
+outside the disposable guest.
 
 ### Isolated Scribe result: December 1
+
+This is the original v1 observation, not a result of the revised sampler.
+Its independent setting readback and guest stop were verified; the later finding
+concerns a failure path that did not occur in this visit. The initial resource
+counter snapshot preceded the first `/proc` read in v1, so that read's faults
+or switches may be included in the 128-major-fault record; it is not an exact
+count of render-only faults. The timing still distinguishes the guest's
+predominant accounted ready-queue delay from accounted I/O sleep.
 
 The first runner stopped at the control before opening Aidoku: the original
 4 KiB cap was too small for Lab126's extra scheduler rows. It cleaned its
@@ -240,6 +258,23 @@ whole ELF, change process priority or optimize raster code on these samples.
 There was no physical access, physical lease, promotion test or net first-screen
 measurement in this follow-up.
 
+### Revised probe qualification: December 1
+
+The revised ARM build, 21 host unit checks, and five guard replays on the
+original Scribe BusyBox ash passed. One isolated Scribe 5.20.1 visit exercised
+the two lifetime-bounded controls, the empty Library and Settings round trip,
+normal worker exit, fixture removal, desktop and setting readback and guest
+shutdown. Both controls passed on that boot. The revised analyzer correctly
+refused the draw as `unusable_draw_scheduler_edges`: its sample envelope
+exceeded the render wall timer by **25.888 ms**, above the **20 ms** cap. An
+independent replay of the preserved single log reproduced that refusal.
+The [v2 record](evidence/first-library-draw-wait-v2-scribe-20261201.json) is a
+closeout and rejection record with **zero accepted timing samples**, not a
+replacement result or device qualification. The cap was not relaxed, no
+replacement run was opened, and no physical work was dispatched. Before any
+future physical diagnostic, qualify a lower-overhead sampler on isolated
+firmware without changing the existing admission limit.
+
 ### Reproduce off-device
 
 Use `test-env` and a new private `/root/aidoku-first-draw-wait.*` workspace.
@@ -247,9 +282,11 @@ Export `f3e5070` into `source/` (include `LICENSE` and `examples/`), create
 `bin/` and `logs/`, and put the tracked review tools in `tooling/`. Use the
 unadapted `guest-driver.py` and `verify-firmware.sh` templates from the
 [existing guest QA procedure](PORTRAIT_PHASES.md#reproduce-off-device) in
-`support/`. `$release` is the verified `f3e5070` development ZIP with its
-verification record beside it. The generator only modifies the scratch
-export. Never package either of the two test executables.
+`support/`. Extract as the current owner without preserving archived group
+write permissions. The private root must not contain linked or mounted output
+paths. `$release` is the verified `f3e5070` development ZIP with its verification
+record and `kindle/` staging tree beside it. The copied query and launcher are
+checked against the staging bytes. Never package either test executable.
 
 ```sh
 python3 -IB "$work/tooling/test_draw_wait_study.py"
