@@ -2,6 +2,19 @@
 
 ## Start here: 2026-11-30 (Asia/Shanghai)
 
+**First empty Library draw: one closed Scribe guest sample, not physical.** The
+[same-frame study](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#result-november-30)
+reused the existing stage and thread accounting on `f3e5070`. The guest's
+scene request to Library SEND was **901.748 ms**, of which **818.624 ms** was
+software-draw wall time (404.540 ms GUI-thread CPU). Prior-update settle,
+framebuffer write and submit were 0.143, 12.536 and 0.779 ms, respectively;
+69.666 ms remained unaccounted. All six parser checks, the ARM release build,
+QMP Library → Settings → Library, image review, native restoration, fixture
+removal and guest shutdown passed. No physical device connection or lease
+was used. This does not subdivide the installed 1.68 s sample below. A new
+physical measurement needs a separately qualified app-only operator and
+fresh locator, not a reused `gui-phase` payload or the guest wrapper.
+
 **Installed release, ordinary card: one closed physical Scribe sample.** The
 [zero-overlay visit](docs/review/startup-stock-admission-20261127/INSTALLED_CARD.md#physical-scribe-visit)
 opened the ordinary native card once on installed `f3e5070`, without installing
