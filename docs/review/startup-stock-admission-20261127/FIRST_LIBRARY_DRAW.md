@@ -83,11 +83,59 @@ The display/input check and any other earlier waits are not counted as the
 same-frame settle cost. No new physical timing or estimate of a production
 speedup follows.
 
-For a later physical subdivision, a new normal-card plan needs an explicitly
-scoped app-only operator which can validate and recover this exact feature
-build. The earlier unmounted operator cannot get the missing stamps from the
-installed app. The older `gui-phase` operator expects a different wire and is
-not a dispatchable substitute. Do not select or reuse an earlier payload, the
-guest wrapper, a lab frame, or an old lease. Keep the original display/input
-checks and installation; a new locator and one conditional guarded visit
-would be separately qualified before physical use.
+## Ordinary-card measurement protocol
+
+The installed app cannot emit these internal records and the older
+`gui-phase` operator expects a different wire. The
+[draw operator](tools/prepare_stock_draw.py) adapts the app-only v4 plan:
+only the reviewed diagnostic ELF is temporarily bound over the official app.
+The ordinary native document and launcher, helpers and installed bytes stay
+unchanged. No full performance trace flag or guest wrapper is used physically.
+Validate the exact ELF in a new Scribe guest and replay its same-frame record
+and the host custody suites before qualifying a new no-input locator. Use
+only the released locator's own image to seal the one conditional opening,
+with the [shared lease](READY_QUEUE.md) acquired separately for each batch.
+
+The device binds the regular waiter/worker/runner/GUI tree, log inode, boot
+and mount ID. The live card is verified before binding and at the tap.
+Recovery may not adopt an unregistered mount ID, retry a possible tap, or
+remove a foreign layer. The operator requires ordinary exit, catalog
+completion, original executable and native state readback, independent
+absence, and verified owner/token return. Its output contains only bounded
+frame/log records; after return visually verify the same visit's full Library
+capture, then run [the closed-visit analyzer](tools/stock_draw_report.py) with
+`--reviewed-grid`. A failed capture or release is not a timing sample. The
+physical path accepts a correct empty or populated grid but is Scribe-only;
+this does not change PW6 support. Do not use any earlier payload, capture,
+lease, or its release as current proof of availability.
+
+## Physical Scribe result: November 30
+
+The [sanitized same-visit record](evidence/first-library-draw-physical-20261130.json)
+covers one ordinary-card open. The exact diagnostic ELF passed the Scribe
+firmware replay before dispatch, and all 93 host checks passed, including the
+real isolated mount, interrupted transport, and Scribe watchdog checks.
+The no-input locator verified return at **23:54:07.297908 Asia/Shanghai**.
+The separate measurement verified original bytes and native state, removed
+its files and verified release at **23:57:38.488822**. The closed visit's
+framebuffer showed the correct empty Library and navigation. The source
+was `f3e5070`, but the timed executable was the temporary diagnostic ELF,
+not the installed executable. Neither the launcher nor the card changed.
+
+**Library scene request to accepted SEND: 288.376 ms.** The same frame
+spent **264.971 ms** drawing (approximately 92% of that span), **0.014 ms**
+in the measured previous-update check, **17.127 ms** writing pixels,
+**0.191 ms** in the submission call and **6.073 ms** unaccounted. Draw CPU
+was **54.531 ms** on the GUI thread. The **210.440 ms** signed wall-minus-CPU
+residual is not identified as I/O or run-queue delay; 126 major faults are
+counts, not durations or proof of a faulting file. Prioritize explaining
+substantial elapsed waits rather than the tiny SEND call or individual paint
+micro-optimizations.
+
+For this visit only, Rust entry to loading SEND was **316.213 ms**, loading
+SEND to its checked input-ready fence **365.274 ms**, and fence to Library
+scene request **162.419 ms**. GUI birth to Library SEND was **1.142–1.153 s**;
+release to Library SEND was **2.329–2.382 s** (rounded outwards). The
+separate installed sample's 1.68 s is not subdivided by these times. This is
+not a paired comparison, visible-ink timing, or the user's loading-excluded
+first screen. No configuration or implementation was changed on the device.

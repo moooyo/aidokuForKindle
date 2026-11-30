@@ -2,7 +2,22 @@
 
 ## Start here: 2026-11-30 (Asia/Shanghai)
 
-**First empty Library draw: one closed Scribe guest sample, not physical.** The
+**First empty Library draw: one independently returned physical Scribe visit.**
+The [ordinary-card result](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#physical-scribe-result-november-30)
+used a temporary app-only diagnostic on `f3e5070`, not another installed build.
+Scene request to Library SEND was **288.376 ms**: **264.971 ms** software draw,
+**0.014 ms** prior-update check, **17.127 ms** pixel write, **0.191 ms** submit
+call and **6.073 ms** unaccounted. Draw CPU was **54.531 ms**; do not identify
+the **210.440 ms** residual as a measured I/O or scheduler cost. Start with
+large wall-time differences, not renderer micro-tuning or the SEND call.
+GUI birth to Library SEND was **1.142–1.153 s** in this diagnostic visit only;
+it cannot partition the previous installed 1.68 s sample. No optical result
+or promotion comparison. All 93 host checks, exact ELF Scribe guest replay,
+and independent visual review of the physical empty Library passed. Native
+state and original files were verified and the lease was released at
+**23:57:38.488822**. The plans have been consumed; no device work is pending.
+
+**First empty Library draw: one earlier Scribe guest sample, not physical.** The
 [same-frame study](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#result-november-30)
 reused the existing stage and thread accounting on `f3e5070`. The guest's
 scene request to Library SEND was **901.748 ms**, of which **818.624 ms** was

@@ -6,7 +6,7 @@ These are test tools, not part of the installed launcher, helper or GUI.
 For an unmodified installed release, use the separate
 [zero-overlay ordinary-card observation](INSTALLED_CARD.md). To separate
 software draw, previous-update settle, pixel write and SEND on one bound
-frame, see the [Scribe guest study](FIRST_LIBRARY_DRAW.md).
+frame, see the [Scribe study and ordinary-card result](FIRST_LIBRARY_DRAW.md).
 `stock-admission-v4` adds refusal details for **fresh** plans. V2 and v3
 workspaces are frozen evidence, not dispatchable inputs. This archive grants
 no schedule, authorization, knowledge of current availability, or lease.
