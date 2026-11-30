@@ -2,6 +2,20 @@
 
 ## Start here: 2026-12-01 (Asia/Shanghai)
 
+**First Library render waits: one qualified Scribe guest, not physical.** The
+[off-CPU split](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#isolated-scribe-result-december-1)
+separates **313.892–317.198 ms runnable delay** from **39.628–42.935 ms not
+runnable** in the guest's 671.355 ms first empty Library draw. The latter
+includes **39.004–42.311 ms** of scheduler-classified I/O wait. The 210.440 ms
+in the older physical visit remains unattributed; do not transfer the guest
+proportions or identify fonts/storage from fault counts. Both exact Scribe
+kernel configs support CFS counters; only the guest interface was qualified
+with a sleep and same-core contention control. The first 4 KiB control was
+refused before launch; the 8 KiB sampler's one visit, Settings round trip,
+12 host tests, restoration and shutdown passed. No device or lease was used.
+If pursuing it, prepare a new same-frame ordinary-card split before optimizing
+fonts, CPU priority or rendering; do not reuse any earlier physical batch.
+
 **Shell reader gate: one closed isolated Scribe visit, not physical.** The
 [permit split](docs/review/startup-stock-admission-20261127/PORTRAIT_PHASES.md#shell-reader-readiness-and-permission-december-1)
 used the released `f3e5070` app and query helper with a scratch-only launcher.

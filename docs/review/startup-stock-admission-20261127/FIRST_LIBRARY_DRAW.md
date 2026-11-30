@@ -139,3 +139,140 @@ release to Library SEND was **2.329–2.382 s** (rounded outwards). The
 separate installed sample's 1.68 s is not subdivided by these times. This is
 not a paired comparison, visible-ink timing, or the user's loading-excluded
 first screen. No configuration or implementation was changed on the device.
+
+## Distinguishing runnable delay from blocked time
+
+The 210.440 ms is inside the software render interval, before the measured
+settle, framebuffer write and SEND. It is not the previous display update or
+an e-ink acknowledgement. Replaying the retained physical receipts cannot
+split it: they contain no same-frame scheduler deltas. The 126 major faults,
+128 voluntary switches and 101 involuntary switches are counts, not paired
+waits. The same draw had no books or cover slots. Bundled fonts are immutable
+ELF-backed slices, so page access can be lazy, but neither a mapped file nor a
+font table can be identified by the original counters.
+
+### Exact firmware capabilities
+
+The original Scribe 5.19.5 recovery FIT (4794320058) and the existing 5.20.1
+Scribe guest FIT (4893930050) are distinct 4.9.77 builds. Read their embedded
+config with the [existing FIT inspector](tools/inspect_evdev_release_boot.py),
+without mounting the firmware. Both enable `SCHEDSTATS`, `SCHED_DEBUG`,
+`TASKSTATS`, `TASK_IO_ACCOUNTING` and `PERF_EVENTS`, but neither enables
+`TASK_DELAY_ACCT`, kprobes, uprobes, or syscall tracing. In the exact 5.19.5
+[GPL source](https://s3.amazonaws.com/kindledownloads/Kindle_src_5.19.5_4794320058.tar.gz)
+(`gplrelease/linux-4.9.tar.gz`), `fs/proc/base.c:484` exposes runnable delay
+via `schedstat`. More useful here is `kernel/sched/debug.c:956`, which exposes
+`wait_sum`, `sum_sleep_runtime` and `iowait_sum` for CFS when schedstats is
+enabled. `kernel/sched/fair.c:954` accounts sleep and blocked time until the
+task is re-enqueued; `iowait_sum` is the part charged while `in_iowait` is set.
+It is a scheduler classification, not the elapsed `read(2)` time or an eMMC
+service interval. Neither the per-task byte counters nor the disabled task
+block-delay accounting can provide a file-specific duration.
+
+The same ARM source passes the fault address to the major-fault software
+perf event (`arch/arm/mm/fault.c:330–346`). If needed, a future thread-scoped
+capture could join those addresses to mappings. It was not performed here;
+the event is emitted at the accounting point, not at both ends of a wait.
+Even mapping a fault to the ELF would not distinguish embedded font data
+from code or other read-only data without resolving the file offset.
+
+### Same-frame scheduler probe
+
+The [scratch-only probe](tools/draw_wait_study.py) keeps the existing
+`startup-draw-diagnostics` CPU, fault and frame records. Only the opted-in
+managed startup reads the current GUI thread's `/proc/thread-self/sched`
+before and after the original render span. The enclosing timestamps bound
+possible measurement-edge time; a malformed, missing, backwards or overly
+wide interval is refused. Samples must match the accepted Library frame's
+sequence, marker and BOOTTIME submission, not a subsequent GUI event. It
+records ready queue delay, total time not runnable, and its kernel I/O-wait
+subset. These are elapsed scheduler deltas, not an atomic joint snapshot or
+proof of which task, lock or device was responsible. Do not add the I/O term
+to the total blocked term.
+
+The guest-only runner verifies its isolated identity and saves, enables if
+needed, and restores scheduler accounting. Before launching Aidoku, the
+[control binary](tools/draw_wait_control.rs) checks that a known timed sleep
+registers as not runnable without an I/O wait, and two CPU-only threads on one
+allowed core produce ready queue delay without comparable blocking. Only the
+control uses CPU affinity; the app, launcher and actual render order do not.
+No device-global state is changed outside the disposable guest.
+
+### Isolated Scribe result: December 1
+
+The first runner stopped at the control before opening Aidoku: the original
+4 KiB cap was too small for Lab126's extra scheduler rows. It cleaned its
+fixture, restored scheduler accounting and native state, and stopped. The
+8 KiB sampler passed the updated ARM build, two Rust parser checks, four
+scheduler analyzer checks and the six existing same-frame tests on `test-env`.
+The runner refused PW6 before boot. There is one accepted Scribe application
+visit, not two. Its controls bounded a 240 ms requested sleep at 235.55–240.16 ms
+not runnable with no accounted I/O wait, and the same-core competition at
+144.80–146.12 ms runnable delay with no accounted blocking.
+
+| First empty Library draw, same guest frame | Time |
+| --- | ---: |
+| Software draw elapsed | 671.355 ms |
+| GUI-thread CPU | 311.218 ms |
+| Elapsed minus CPU | 360.137 ms |
+| Runnable, waiting for CPU | 313.892–317.198 ms |
+| Not runnable | 39.628–42.935 ms |
+| Of which: kernel-classified I/O wait | 39.004–42.311 ms |
+
+The enclosing sampler was 3.306 ms wider than the render timer. The bracket
+covers measurement edges, not scheduler-clock or emulator timing errors.
+The off-CPU residual in this guest is dominated by runnable delay even with
+128 major faults. Neither a culprit process nor a faulting file was measured.
+The [sanitized record](evidence/first-library-draw-wait-scribe-20261201.json)
+contains the raw arithmetic deltas and the conservative render bounds. The
+same boot, log, app, frame and input fence, the visually checked empty shelf
+before and after Settings, normal exit, stock desktop and idle policy,
+scheduler setting restoration and guest shutdown all passed.
+
+**Do not assign the guest's proportions to the earlier physical 210.440 ms.**
+To decide whether this is worth optimizing on Scribe, the next evidence needs
+one fresh ordinary-card sample with the same-frame scheduler split. If runnable
+wait dominates there, identify overlapping CPU consumers before considering
+a change. If kernel I/O wait dominates, validate per-thread major-fault address
+sampling and map those addresses to exact file offsets; timestamps of such
+fault events do not by themselves time the blocking episodes. Do not warm the
+whole ELF, change process priority or optimize raster code on these samples.
+There was no physical access, physical lease, promotion test or net first-screen
+measurement in this follow-up.
+
+### Reproduce off-device
+
+Use `test-env` and a new private `/root/aidoku-first-draw-wait.*` workspace.
+Export `f3e5070` into `source/` (include `LICENSE` and `examples/`), create
+`bin/` and `logs/`, and put the tracked review tools in `tooling/`. Use the
+unadapted `guest-driver.py` and `verify-firmware.sh` templates from the
+[existing guest QA procedure](PORTRAIT_PHASES.md#reproduce-off-device) in
+`support/`. `$release` is the verified `f3e5070` development ZIP with its
+verification record beside it. The generator only modifies the scratch
+export. Never package either of the two test executables.
+
+```sh
+python3 -IB "$work/tooling/test_draw_wait_study.py"
+python3 -IB "$work/tooling/test_first_library_draw_report.py"
+python3 -IB "$work/tooling/draw_wait_study.py" source "$work"
+/opt/kindle-toolchain/ubuntu-run --build "$work" sh -ec '
+  cd /work/source
+  export CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_LTO=false
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGET_DIR=/work/target
+  cargo zigbuild --offline --locked --release --no-default-features \
+    --features kindle,startup-draw-diagnostics --target armv7-unknown-linux-musleabihf \
+    -j6 --bin aidoku --bin draw_wait_control
+  out=/work/target/armv7-unknown-linux-musleabihf/release
+  install -m 700 "$out/aidoku" /work/bin/aidoku
+  install -m 700 "$out/draw_wait_control" /work/bin/draw-wait-control
+'
+python3 -IB "$work/tooling/draw_wait_study.py" guest "$work" "$release"
+sh "$work/verify-draw-wait-firmware.sh" scribe "$tag"
+```
+
+Use a new simple tag. Require both controls, the initial input fence, the
+accepted empty shelf, the Settings round trip, ordinary exit, complete
+artifact removal, native and scheduler-setting restoration, and guest stop.
+Review both Library screenshots and independently replay the launcher output
+using the original frame analyzer and the scheduler probe. Keep only the
+necessary aggregate evidence, not the raw launcher log or process identities.
