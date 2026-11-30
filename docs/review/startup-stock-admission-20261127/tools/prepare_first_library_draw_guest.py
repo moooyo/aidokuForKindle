@@ -100,18 +100,8 @@ def driver(source):
     ))
 
 
-def prepare(work, bundle):
-    if (work.parent != Path('/root') or not work.name.startswith('aidoku-first-library-draw.')
-            or work.stat().st_mode & 0o077):
-        raise ValueError('Use a new private Scribe draw lab on test-env')
-    source = work/'source'
-    with zipfile.ZipFile(bundle) as published:
-        if (source/'packaging/kindle/launch.sh').read_bytes() != published.read(COARSE['LAUNCHER']):
-            raise ValueError('The unmodified launcher differs from the release')
-        query = published.read(COARSE['QUERY'])
-    text = driver((work/'support/guest-driver.py').read_text(encoding='utf-8'))
-    compile(text, '<generated isolated first Library draw driver>', 'exec')
-    runner = reversible((work/'support/verify-firmware.sh').read_text(encoding='utf-8'), GUI['RUNNER'])
+def scribe_runner(template, label):
+    runner = reversible(template, GUI['RUNNER'])
     runner = reversible(runner, (
         ('''profile=${1:?Pass scribe or pw6}
 suffix=${2:-initial}
@@ -125,9 +115,24 @@ suffix=${2:-initial}
 [ "$profile" = scribe ] || exit 2
 machine=aidoku-scribe1-5201; guest=guest-ssh-scribe1
 '''),
-        ('aidoku-gui-phases-$suffix', 'aidoku-first-library-draw-$suffix'),
+        ('aidoku-gui-phases-$suffix', label+'-$suffix'),
     ))
     subprocess.run(['sh', '-n'], input=runner.encode('utf-8'), check=True)
+    return runner
+
+
+def prepare(work, bundle):
+    if (work.parent != Path('/root') or not work.name.startswith('aidoku-first-library-draw.')
+            or work.stat().st_mode & 0o077):
+        raise ValueError('Use a new private Scribe draw lab on test-env')
+    source = work/'source'
+    with zipfile.ZipFile(bundle) as published:
+        if (source/'packaging/kindle/launch.sh').read_bytes() != published.read(COARSE['LAUNCHER']):
+            raise ValueError('The unmodified launcher differs from the release')
+        query = published.read(COARSE['QUERY'])
+    text = driver((work/'support/guest-driver.py').read_text(encoding='utf-8'))
+    compile(text, '<generated isolated first Library draw driver>', 'exec')
+    runner = scribe_runner((work/'support/verify-firmware.sh').read_text(encoding='utf-8'), 'aidoku-first-library-draw')
     wrapper = GUI['direct_helper_wrapper']((source/'packaging/tests/emulator-wrapper.sh').read_text())
     write(source/'scripts/verify-launcher-only-qa.py', text.encode('utf-8'))
     write(work/'verify-draw-firmware.sh', runner.encode('utf-8'))

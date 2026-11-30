@@ -1,6 +1,24 @@
 # Handoff: Kindle Library startup and reopening
 
-## Start here: 2026-11-30 (Asia/Shanghai)
+## Start here: 2026-12-01 (Asia/Shanghai)
+
+**Shell reader gate: one closed isolated Scribe visit, not physical.** The
+[permit split](docs/review/startup-stock-admission-20261127/PORTRAIT_PHASES.md#shell-reader-readiness-and-permission-december-1)
+used the released `f3e5070` app and query helper with a scratch-only launcher.
+Request to group formation was only bounded at **0–70 ms**; the parent
+confirmed ownership at **50–70 ms** after the request. Confirmation to permit
+visibility was **0–30 ms**, then **40–70 ms** to acceptance. In total the reader
+accepted at **120–140 ms** after the request. The rest of the transaction was
+**1,260–1,280 ms** after acceptance in this guest, not on physical Scribe.
+An earlier blocked shell could only overlap some pre-confirmation work; this
+is not an early-spawn A/B or a reason to grant permission before observer
+ownership. Do not spend another round tuning the permit rename or poll solely
+from this sample. All 13 host checks and the independently replayed Scribe
+boot passed, including frame/input qualification, the Settings round trip,
+normal exit, fixture removal, native restoration and shutdown. No installer,
+physical attempt, or pending lease. Reproduction steps are in the linked study.
+
+## Previous closed samples: 2026-11-30 (Asia/Shanghai)
 
 **First empty Library draw: one independently returned physical Scribe visit.**
 The [ordinary-card result](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#physical-scribe-result-november-30)

@@ -183,6 +183,92 @@ not weaken lease validation, change AQ2's timeout or switch supervisors
 based on these runs. The separate [offline parser A/B](PORTRAIT_ARGV_AB.md)
 implements and tests the hypothesis only in a scratch build.
 
+## Shell reader readiness and permission: December 1
+
+The [narrow permit probe](tools/portrait_permit_probe.py) separates starting the
+reader from giving it permission to make native calls. It uses the unchanged
+`f3e5070` release app and query helper with a scratch launcher in one isolated
+Scribe 5.20.1 guest. The fixture takes the default shell route; it does not
+exercise a physical ordinary card or the optional C supervisor.
+
+The parent records the spawn request and background PID return, then confirms
+that PID, parent, birth tick, PGID and SID before writing and atomically renaming
+the permission record. The child records entry to the shell after `setsid` and
+acceptance of the matching `pid:sequence:nonce` record. Neither witness directly
+times `setsid`: either may be earlier. The actual group formation is bounded by
+the request and the first of those two witnesses. Permit visibility is bounded
+by the rename request, its return and the child's acceptance; the child can
+accept before the parent records the return. The log flush order is not a clock.
+
+The probe uses 10 ms `/proc/uptime` buckets and preserves causal order between
+tracks. The parent emits its buffered rows after successful reader cleanup;
+the child emits its two rows after accepting the permission and then closes the
+probe descriptor before invoking the publisher. Timing overhead was not
+measured separately. It adds no new route to permission, and leaves original
+observer checks, polling, watchdog, output limit and display ordering intact.
+
+| Software interval in the same visit | Elapsed bound |
+| --- | ---: |
+| Reader spawn request to actual group formation | 0–70 ms |
+| Reader spawn request to parent confirmation | 50–70 ms |
+| Parent confirmation to permission visibility | 0–30 ms |
+| Permission visibility to child acceptance | 40–70 ms |
+| Reader spawn request to child acceptance | 120–140 ms |
+| Child acceptance to launcher portrait ready | 1,260–1,280 ms |
+| Entire launcher portrait transaction | 1,420–1,440 ms |
+
+Child acceptance followed the parent's recorded publish return by 40–60 ms
+in this run. The bounds share endpoints and cannot be added independently.
+The background PID returned in 0–10 ms, but this was not proof of group
+readiness. The rename call itself was bounded at 0–20 ms. The longer
+post-acceptance span includes launching and running the publisher plus the
+existing validation and cleanup; it is not time attributed to any one native
+query. The guest gap after permit visibility is not an estimate of the sleep,
+scheduling, or I/O cost individually.
+
+The result gives no reason to prioritize tuning publication or starting the
+reader early just to hide process creation: **even the whole interval from
+request to parent confirmation was only 50–70 ms in this guest**. Moving only
+the blocked child earlier does not remove the parent's ownership checks or
+allow reads before observer ownership. No early-spawn candidate or A/B was run.
+Do not apply these bounds to the earlier physical admission-to-Rust interval or
+infer a change in user-visible first-screen time. Keep the ordinary card,
+reader watchdog and renderer/input fences unchanged.
+
+The [sanitized record](evidence/portrait-permit-scribe-20261201.json) preserves
+this one closed visit. On `test-env`, all 13 host checks passed, including
+cross-process bounds, absence of diagnostics without opt-in, refusal before
+observer ownership, and hung publisher cleanup with no display takeover.
+The runner refused PW6 before boot. The Scribe visit verified the same boot,
+worker, release ELF and log, initial full frame and input-ready marker, correct
+empty Library, and QMP Library → Settings → Library. The worker exited normally;
+the raw log replay matched the in-guest run report, the native desktop and idle
+policy were restored, the guest fixture was removed, and the guest stopped.
+No physical connection or lease was used.
+
+### Reproduce the permit split
+
+On `test-env`, use a fresh mode-0700 `/root/aidoku-portrait-permit-*` workspace
+with the unmodified `f3e5070` export in `source/` and an empty `bin/` and `logs/`.
+Copy the unadapted `guest-driver.py` and `verify-firmware.sh` templates from the
+procedure below into `support/`; put the current review tools in `tooling/`.
+Set `$release` to the verified development ZIP beside its
+`development-verification.json`. No Cargo build is needed for this probe.
+
+```sh
+python3 -IB "$work/tooling/portrait_permit_probe.py" "$work" "$release"
+/opt/kindle-toolchain/ubuntu-run "$work" python3 -IB \
+  /work/tooling/test_portrait_permit.py /work/source
+sh "$work/verify-permit-firmware.sh" scribe "$tag"
+```
+
+Set `$tag` to a new tag using lowercase letters, digits and hyphens. Require
+normal exit, restoration and guest shutdown as well as a passing case.
+Independently inspect both Library screenshots and replay the log with
+`summarize` using the worker and companion identities bound in the private guest
+report. Retain only aggregate evidence; never package this launcher or reuse it
+on a physical Kindle.
+
 ## Reproduce off-device
 
 Use `ssh test-env` for all builds and checks. Start with an unmodified source

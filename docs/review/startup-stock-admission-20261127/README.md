@@ -227,7 +227,10 @@ states, not raw frames, traces, device identities or lease credentials.
 The [startup portrait phase probe](PORTRAIT_PHASES.md) separates the large
 pre-display calibration interval from its reader admission and retirement.
 It is an isolated, opt-in overlay, independent of the parked optical A/B.
-It does not change the ordinary-card entry or qualify an ink endpoint.
+It does not change the ordinary-card entry or qualify an ink endpoint. The
+[permit follow-up](PORTRAIT_PHASES.md#shell-reader-readiness-and-permission-december-1)
+separates process-group readiness, parent confirmation, permit visibility and
+child acceptance in one isolated Scribe guest, not a physical speed trial.
 The separate [GUI initialization probe](GUI_PHASES.md) starts at Rust entry,
 splits backend installation and the first loading submission, and keeps the
 authoritative sensor fallback. It uses a fresh app-only operator rather than
