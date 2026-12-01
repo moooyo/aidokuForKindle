@@ -205,7 +205,7 @@ printf '%s\n' "$ROOT_PID" >"$LOCK_DIR/pid"
 printf 'aidoku: Launcher worker started (pid=%s).\n' "$ROOT_PID" >&2
 APP_PID=''; RUNNER_PID=''; OBSERVER_PID=''; ACK_PID=''; WAKE_PID=''; RESUME_PID=''; REDRAW_PID=''
 APP_GENERATION=0; APP_PHASE=starting; SLEEP_EPOCH=0; SLEEP_GENERATION=0
-NATIVE_READ_PID=''; NATIVE_READ_BIRTH=''; NATIVE_READ_SEQUENCE=0
+NATIVE_READ_PID=''; NATIVE_READ_BIRTH=''; NATIVE_READ_STATE=''; NATIVE_READ_SEQUENCE=0
 NATIVE_RESUME_ATTEMPTS=0
 SLEEP_APP_PID=0; SLEEP_PENDING=0; WAKE_PENDING=0
 DISPLAY_OWNED=0; PAUSED_WM_RECORDS=''; STATUSBAR_STOPPED=0; STOCK_REPAINT_PENDING=0; EXIT_REDRAW=1; EVENT_FD_OPEN=0
@@ -217,7 +217,7 @@ native_read_is_owned() {
     process_stat_fields "$NATIVE_READ_PID" || return 1
     set -- $process_fields
     [ "$#" -ge 20 ] && [ "$2" = "$ROOT_PID" ] || return 1
-    NATIVE_READ_GROUP=$3; NATIVE_READ_SESSION=$4
+    NATIVE_READ_STATE=$1; NATIVE_READ_GROUP=$3; NATIVE_READ_SESSION=$4
     shift 19
     [ "$1" = "$NATIVE_READ_BIRTH" ]
 }
@@ -236,21 +236,30 @@ stop_native_read() {
         # Before setsid completes the gated wrapper has not started an IPC.
         kill -KILL "$NATIVE_READ_PID" 2>/dev/null || :
     fi
-    native_read_reap=50
+    native_read_reap=50; native_read_reap_sleep=20000
+    if [ "${native_portrait_mode:-}" = native ]; then
+        native_read_reap=200; native_read_reap_sleep=5000
+    fi
     while native_read_is_owned && [ "$native_read_reap" -gt 0 ]; do
-        case "$(process_state "$NATIVE_READ_PID")" in
+        case "$NATIVE_READ_STATE" in
             Z*|X*|'') break ;;
         esac
-        usleep 20000
+        usleep "$native_read_reap_sleep"
         native_read_reap=$((native_read_reap - 1))
     done
     if [ -n "$NATIVE_READ_PID" ]; then
-        case "$(process_state "$NATIVE_READ_PID")" in
+        native_read_final_state=''
+        if process_stat_fields "$NATIVE_READ_PID"; then
+            set -- $process_fields
+            native_read_final_state=${1:-}
+        fi
+        case "$native_read_final_state" in
             Z*|X*|'') wait "$NATIVE_READ_PID" 2>/dev/null || : ;;
         esac
     fi
     NATIVE_READ_PID=''
     NATIVE_READ_BIRTH=''
+    NATIVE_READ_STATE=''
     rm -f "$LOCK_DIR/native-read-done" "$LOCK_DIR/native-read-done.pending" "$LOCK_DIR/native-read-command" "$LOCK_DIR/native-read-command.pending" "$LOCK_DIR/native-read-go" "$LOCK_DIR/native-read-go.pending"
 }
 
@@ -258,13 +267,13 @@ startup_portrait_native() (
     # An explicit diagnostic override wins. No configuration is sourced.
     case "${AIDOKU_STARTUP_PORTRAIT:-}" in native) return 0;; '') ;; *) return 1;; esac
     portrait_options=$DATA_DIR/startup-options
-    [ -f "$portrait_options" ] && [ ! -L "$portrait_options" ] || return 1
+    [ -f "$portrait_options" ] && [ ! -L "$portrait_options" ] || return 0
     # Read one byte past the same limit as the Rust parser. Decimal bytes
     # ensure that an embedded NUL cannot disappear in a shell variable.
-    portrait_bytes=$(LC_ALL=C od -An -v -tu1 -N 1025 "$portrait_options") || return 1
+    portrait_bytes=$(LC_ALL=C od -An -v -tu1 -N 1025 "$portrait_options") || return 0
     printf '%s\n' "$portrait_bytes" | LC_ALL=C awk '
         function row() {
-            if (index(line, "portrait=") == 1) { matches++; native = (line == "portrait=native") }
+            if (index(line, "portrait=") == 1) { matches++; shell = (line == "portrait=shell") }
             line = ""
         }
         {
@@ -274,7 +283,7 @@ startup_portrait_native() (
                 if (c == 10) row(); else line = line sprintf("%c", c)
             }
         }
-        END { row(); exit !(bad == 0 && matches == 1 && native) }
+        END { row(); exit (bad == 0 && matches == 1 && shell) }
     '
 )
 
@@ -286,9 +295,13 @@ native_read_command() {
         [ "${4:-}" = "$PROFILE" ] && [ "${5:-}" = --capture-native-portrait ] &&
         { [ "$#" -eq 5 ] || { [ "$#" -eq 6 ] && [ "$6" = --capture-sleep-capability ]; }; }; then
         native_portrait_mode=shell
-        if [ -x "$APP_DIR/aidoku-startup-portrait" ] &&
-            { [ -n "${AIDOKU_STARTUP_PORTRAIT:-}" ] || [ -s "$DATA_DIR/startup-options" ]; } &&
-            startup_portrait_native; then native_portrait_mode=native; fi
+        if [ -x "$APP_DIR/aidoku-startup-portrait" ]; then
+            if [ -z "${AIDOKU_STARTUP_PORTRAIT:-}" ] && [ ! -s "$DATA_DIR/startup-options" ]; then
+                native_portrait_mode=native
+            elif startup_portrait_native; then
+                native_portrait_mode=native
+            fi
+        fi
     fi
     if [ "$native_portrait_mode" = native ]; then
         "$APP_DIR/aidoku-startup-portrait" "$ROOT_PID" "$NATIVE_READ_SEQUENCE" "$PROFILE" ${6:+"$6"} >"$LOCK_DIR/native-read-output" 2>/dev/null 3>&- 4>&- &
@@ -352,19 +365,30 @@ start_legacy_native_read() {
 }
 
 finish_native_read() {
-    NATIVE_READ_BIRTH=$(process_birth "$NATIVE_READ_PID" 2>/dev/null || :)
+    NATIVE_READ_BIRTH=''; NATIVE_READ_STATE=''
     # Keep the same two-second sleep budget, with earlier completion detection.
-    native_read_checks=100
+    native_read_checks=100; native_read_sleep=20000
+    if [ "${native_portrait_mode:-}" = native ]; then
+        native_read_checks=400; native_read_sleep=5000
+    fi
     native_read_status=1
     native_read_released=0
     while [ "$native_read_checks" -gt 0 ]; do
-        if [ -z "$NATIVE_READ_BIRTH" ] && [ "$(parent_pid "$NATIVE_READ_PID" 2>/dev/null || :)" = "$ROOT_PID" ]; then
-            NATIVE_READ_BIRTH=$(process_birth "$NATIVE_READ_PID" 2>/dev/null || :)
+        if ! process_stat_fields "$NATIVE_READ_PID"; then break; fi
+        set -- $process_fields
+        [ "$#" -ge 20 ] || break
+        native_read_state=$1; native_read_parent=$2; native_read_group=$3; native_read_session=$4
+        shift 19
+        native_read_seen_birth=$1
+        if [ -z "$NATIVE_READ_BIRTH" ] && [ "$native_read_parent" = "$ROOT_PID" ]; then
+            NATIVE_READ_BIRTH=$native_read_seen_birth
         fi
-        case "$(process_state "$NATIVE_READ_PID")" in
+        case "$native_read_state" in
             Z*|X*|'') break ;;
         esac
-        if native_read_group_is_owned; then
+        if [ -n "$NATIVE_READ_BIRTH" ] && [ "$native_read_parent" = "$ROOT_PID" ] &&
+            [ "$native_read_seen_birth" = "$NATIVE_READ_BIRTH" ] &&
+            [ "$native_read_group:$native_read_session" = "$NATIVE_READ_PID:$NATIVE_READ_PID" ]; then
             if [ "$native_read_released" -eq 0 ]; then
                 if ! { printf '%s:%s:%s\n' "$NATIVE_READ_PID" "$NATIVE_READ_SEQUENCE" "$NONCE" >"$LOCK_DIR/native-read-go.pending" &&
                     mv -f "$LOCK_DIR/native-read-go.pending" "$LOCK_DIR/native-read-go"; }; then
@@ -372,13 +396,17 @@ finish_native_read() {
                 fi
                 native_read_released=1
             fi
-            if [ -r "$LOCK_DIR/native-read-done" ]; then
-                [ "$(cat "$LOCK_DIR/native-read-done" 2>/dev/null || :)" != "$NATIVE_READ_SEQUENCE:$NONCE:0" ] || native_read_status=0
+            if [ -f "$LOCK_DIR/native-read-done" ] && [ ! -L "$LOCK_DIR/native-read-done" ]; then
+                native_read_done_line=''; native_read_done_extra=''
+                if { IFS= read -r native_read_done_line && ! IFS= read -r native_read_done_extra && [ -z "$native_read_done_extra" ]; } 2>/dev/null <"$LOCK_DIR/native-read-done" &&
+                    [ "$native_read_done_line" = "$NATIVE_READ_SEQUENCE:$NONCE:0" ]; then
+                    native_read_status=0
+                fi
                 break
             fi
         fi
         native_read_checks=$((native_read_checks - 1))
-        usleep 20000
+        usleep "$native_read_sleep"
     done
     stop_native_read
     return "$native_read_status"
@@ -683,13 +711,27 @@ start_application() {
     if [ "$COVER_SLEEP_CHECKED" -eq 0 ]; then startup_capability_argument=--capture-sleep-capability; fi
     launcher_diag_mark portrait_begin
     native_read_command "$APP_DIR/aidoku" --kindle --device "$PROFILE" --capture-native-portrait $startup_capability_argument || fail 'The native startup portrait calibration is unavailable.'
-    case "$(native_read_hex)" in
-        5055424c495348454420310a) COVER_SLEEP_SUPPORTED=1 ;;
-        5055424c495348454420300a) COVER_SLEEP_SUPPORTED=0 ;;
-        5055424c49534845440a)
-            if [ "$COVER_SLEEP_CHECKED" -eq 0 ]; then configure_cover_sleep; fi ;;
-        *) fail 'The native startup portrait publication is invalid.' ;;
-    esac
+    if [ "$native_portrait_mode" = native ]; then
+        native_portrait_reply=''; native_portrait_extra=''
+        [ -f "$LOCK_DIR/native-read-output" ] && [ ! -L "$LOCK_DIR/native-read-output" ] &&
+            { IFS= read -r native_portrait_reply && ! IFS= read -r native_portrait_extra && [ -z "$native_portrait_extra" ]; } 2>/dev/null <"$LOCK_DIR/native-read-output" ||
+            fail 'The native startup portrait publication is invalid.'
+        case "$native_portrait_reply" in
+            'PUBLISHED 1') COVER_SLEEP_SUPPORTED=1 ;;
+            'PUBLISHED 0') COVER_SLEEP_SUPPORTED=0 ;;
+            PUBLISHED)
+                if [ "$COVER_SLEEP_CHECKED" -eq 0 ]; then configure_cover_sleep; fi ;;
+            *) fail 'The native startup portrait publication is invalid.' ;;
+        esac
+    else
+        case "$(native_read_hex)" in
+            5055424c495348454420310a) COVER_SLEEP_SUPPORTED=1 ;;
+            5055424c495348454420300a) COVER_SLEEP_SUPPORTED=0 ;;
+            5055424c49534845440a)
+                if [ "$COVER_SLEEP_CHECKED" -eq 0 ]; then configure_cover_sleep; fi ;;
+            *) fail 'The native startup portrait publication is invalid.' ;;
+        esac
+    fi
     launcher_diag_mark portrait_ready
     COVER_SLEEP_CHECKED=1
     launcher_diag_mark display_begin

@@ -212,12 +212,12 @@ def cases(width, height, large):
             tap(150 if large else width * 0.265, 874 if large else 681),
             tap(495 if large else width * 0.28, 570 if large else 493),
             tap(620 if large else width / 2, 637 if large else 551),
-        ), (("settings_section", "startup-options"), ("settings_details.0.value", "on"), ("settings_details.5.value", "on"), ("active_startup_options.portrait", "shell"), ("quick_return_available", False))),
+        ), (("settings_section", "startup-options"), ("settings_details.0.value", "on"), ("settings_details.5.value", "on"), ("active_startup_options.portrait", "native"), ("quick_return_available", False))),
         Case("settings-startup-recommended", "settings", (
             tap(150 if large else width * 0.265, 874 if large else 681),
             tap(495 if large else width * 0.28, 570 if large else 493),
             tap(756 if large else width * 0.72, 570 if large else 493),
-        ), (("settings_section", "startup-options"), ("settings_details.0.value", "off"), ("settings_details.4.value", "on"), ("settings_details.5.value", "off"))),
+        ), (("settings_section", "startup-options"), ("settings_details.0.value", "on"), ("settings_details.4.value", "on"), ("settings_details.5.value", "off"))),
         Case("library-night", "settings", (
             tap(150 if large else width * 0.735, 246 if large else 163),
             tap(width - 62 if large else width - 49, 390 if large else 332), dock(0),

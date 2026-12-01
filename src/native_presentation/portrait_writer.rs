@@ -316,7 +316,7 @@ pub(super) fn authorize_resume(epoch: u64, cancelled: impl Fn() -> bool) -> Resu
             && startup.generation == writer.generation
             && startup.nonce == writer.nonce
             && startup.launcher == lease.launcher
-            && startup.publisher == lease.chain[0].executable,
+            && authorized_startup_publisher(&lease.chain[0].executable, &startup.publisher),
         "The resume permission does not belong to the calibrated native run"
     );
     let application =
@@ -325,7 +325,7 @@ pub(super) fn authorize_resume(epoch: u64, cancelled: impl Fn() -> bool) -> Resu
     ensure!(
         runner.parent == lease.launcher.pid
             && runner.pid != lease.reader.pid
-            && application.executable == startup.publisher,
+            && application.executable == lease.chain[0].executable,
         "The resumed application is not owned by this portrait launcher"
     );
     ensure!(

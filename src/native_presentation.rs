@@ -313,7 +313,7 @@ impl NativePresentationContext {
             application.pid != runner.pid
                 && runner.pid != self.startup.launcher.pid
                 && runner.parent == self.startup.launcher.pid
-                && application.executable == self.startup.publisher,
+                && authorized_startup_publisher(&application.executable, &self.startup.publisher),
             "The application is not owned by the native presentation launcher"
         );
         let marker = self.records.read_optional("application-pid")?;
@@ -399,6 +399,37 @@ fn parse_json_record<T: for<'de> Deserialize<'de>>(raw: &str) -> Result<T> {
         "Invalid native presentation record framing"
     );
     Ok(serde_json::from_str(body)?)
+}
+
+fn authorized_startup_publisher(
+    application: &ExecutableIdentity,
+    publisher: &ExecutableIdentity,
+) -> bool {
+    if publisher == application {
+        return true;
+    }
+    let Some(directory) = application.path.parent() else {
+        return false;
+    };
+    let expected = directory.join("aidoku-startup-portrait");
+    if publisher.path != expected {
+        return false;
+    }
+    let Ok(metadata) = fs::symlink_metadata(&expected) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.dev() == publisher.device && metadata.ino() == publisher.inode
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 fn process_identity(pid: u32) -> Result<ProcessIdentity> {
@@ -968,5 +999,53 @@ mod tests {
         fs::write(lock.join("marker"), "another owner\n").unwrap();
         fs::set_permissions(lock.join("marker"), fs::Permissions::from_mode(0o600)).unwrap();
         assert!(records.read("marker").is_err());
+    }
+
+    #[test]
+    fn sibling_startup_portrait_helper_is_authorized_only_as_a_matching_regular_file() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app_dir = dir.path().join("app");
+        let other_dir = dir.path().join("other");
+        fs::create_dir(&app_dir).unwrap();
+        fs::create_dir(&other_dir).unwrap();
+        let app_path = app_dir.join("aidoku");
+        let helper_path = app_dir.join("aidoku-startup-portrait");
+        let foreign_path = other_dir.join("aidoku-startup-portrait");
+        fs::write(&app_path, b"app").unwrap();
+        fs::write(&helper_path, b"helper").unwrap();
+        fs::write(&foreign_path, b"foreign").unwrap();
+
+        let id_of = |path: &Path| {
+            let meta = fs::symlink_metadata(path).unwrap();
+            ExecutableIdentity {
+                path: path.to_owned(),
+                device: meta.dev(),
+                inode: meta.ino(),
+            }
+        };
+        let app = id_of(&app_path);
+        let helper = id_of(&helper_path);
+        let foreign = id_of(&foreign_path);
+
+        assert!(authorized_startup_publisher(&app, &app));
+        assert!(authorized_startup_publisher(&app, &helper));
+        assert!(!authorized_startup_publisher(&app, &foreign));
+
+        // Wrong inode or symlinked helper must fail closed.
+        let mut stale = helper.clone();
+        stale.inode = stale.inode.wrapping_add(1);
+        assert!(!authorized_startup_publisher(&app, &stale));
+
+        fs::remove_file(&helper_path).unwrap();
+        symlink(&foreign_path, &helper_path).unwrap();
+        let link_target = fs::metadata(&foreign_path).unwrap();
+        let spoofed = ExecutableIdentity {
+            path: helper_path,
+            device: link_target.dev(),
+            inode: link_target.ino(),
+        };
+        assert!(!authorized_startup_publisher(&app, &spoofed));
     }
 }

@@ -1,4 +1,4 @@
-"""Exercise the startup-only native portrait reader on the Linux test worker."""
+"""Exercise the single-process native startup portrait calibrator on Linux."""
 
 import ctypes
 import json
@@ -18,25 +18,153 @@ NAME = 'aidoku-startup-portrait'
 NONCE = 'de12345678abcdef0123456789abcdef'
 SEQ = '17'
 CAP = '--capture-sleep-capability'
-GETTER = '''#!/usr/bin/env python3
-import json, os, sys, time
-from pathlib import Path
-root = Path(os.environ['PORTRAIT_FIXTURE'])
-mode = (root / 'mode').read_text()
-record = {'pid':os.getpid(), 'group':os.getpgrp(), 'session':os.getsid(0), 'args':sys.argv[1:]}
-if mode in ('hang', 'writer'):
-    child = os.fork()
-    if not child:
-        time.sleep(12)
-        os._exit(0)
-    record['descendant'] = child
-(root / 'seen.tmp').write_text(json.dumps(record))
-os.replace(root / 'seen.tmp', root / 'seen')
-if mode == 'hang': time.sleep(12)
-if mode == 'hold':
-    while not (root / 'finish').exists(): time.sleep(.005)
-os.write(1, (root / 'reply').read_bytes())
-sys.exit(23 if mode == 'nonzero' else 0)
+
+MOCK_LIB_C = r'''
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static int call_count_power = 0;
+static int call_count_mode = 0;
+static int call_count_accel = 0;
+static int call_count_fb = 0;
+
+static void record_event(const char *event) {
+    const char *dir = getenv("PORTRAIT_FIXTURE");
+    if (!dir || !*dir) return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/events.log", dir);
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd >= 0) {
+        if (write(fd, event, strlen(event)) < 0 || write(fd, "\n", 1) < 0) {}
+        close(fd);
+    }
+}
+
+static bool read_file_trimmed(const char *leaf, char *buf, size_t cap) {
+    const char *dir = getenv("PORTRAIT_FIXTURE");
+    if (!dir || !*dir) return false;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", dir, leaf);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    ssize_t n = read(fd, buf, cap - 1);
+    close(fd);
+    if (n < 0) return false;
+    buf[n] = '\0';
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
+    return true;
+}
+
+void *LipcOpenNoName(void) {
+    record_event("lipc_open");
+    char mode[64] = {0};
+    if (read_file_trimmed("mode", mode, sizeof(mode))) {
+        if (strcmp(mode, "hang") == 0) {
+            for (;;) sleep(12);
+        }
+        if (strcmp(mode, "hold") == 0) {
+            const char *dir = getenv("PORTRAIT_FIXTURE");
+            char finish[512];
+            snprintf(finish, sizeof(finish), "%s/finish", dir);
+            while (access(finish, F_OK) != 0) usleep(5000);
+        }
+        if (strcmp(mode, "open-fail") == 0) return NULL;
+    }
+    return (void *)0x1234;
+}
+
+void LipcClose(void *handle) {
+    (void)handle;
+    record_event("lipc_close");
+}
+
+void LipcFreeString(char *s) {
+    free(s);
+}
+
+int LipcGetStringProperty(void *handle, const char *service, const char *prop, char **out) {
+    (void)handle;
+    char ev[128];
+    snprintf(ev, sizeof(ev), "lipc:%s/%s", service, prop);
+    record_event(ev);
+    char val[256] = {0};
+    if (strcmp(service, "com.lab126.blanket") == 0 && strcmp(prop, "load") == 0) {
+        if (!read_file_trimmed("blanket", val, sizeof(val))) return 1;
+        *out = strdup(val);
+        return *out ? 0 : 1;
+    }
+    if (strcmp(service, "com.lab126.powerd") == 0 && strcmp(prop, "state") == 0) {
+        call_count_power++;
+        if (call_count_power == 2 && read_file_trimmed("power2", val, sizeof(val))) {
+            *out = strdup(val);
+            return *out ? 0 : 1;
+        }
+        if (!read_file_trimmed("power", val, sizeof(val))) strcpy(val, "active");
+        *out = strdup(val);
+        return *out ? 0 : 1;
+    }
+    if (strcmp(service, "com.lab126.winmgr") == 0 && strcmp(prop, "epdcMode") == 0) {
+        call_count_mode++;
+        if (call_count_mode == 2 && read_file_trimmed("epdc2", val, sizeof(val))) {
+            *out = strdup(val);
+            return *out ? 0 : 1;
+        }
+        if (!read_file_trimmed("epdc", val, sizeof(val))) strcpy(val, "Y8");
+        *out = strdup(val);
+        return *out ? 0 : 1;
+    }
+    if (strcmp(service, "com.lab126.winmgr") == 0 && strcmp(prop, "accelerometer") == 0) {
+        call_count_accel++;
+        if (call_count_accel == 2 && read_file_trimmed("accel2", val, sizeof(val))) {
+            *out = strdup(val);
+            return *out ? 0 : 1;
+        }
+        if (!read_file_trimmed("accel", val, sizeof(val))) strcpy(val, "U");
+        *out = strdup(val);
+        return *out ? 0 : 1;
+    }
+    return 1;
+}
+
+int aidoku_test_fb_probe(struct fb_var_screeninfo *var, struct fb_fix_screeninfo *fix) {
+    call_count_fb++;
+    record_event("fb_probe");
+    char val[64] = {0};
+    unsigned rot = 0;
+    if (read_file_trimmed("fb_rot", val, sizeof(val))) rot = (unsigned)strtoul(val, NULL, 10);
+    if (call_count_fb >= 3 && read_file_trimmed("fb_rot2", val, sizeof(val)))
+        rot = (unsigned)strtoul(val, NULL, 10);
+    unsigned bpp = 8;
+    if (read_file_trimmed("fb_bpp", val, sizeof(val))) bpp = (unsigned)strtoul(val, NULL, 10);
+    var->xres = 1860;
+    var->yres = 2480;
+    var->xres_virtual = 1860;
+    var->yres_virtual = 2480;
+    var->bits_per_pixel = bpp;
+    var->grayscale = 1;
+    var->rotate = rot;
+    fix->line_length = 1860 * (bpp == 32 ? 4 : 1);
+    fix->smem_len = fix->line_length * var->yres;
+    return 0;
+}
+
+int aidoku_test_sensor_observe(bool *automatic) {
+    record_event("sensor_observe");
+    char val[64] = {0};
+    if (read_file_trimmed("sensor", val, sizeof(val))) {
+        if (strcmp(val, "error") == 0) return -1;
+        if (strcmp(val, "fixed") == 0) { *automatic = false; return 0; }
+    }
+    *automatic = true;
+    return 0;
+}
 '''
 
 
@@ -72,13 +200,18 @@ class StartupPortraitSupervisorTests(unittest.TestCase):
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory(prefix='aidoku-portrait-host-')
         cls.addClassCleanup(tmp.cleanup)
-        cls.binary = Path(tmp.name) / NAME
-        override = os.environ.get('AIDOKU_TEST_PORTRAIT_SUPERVISOR')
-        if override:
-            shutil.copy2(override, cls.binary)
-        else:
-            subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                            str(SOURCE), '-o', str(cls.binary)], check=True)
+        cls.build_dir = Path(tmp.name)
+        cls.binary = cls.build_dir / NAME
+        cls.prod_binary = cls.build_dir / (NAME + '.prod')
+        cls.mock_lib = cls.build_dir / 'libmock_lipc.so'
+        mock_src = cls.build_dir / 'mock_lipc.c'
+        mock_src.write_text(MOCK_LIB_C)
+        subprocess.run(['cc', '-shared', '-fPIC', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(mock_src), '-o', str(cls.mock_lib)], check=True)
+        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                        '-DAIDOKU_STARTUP_PORTRAIT_TEST', str(SOURCE), '-ldl', '-o', str(cls.binary)], check=True)
+        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(SOURCE), '-ldl', '-o', str(cls.prod_binary)], check=True)
         libc = ctypes.CDLL(None, use_errno=True)
         previous = ctypes.c_int()
         # Adopt and reap orphaned fixture descendants when simulating parent loss.
@@ -96,21 +229,25 @@ class StartupPortraitSupervisorTests(unittest.TestCase):
         self.lock.mkdir(mode=0o700)
         self.helper = self.app / NAME
         shutil.copy2(self.binary, self.helper)
-        getter = self.app / 'aidoku'
-        getter.write_text(GETTER)
-        getter.chmod(0o755)
-        self.env = dict(os.environ, AIDOKU_LAUNCHER_DIR=str(self.lock),
-                        AIDOKU_LAUNCH_NONCE=NONCE, AIDOKU_LAUNCH_GENERATION='1',
+        self.env = dict(os.environ,
+                        AIDOKU_LAUNCHER_DIR=str(self.lock),
+                        AIDOKU_LAUNCH_NONCE=NONCE,
+                        AIDOKU_LAUNCH_GENERATION='1',
+                        AIDOKU_TEST_LIPC_LIBRARY=str(self.mock_lib),
                         PORTRAIT_FIXTURE=str(self.root))
-        self.mode = self.root / 'mode'
-        self.mode.write_text('success')
-        self.reply = self.root / 'reply'
-        self.reply.write_bytes(b'PUBLISHED\n')
-        self.seen = self.root / 'seen'
+        self.events = self.root / 'events.log'
         self.output = self.root / 'output'
         self.done = self.lock / 'native-read-done'
+        self.calibration = self.lock / 'native-portrait-calibration'
+        (self.root / 'mode').write_text('success')
+        (self.root / 'power').write_text('active')
+        (self.root / 'epdc').write_text('Y8')
+        (self.root / 'accel').write_text('U')
+        (self.root / 'blanket').write_text('screensaver blankwindow')
+        (self.root / 'sensor').write_text('auto')
+        (self.root / 'fb_rot').write_text('1')
         for name, value in [('pid', str(os.getpid())), ('nonce', NONCE),
-                            ('generation', '1:'+NONCE), ('phase','starting'), ('epoch','0')]:
+                            ('generation', '1:' + NONCE), ('phase', 'starting'), ('epoch', '0')]:
             self.private(name, value + '\n')
 
     def private(self, name, value, mode=0o600):
@@ -119,12 +256,13 @@ class StartupPortraitSupervisorTests(unittest.TestCase):
         pending.chmod(mode)
         pending.replace(self.lock / name)
 
-    def launch(self, owner=None, caps=False, profile='scribe2'):
+    def launch(self, owner=None, caps=False, profile='scribe', env_override=None):
         args = [str(self.helper), str(os.getpid() if owner is None else owner), SEQ, profile]
         if caps:
             args.append(CAP)
+        env = self.env if env_override is None else env_override
         with self.output.open('wb') as output:
-            worker = subprocess.Popen(args, env=self.env, stdout=output)
+            worker = subprocess.Popen(args, env=env, stdout=output)
         self.addCleanup(self.retire, worker)
         return worker
 
@@ -157,124 +295,192 @@ class StartupPortraitSupervisorTests(unittest.TestCase):
     def was_success(self):
         return self.done.is_file() and self.done.read_bytes() == f'{SEQ}:{NONCE}:0\n'.encode()
 
-    def expect_success(self, payload, caps=False):
-        self.reply.write_bytes(payload)
-        worker = self.launch(caps=caps)
-        self.assertFalse(self.seen.exists())
+    def test_production_build_excludes_test_hooks(self):
+        self.assertNotIn(b'AIDOKU_TEST_LIPC_LIBRARY', self.prod_binary.read_bytes())
+
+    def test_exact_publication_and_schema(self):
+        worker = self.launch(caps=False, profile='scribe')
+        self.assertFalse(self.events.exists())
         self.gate(worker)
         eventually(self.done.is_file)
         self.assertTrue(self.was_success())
-        self.assertEqual(self.output.read_bytes(), payload)
-        record = json.loads(self.seen.read_text())
-        self.assertNotEqual(record['pid'], worker.pid)
-        self.assertEqual((record['group'], record['session']), (worker.pid, worker.pid))
-        self.assertEqual(record['args'], ['--kindle', '--device', 'scribe2', '--capture-native-portrait']
-                         + ([CAP] if caps else []))
+        self.assertEqual(self.output.read_bytes(), b'PUBLISHED\n')
         self.assertIsNone(worker.poll(), 'The group leader must live through parent retirement')
+        raw = self.calibration.read_bytes()
+        self.assertTrue(raw.endswith(b'\n'))
+        self.assertEqual(raw.count(b'\n'), 1)
+        st = self.calibration.lstat()
+        self.assertEqual(st.st_mode & 0o777, 0o600)
+        self.assertEqual(st.st_nlink, 1)
+        record = json.loads(raw.decode('utf-8'))
+        helper_st = self.helper.stat()
+        self.assertEqual(record['version'], 1)
+        self.assertEqual(record['generation'], 1)
+        self.assertEqual(record['nonce'], NONCE)
+        self.assertEqual(record['profile'], 'scribe')
+        self.assertEqual(record['native_mode'], 'Y8')
+        self.assertEqual(record['native_direction'], 'U')
+        self.assertEqual(record['raw_rotation'], 1)
+        self.assertEqual(len(record['layout'].split(':')), 35)
+        self.assertEqual(record['launcher']['pid'], os.getpid())
+        self.assertEqual(record['publisher'], {
+            'path': str(self.helper.resolve()),
+            'device': helper_st.st_dev,
+            'inode': helper_st.st_ino,
+        })
 
-    def test_exact_publication(self):
-        self.expect_success(b'PUBLISHED\n')
-
-    def test_combined_capability_false(self):
-        self.expect_success(b'PUBLISHED 0\n', True)
-
-    def test_combined_capability_true(self):
-        self.expect_success(b'PUBLISHED 1\n', True)
-
-    def expect_failure(self, payload):
-        self.reply.write_bytes(payload)
-        worker = self.launch(caps=True)
+    def test_combined_sleep_capability_true_and_false(self):
+        worker = self.launch(caps=True, profile='scribe')
         self.gate(worker)
-        eventually(lambda: self.done.exists() or worker.poll() is not None)
-        self.assertTrue(self.seen.exists())
+        eventually(self.done.is_file)
+        self.assertTrue(self.was_success())
+        self.assertEqual(self.output.read_bytes(), b'PUBLISHED 1\n')
+
+    def test_unknown_blanket_module_reports_sleep_unsupported(self):
+        (self.root / 'blanket').write_text('screensaver adviewer')
+        worker = self.launch(caps=True, profile='scribe')
+        self.gate(worker)
+        eventually(self.done.is_file)
+        self.assertTrue(self.was_success())
+        self.assertEqual(self.output.read_bytes(), b'PUBLISHED 0\n')
+
+    def test_scribe_landscape_mapping_and_pw6_refusal(self):
+        (self.root / 'accel').write_text('R')
+        (self.root / 'epdc').write_text('Y8INV')
+        worker = self.launch(caps=True, profile='scribe')
+        self.gate(worker)
+        eventually(self.done.is_file)
+        self.assertTrue(self.was_success())
+        record = json.loads(self.calibration.read_text())
+        self.assertEqual(record['native_mode'], 'Y8INV')
+        self.assertEqual(record['native_direction'], 'D')
+
+    def test_pw6_rejects_landscape_wm_direction(self):
+        (self.root / 'accel').write_text('L')
+        worker = self.launch(caps=True, profile='pw6')
+        self.gate(worker)
+        eventually(self.done.is_file)
         self.assertFalse(self.was_success())
         self.assertEqual(self.output.read_bytes(), b'')
+        self.assertFalse(self.calibration.exists())
 
-    def test_success_bytes_with_nonzero_status_rejected(self):
-        self.mode.write_text('nonzero')
-        self.expect_failure(b'PUBLISHED 1\n')
+    def test_fixed_sensor_skips_wm_accelerometer_query(self):
+        (self.root / 'sensor').write_text('fixed')
+        (self.root / 'accel').write_text('INVALID')
+        worker = self.launch(caps=True, profile='pw6')
+        self.gate(worker)
+        eventually(self.done.is_file)
+        self.assertTrue(self.was_success())
+        record = json.loads(self.calibration.read_text())
+        self.assertEqual(record['native_direction'], 'FIXED')
+        self.assertNotIn('lipc:com.lab126.winmgr/accelerometer', self.events.read_text())
 
-    def test_trailing_binary_rejected(self):
-        self.expect_failure(b'PUBLISHED\n\0')
+    def test_changing_power_mode_direction_or_framebuffer_is_rejected(self):
+        cases = [
+            ('power', 'screenSaver'),
+            ('power2', 'screenSaver'),
+            ('epdc', 'RGB565'),
+            ('epdc2', 'Y8INV'),
+            ('accel2', 'D'),
+            ('fb_rot2', '3'),
+            ('fb_bpp', '16'),
+            ('sensor', 'error'),
+        ]
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                self.setUp()
+                (self.root / key).write_text(value)
+                worker = self.launch(caps=True, profile='scribe')
+                self.gate(worker)
+                eventually(self.done.is_file)
+                self.assertFalse(self.was_success())
+                self.assertEqual(self.output.read_bytes(), b'')
+                self.assertFalse(self.calibration.exists())
+                self.retire(worker)
 
-    def test_valid_prefix_plus_overflow_rejected(self):
-        self.expect_failure(b'PUBLISHED 1\n' + b'a' * 127)
+    def test_existing_calibration_is_never_overwritten(self):
+        self.private('native-portrait-calibration', '{"existing":true}\n')
+        worker = self.launch(caps=True, profile='scribe')
+        self.gate(worker)
+        eventually(self.done.is_file)
+        self.assertFalse(self.was_success())
+        self.assertEqual(self.output.read_bytes(), b'')
+        self.assertEqual(self.calibration.read_text(), '{"existing":true}\n')
 
-    def test_missing_newline_rejected(self):
-        self.expect_failure(b'PUBLISHED 0')
+    def test_application_pid_present_refuses_startup_calibration(self):
+        self.private('application-pid', '12345\n')
+        worker = self.launch(caps=True, profile='scribe')
+        self.gate(worker)
+        eventually(self.done.is_file)
+        self.assertFalse(self.was_success())
+        self.assertFalse(self.calibration.exists())
 
-    def test_wrong_parent_rejected(self):
+    def test_wrong_parent_or_profile_or_generation_rejected(self):
         worker = self.launch(owner=1)
         self.assertNotEqual(worker.wait(timeout=3), 0)
-        self.assertFalse(self.seen.exists())
+        self.assertFalse(self.events.exists())
 
-    def test_invalid_device_rejected(self):
         worker = self.launch(profile='other')
         self.assertNotEqual(worker.wait(timeout=3), 0)
-        self.assertFalse(self.seen.exists())
+        self.assertFalse(self.events.exists())
 
-    def test_wrong_permission_never_admits_the_getter(self):
+        bad_env = dict(self.env, AIDOKU_LAUNCH_GENERATION='0')
+        worker = self.launch(env_override=bad_env)
+        self.assertNotEqual(worker.wait(timeout=3), 0)
+        self.assertFalse(self.events.exists())
+
+    def test_wrong_or_public_permission_never_admits_native_calls(self):
         worker = self.launch()
         self.gate(worker, sequence='18', nonce='0' * 32)
         worker.wait(timeout=3.2)
-        self.assertFalse(self.seen.exists())
+        self.assertFalse(self.events.exists())
         self.assertFalse(self.was_success())
 
-    def test_revoked_permission_before_getter_exit_prevents_publication(self):
-        self.mode.write_text('hold')
+        self.setUp()
+        worker = self.launch()
+        self.gate(worker, mode=0o644)
+        worker.wait(timeout=3.2)
+        self.assertFalse(self.events.exists())
+        self.assertFalse(self.was_success())
+
+    def test_revoked_permission_during_calibration_prevents_publication(self):
+        (self.root / 'mode').write_text('hold')
         worker = self.launch()
         self.gate(worker)
-        eventually(self.seen.is_file)
+        eventually(lambda: self.events.exists() and 'lipc_open' in self.events.read_text())
         self.private('native-read-go', f'{worker.pid}:18:{NONCE}\n')
         (self.root / 'finish').touch()
         worker.wait(timeout=3.2)
         self.assertFalse(self.was_success())
         self.assertEqual(self.output.read_bytes(), b'')
+        self.assertFalse(self.calibration.exists())
 
-    def test_public_permission_never_admits_the_getter(self):
-        worker = self.launch()
-        self.gate(worker, mode=0o644)
-        worker.wait(timeout=3.2)
-        self.assertFalse(self.seen.exists())
-        self.assertFalse(self.was_success())
-
-    def test_hung_getter_tree_is_retired(self):
-        self.mode.write_text('hang')
+    def test_hung_native_call_is_retired_by_watchdog(self):
+        (self.root / 'mode').write_text('hang')
         worker = self.launch()
         self.gate(worker)
-        eventually(self.seen.is_file)
-        child = json.loads(self.seen.read_text())['descendant']
-        self.assertEqual(ident(child)[2:4], (worker.pid, worker.pid))
+        eventually(lambda: self.events.exists() and 'lipc_open' in self.events.read_text())
         self.assertNotEqual(worker.wait(timeout=3.2), 0)
         self.reap(worker.pid)
         self.assertFalse(self.was_success())
 
-    def test_getter_exit_with_unclosed_descendant_stdout(self):
-        self.mode.write_text('writer')
-        worker = self.launch()
-        self.gate(worker)
-        eventually(self.seen.is_file)
-        worker.wait(timeout=3.2)
-        self.reap(worker.pid)
-        self.assertFalse(self.was_success())
-
     def test_killing_leader_leaves_no_group_member(self):
-        self.mode.write_text('hang')
+        (self.root / 'mode').write_text('hang')
         worker = self.launch()
         self.gate(worker)
-        eventually(self.seen.is_file)
+        eventually(lambda: self.events.exists() and 'lipc_open' in self.events.read_text())
         worker.kill()
         worker.wait(timeout=1)
         self.reap(worker.pid)
 
     def test_killing_launcher_retires_its_reader_tree(self):
-        self.mode.write_text('hang')
+        (self.root / 'mode').write_text('hang')
         driver = '''import os, signal, subprocess, sys, time
 from pathlib import Path
 root, helper, nonce, seq = sys.argv[1:]
 lock = Path(root) / 'lock'
 (lock / 'pid').write_text(str(os.getpid()) + '\\n')
-worker = subprocess.Popen([helper, str(os.getpid()), seq, 'scribe2'])
+worker = subprocess.Popen([helper, str(os.getpid()), seq, 'scribe'])
 while os.getsid(worker.pid) != worker.pid: time.sleep(.005)
 os.umask(0o077)
 pending = lock / 'driver-go'
@@ -287,7 +493,7 @@ signal.pause()
             parent = subprocess.Popen([sys.executable, '-c', driver, str(self.root),
                                        str(self.helper), NONCE, SEQ], env=self.env, stdout=output)
         try:
-            eventually(self.seen.is_file)
+            eventually(lambda: self.events.exists() and 'lipc_open' in self.events.read_text())
             leader = int((self.root / 'leader').read_text())
             parent.kill()
             parent.wait(timeout=1)

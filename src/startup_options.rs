@@ -35,7 +35,7 @@ pub struct StartupOptions {
 impl Default for StartupOptions {
     fn default() -> Self {
         Self {
-            portrait_native: false,
+            portrait_native: true,
             prewarm: 0,
             last_cover_grace: false,
             import_thumbnail_idle: false,
@@ -275,10 +275,14 @@ mod tests {
 
     #[test]
     fn invalid_or_duplicate_keys_cannot_enable_an_option() {
-        let got = StartupOptions::parse(b"portrait=native\nportrait=native\nprewarm=2\nresident=999\nfirst_layout=baseline\nother=anything\n");
+        let got = StartupOptions::parse(b"portrait=shell\nportrait=shell\nlast_cover_grace=on\nlast_cover_grace=on\nprewarm=2\nresident=999\nfirst_layout=baseline\nother=anything\n");
         assert_eq!(got.prewarm, 2);
         assert!(
-            !got.portrait_native,
+            got.portrait_native,
+            "duplicate portrait entries must select the documented default"
+        );
+        assert!(
+            !got.last_cover_grace,
             "duplicates must select the documented default"
         );
         assert_eq!(got.resident_seconds, 0);
