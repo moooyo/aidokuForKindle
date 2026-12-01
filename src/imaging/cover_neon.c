@@ -56,3 +56,24 @@ void aidoku_cover_rgb8_luma(uint8_t *restrict out, const uint8_t *restrict src, 
         out[x] = (uint8_t)((2126u * p[0] + 7152u * p[1] + 722u * p[2]) / 10000u);
     }
 }
+
+/* Exact reader RGB8 -> luma: (54*R + 183*G + 19*B + 128) >> 8.
+ * Max sum is 256*255 = 65280 <= 65535; vrshrn_n_u16 computes (sum + 128) >> 8
+ * bit-identically to the scalar u32 formula for every 8-bit RGB triplet. */
+void aidoku_reader_rgb8_luma(uint8_t *restrict out, const uint8_t *restrict src, size_t count) {
+    const uint8x8_t wr = vdup_n_u8(54);
+    const uint8x8_t wg = vdup_n_u8(183);
+    const uint8x8_t wb = vdup_n_u8(19);
+    size_t x = 0;
+    for (; count - x >= 8; x += 8) {
+        uint8x8x3_t rgb = vld3_u8(src + 3 * x);
+        uint16x8_t sum = vmull_u8(rgb.val[0], wr);
+        sum = vmlal_u8(sum, rgb.val[1], wg);
+        sum = vmlal_u8(sum, rgb.val[2], wb);
+        vst1_u8(out + x, vrshrn_n_u16(sum, 8));
+    }
+    for (; x < count; ++x) {
+        const uint8_t *p = src + 3 * x;
+        out[x] = (uint8_t)((54u * p[0] + 183u * p[1] + 19u * p[2] + 128u) >> 8);
+    }
+}

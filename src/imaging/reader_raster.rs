@@ -93,19 +93,28 @@ fn resize_region_with_plan_budget(
     let mut vertical_weights = Vec::new();
     let mut horizontal_weights = Vec::new();
 
+    let kernels = super::cover_kernels::available();
     for (y, output_row) in output.as_mut().chunks_exact_mut(width as usize).enumerate() {
         check_decode_cancelled()?;
         let first = vertical.weights(y as u32, &mut vertical_weights)? as usize;
         row.fill(0.0);
         // Accumulate contiguous source rows. Every output component still sees
         // the same increasing-y f32 multiply/add sequence as the reference.
-        for (offset, weight) in vertical_weights.iter().enumerate() {
-            let start = (first + offset) * stride;
-            let source_row = &pixels[start..start + stride];
-            for (values, source) in row.chunks_mut(PIXEL_BLOCK).zip(source_row.chunks(PIXEL_BLOCK)) {
-                check_decode_cancelled()?;
-                for (value, sample) in values.iter_mut().zip(source) {
-                    *value += f32::from(*sample) * *weight;
+        if let Some(kernels) = kernels {
+            let source_rows =
+                &pixels[first * stride..(first + vertical_weights.len()) * stride];
+            kernels.accumulate(&mut row, source_rows, &vertical_weights)?;
+        } else {
+            for (offset, weight) in vertical_weights.iter().enumerate() {
+                let start = (first + offset) * stride;
+                let source_row = &pixels[start..start + stride];
+                for (values, source) in
+                    row.chunks_mut(PIXEL_BLOCK).zip(source_row.chunks(PIXEL_BLOCK))
+                {
+                    check_decode_cancelled()?;
+                    for (value, sample) in values.iter_mut().zip(source) {
+                        *value += f32::from(*sample) * *weight;
+                    }
                 }
             }
         }
@@ -115,8 +124,9 @@ fn resize_region_with_plan_budget(
                 let end_x = (first_x + PIXEL_BLOCK).min(output_row.len());
                 for x in first_x..end_x {
                     let column = &plan.columns[x];
-                    let value =
-                        accumulate(plan.weights(column), |offset| row[column.first + offset])?;
+                    let weights = plan.weights(column);
+                    let samples = &row[column.first..column.first + column.length];
+                    let value = accumulate_slice(weights, samples)?;
                     output_row[x] = nearest_u8(value);
                 }
             }
@@ -129,7 +139,8 @@ fn resize_region_with_plan_budget(
                     check_decode_cancelled()?;
                 }
                 let first = horizontal.weights(x as u32, &mut horizontal_weights)? as usize;
-                let value = accumulate(&horizontal_weights, |offset| row[first + offset])?;
+                let samples = &row[first..first + horizontal_weights.len()];
+                let value = accumulate_slice(&horizontal_weights, samples)?;
                 *pixel = nearest_u8(value);
             }
         }
@@ -139,21 +150,30 @@ fn resize_region_with_plan_budget(
 }
 
 #[inline]
-fn accumulate(weights: &[f32], mut sample: impl FnMut(usize) -> f32) -> Result<f32> {
-    let mut total = 0.0_f32;
-    if weights.len() <= WEIGHT_BLOCK {
-        for (offset, weight) in weights.iter().enumerate() {
-            total += sample(offset) * weight;
-        }
-    } else {
-        for (block, weights) in weights.chunks(WEIGHT_BLOCK).enumerate() {
-            check_decode_cancelled()?;
-            for (offset, weight) in weights.iter().enumerate() {
-                total += sample(block * WEIGHT_BLOCK + offset) * weight;
+fn accumulate_slice(weights: &[f32], samples: &[f32]) -> Result<f32> {
+    match (weights, samples) {
+        ([w0], [s0]) => Ok(0.0_f32 + *s0 * *w0),
+        ([w0, w1], [s0, s1]) => Ok((0.0_f32 + *s0 * *w0) + *s1 * *w1),
+        ([w0, w1, w2], [s0, s1, s2]) => Ok(((0.0_f32 + *s0 * *w0) + *s1 * *w1) + *s2 * *w2),
+        _ => {
+            let mut total = 0.0_f32;
+            if weights.len() <= WEIGHT_BLOCK {
+                for (&sample, &weight) in samples.iter().zip(weights) {
+                    total += sample * weight;
+                }
+            } else {
+                for (sample_chunk, weight_chunk) in
+                    samples.chunks(WEIGHT_BLOCK).zip(weights.chunks(WEIGHT_BLOCK))
+                {
+                    check_decode_cancelled()?;
+                    for (&sample, &weight) in sample_chunk.iter().zip(weight_chunk) {
+                        total += sample * weight;
+                    }
+                }
             }
+            Ok(total)
         }
     }
-    Ok(total)
 }
 
 /// Exact BiliComics conversion of clamp, round-away and saturating u8 cast.
@@ -373,15 +393,42 @@ pub(super) fn quantize_gray(image: &mut GrayImage, dither: bool) -> Result<()> {
     if width == 0 {
         return Ok(());
     }
+    if dither {
+        const _: () = assert!(PIXEL_BLOCK % 4 == 0);
+    }
     let length = width * image.height() as usize;
     for (y, row) in image.as_mut()[..length].chunks_exact_mut(width).enumerate() {
-        for first in (0..width).step_by(PIXEL_BLOCK) {
-            check_decode_cancelled()?;
-            let end = (first + PIXEL_BLOCK).min(width);
-            for (offset, value) in row[first..end].iter_mut().enumerate() {
-                let x = first + offset;
-                let phase = if dither { (y % 4) * 4 + x % 4 } else { 16 };
-                *value = TONE_TABLES[phase][usize::from(*value)];
+        if dither {
+            let base = (y & 3) * 4;
+            let (t0, t1, t2, t3) = (
+                &TONE_TABLES[base],
+                &TONE_TABLES[base + 1],
+                &TONE_TABLES[base + 2],
+                &TONE_TABLES[base + 3],
+            );
+            for first in (0..width).step_by(PIXEL_BLOCK) {
+                check_decode_cancelled()?;
+                let end = (first + PIXEL_BLOCK).min(width);
+                let slice = &mut row[first..end];
+                let mut chunks = slice.chunks_exact_mut(4);
+                for quad in chunks.by_ref() {
+                    quad[0] = t0[usize::from(quad[0])];
+                    quad[1] = t1[usize::from(quad[1])];
+                    quad[2] = t2[usize::from(quad[2])];
+                    quad[3] = t3[usize::from(quad[3])];
+                }
+                for (rem_idx, value) in chunks.into_remainder().iter_mut().enumerate() {
+                    *value = TONE_TABLES[base + rem_idx][usize::from(*value)];
+                }
+            }
+        } else {
+            let table = &TONE_TABLES[16];
+            for first in (0..width).step_by(PIXEL_BLOCK) {
+                check_decode_cancelled()?;
+                let end = (first + PIXEL_BLOCK).min(width);
+                for value in &mut row[first..end] {
+                    *value = table[usize::from(*value)];
+                }
             }
         }
     }

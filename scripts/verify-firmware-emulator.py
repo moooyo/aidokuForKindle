@@ -213,6 +213,9 @@ class Verifier:
         self.guest(f"mkdir -p {shlex.quote(self.guest_root + '/app')} {shlex.quote(self.guest_root + '/data/logs')}")
         self.put(self.binary, self.guest_root + "/app/aidoku.native", "755")
         self.put(self.wrapper, self.guest_root + "/app/aidoku", "755")
+        portrait_helper = self.binary.parent / "aidoku-startup-portrait"
+        if portrait_helper.is_file():
+            self.put(portrait_helper, self.guest_root + "/app/aidoku-startup-portrait", "755")
         self.put(self.launcher, self.guest_root + "/launch.sh", "755")
         self.guest(f"printf '%s\\n' {shlex.quote(self.arguments.profile)} >{shlex.quote(self.guest_root + '/data/device-profile')}")
         observed_hash = self.guest(f"sha256sum {shlex.quote(self.guest_root + '/app/aidoku.native')}").decode().split()[0]

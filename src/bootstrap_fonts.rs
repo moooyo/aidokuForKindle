@@ -145,6 +145,30 @@ impl Fonts {
         Ok(self.registered == BUNDLED_FONTS.len())
     }
 
+    /// Register every bundled font directly from static ELF slices and switch
+    /// UI theme families in one pass for the direct first-screen shelf path.
+    /// Avoids synchronous `MADV_WILLNEED` prefaulting on the main thread so cold
+    /// launches only demand-page the glyphs actually needed for Frame #1.
+    pub fn register_all_direct(&mut self, ui: &AppWindow) -> Result<()> {
+        for index in self.registered..BUNDLED_FONTS.len() {
+            let (family, weight, bytes) = BUNDLED_FONTS[index];
+            let shared: FontBytes = Arc::new(bytes);
+            if self.faces.len() == index {
+                self.faces.push(shared.clone());
+            }
+            register_face(shared, family, weight)?;
+            self.registered = index + 1;
+        }
+        #[cfg(feature = "startup-stage-diagnostics")]
+        {
+            startup_transition(StartupTransition::FontsReady);
+            startup_transition(StartupTransition::FontsReceived);
+        }
+        aidoku_kindle::reader_timing::mark("fonts_loaded");
+        self.finish(ui)?;
+        Ok(())
+    }
+
     /// Publish the complete family set only after every requested weight exists.
     pub fn finish(&self, ui: &AppWindow) -> Result<()> {
         ensure!(

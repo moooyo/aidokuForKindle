@@ -189,6 +189,17 @@ fn query_sqlite(database: &Path) -> Option<StartupStyle> {
     })
 }
 
+/// Report whether the validated sidecar matches the current `library.sqlite3`
+/// stamp without opening SQLite or creating files.
+pub fn cached_hit(data_dir: &Path, demo: bool) -> bool {
+    let directory = directory_for(data_dir, demo);
+    let database = directory.join("library.sqlite3");
+    let Some(stamp) = database_stamp(&database) else {
+        return false;
+    };
+    read_cached(&directory.join(FILENAME), stamp).is_some()
+}
+
 /// Read the loading-screen language and night mode without opening SQLite when
 /// the validated sidecar matches the current `library.sqlite3` stamp.
 pub fn load(data_dir: &Path, demo: bool) -> StartupStyle {
@@ -234,6 +245,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("library.sqlite3");
         // Missing database never creates a sidecar or database file.
+        assert!(!cached_hit(dir.path(), false));
         assert_eq!(load(dir.path(), false), StartupStyle::default());
         assert!(!db.exists());
         assert!(!dir.path().join(FILENAME).exists());
@@ -248,6 +260,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
+        assert!(!cached_hit(dir.path(), false));
         let first = load(dir.path(), false);
         assert_eq!(
             first,
@@ -256,8 +269,17 @@ mod tests {
                 dark_mode: true
             }
         );
+        assert!(cached_hit(dir.path(), false));
+        assert!(!cached_hit(dir.path(), true));
         let stamp = database_stamp(&db).unwrap();
         assert_eq!(read_cached(&dir.path().join(FILENAME), stamp), Some(first));
+
+        // Active journal/wal sidecar invalidates cache hit.
+        let journal = dir.path().join("library.sqlite3-journal");
+        fs::write(&journal, b"pending").unwrap();
+        assert!(!cached_hit(dir.path(), false));
+        fs::remove_file(&journal).unwrap();
+        assert!(cached_hit(dir.path(), false));
 
         // External DB mutation changes stamp and forces SQLite reload.
         let conn = rusqlite::Connection::open(&db).unwrap();

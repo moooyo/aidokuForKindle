@@ -298,7 +298,14 @@ fn run(arguments: Arguments) -> Result<()> {
     ui.set_canvas_width(width as f32);
     ui.set_canvas_height(height as f32);
     platform.configure_window(ui.window(), arguments.landscape)?;
-    bootstrap_presentation::configure_startup(&ui, &data_dir, arguments.demo)?;
+    let direct_shelf_eligible = ordinary_library
+        && arguments.capture.is_none()
+        && arguments.state_output.is_none()
+        && aidoku_kindle::startup_style::cached_hit(&data_dir, arguments.demo);
+    let startup_data_dir = data_dir.clone();
+    if !direct_shelf_eligible {
+        bootstrap_presentation::configure_startup(&ui, &data_dir, arguments.demo)?;
+    }
     let app: ApplicationSlot = Rc::new(RefCell::new(None));
     let startup = Rc::new(RefCell::new(Startup::new(
         &ui,
@@ -682,12 +689,47 @@ fn run(arguments: Arguments) -> Result<()> {
             },
         );
     }
+    let direct_shelf_ready = if direct_shelf_eligible {
+        match startup
+            .borrow_mut()
+            .prepare_direct_shelf(&ui, &platform, &app)
+        {
+            Ok(true) => {
+                startup_ready_elapsed.set(Some(lifecycle.borrow().active_elapsed(started)));
+                true
+            }
+            Ok(false) => {
+                bootstrap_presentation::configure_startup(&ui, &startup_data_dir, arguments.demo)?;
+                false
+            }
+            Err(error) => {
+                failures
+                    .borrow_mut()
+                    .push(format!("Startup failed: {error:#}"));
+                bootstrap_presentation::configure_startup(&ui, &startup_data_dir, arguments.demo)?;
+                if let Some(app) = app.borrow().as_ref() {
+                    app.borrow_mut().shutdown();
+                }
+                startup.borrow_mut().fail(&ui, &platform);
+                if deadline.is_some() {
+                    request_quit(&quitting, &failures);
+                }
+                false
+            }
+        }
+    } else {
+        false
+    };
     ui.show().context("Show the application window")?;
     aidoku_kindle::reader_timing::mark("window_shown");
     aidoku_kindle::reader_timing::mark("startup_window_shown");
-    // Yield into the first-scene gate without waiting for the maintenance tick.
-    startup.borrow().schedule();
-    lifecycle.borrow().publish_initial(None, &platform);
+    if !direct_shelf_ready {
+        // Yield into the first-scene gate without waiting for the maintenance tick.
+        startup.borrow().schedule();
+    }
+    lifecycle
+        .borrow()
+        .publish_initial(app.borrow().as_ref(), &platform);
     aidoku_kindle::reader_timing::mark("event_loop_started");
     let event_loop_result = slint::run_event_loop();
     poll_timer.stop();

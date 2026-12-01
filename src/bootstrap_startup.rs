@@ -211,6 +211,98 @@ impl Startup {
         }
     }
 
+    /// Prepare the first library screen directly before `ui.show()` when the
+    /// validated `startup-style` sidecar proves a warm, clean local database.
+    /// Overlaps background SQLite/toolbar preparation with main-thread bundled
+    /// font registration, then attaches and drains startup stages so Frame #1
+    /// renders the live shelf without a loading-page GC16 settle cycle.
+    ///
+    /// Returns `Ok(true)` when the shelf is ready for direct Frame #1 display,
+    /// `Ok(false)` if interrupted before attachment (caller falls back to the
+    /// normal loading scene with workers/fonts already primed), or `Err` on a
+    /// fatal preparation/attachment error.
+    pub fn prepare_direct_shelf(
+        &mut self,
+        ui: &AppWindow,
+        platform: &Rc<Platform>,
+        application: &ApplicationSlot,
+    ) -> Result<bool> {
+        if self.ready || self.failed || self.cancelled.load(Ordering::Acquire) {
+            return Ok(self.ready);
+        }
+        if !crate::bootstrap_lifecycle::startup_speculation_allowed() {
+            return Ok(false);
+        }
+        self.prepare_toolbar_in_background(platform);
+        self.workers_started = true;
+        self.spawn_startup_worker()?;
+        aidoku_kindle::reader_timing::mark("startup_workers_started");
+        self.fonts.register_all_direct(ui)?;
+        self.fonts_registered = true;
+
+        while self.prepared.is_none() {
+            if self.cancelled.load(Ordering::Acquire)
+                || crate::STOP_REQUESTED.load(Ordering::Acquire)
+                || !crate::bootstrap_lifecycle::startup_speculation_allowed()
+            {
+                return Ok(false);
+            }
+            match self.receiver.recv_timeout(Duration::from_millis(20)) {
+                Ok(event) => self.accept_event(event)?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(anyhow!("Startup preparation ended without state"));
+                }
+            }
+        }
+        if !crate::bootstrap_lifecycle::startup_speculation_allowed() {
+            return Ok(false);
+        }
+        let prepared = self
+            .prepared
+            .take()
+            .context("Prepared application state disappeared")?;
+        aidoku_kindle::reader_timing::mark("startup_attachment_started");
+        #[cfg(feature = "startup-stage-diagnostics")]
+        startup_transition(StartupTransition::AttachEnter);
+        let app = App::attach_prepared(ui, prepared, platform.clone())?;
+        *application.borrow_mut() = Some(app.clone());
+        #[cfg(feature = "startup-stage-diagnostics")]
+        startup_transition(StartupTransition::AttachExit);
+        aidoku_kindle::reader_timing::mark("application_attached");
+        while !app.borrow_mut().advance_startup()? {}
+        if let Some(path) = self.import.take() {
+            app.borrow_mut().dispatch(
+                "local",
+                "import",
+                path.to_str()
+                    .context("The import path must be valid Unicode")?,
+            )?;
+        }
+        self.started = true;
+        self.ready = true;
+        self.wake.gate.stop();
+        ui.global::<State>().set_booting(false);
+        #[cfg(feature = "startup-stage-diagnostics")]
+        startup_transition(StartupTransition::SceneRequested);
+        aidoku_kindle::reader_timing::mark("application_ready");
+        aidoku_kindle::reader_timing::mark("startup_ready");
+        aidoku_kindle::reader_timing::mark("startup_direct_shelf_ready");
+        eprintln!(
+            "aidoku: {} window ready; profile={}, logical={}x{}, scale={}",
+            if platform.is_kindle() {
+                "native"
+            } else {
+                "desktop"
+            },
+            platform.profile().id(),
+            ui.get_canvas_width(),
+            ui.get_canvas_height(),
+            ui.window().scale_factor()
+        );
+        Ok(true)
+    }
+
     /// Read optional radio/power fields while the accepted loading frame settles.
     pub fn prepare_toolbar_in_background(&mut self, platform: &Platform) {
         if self.ready || self.failed || !crate::bootstrap_lifecycle::startup_speculation_allowed() {
@@ -481,6 +573,17 @@ impl Startup {
         }
         // Latch before the first spawn: a partial failure must never spawn twice.
         self.workers_started = true;
+        self.spawn("aidoku-fonts", true, |cancelled, sender, wake| {
+            Fonts::prepare_faces(cancelled, |face| {
+                publish(sender, wake, StartupEvent::Font(face))
+            })
+        })?;
+        self.spawn_startup_worker()?;
+        aidoku_kindle::reader_timing::mark("startup_workers_started");
+        Ok(())
+    }
+
+    fn spawn_startup_worker(&mut self) -> Result<()> {
         let options = self
             .options
             .take()
@@ -490,11 +593,6 @@ impl Startup {
             .cover_warm
             .clone()
             .map(|(limit, closed)| (limit, closed, Instant::now() + Duration::from_millis(300)));
-        self.spawn("aidoku-fonts", true, |cancelled, sender, wake| {
-            Fonts::prepare_faces(cancelled, |face| {
-                publish(sender, wake, StartupEvent::Font(face))
-            })
-        })?;
         self.spawn("aidoku-startup", true, move |cancelled, sender, wake| {
             if cancelled.load(Ordering::Acquire) {
                 return Ok(());
@@ -523,9 +621,7 @@ impl Startup {
                 warm.run(allow_warm);
             }
             Ok(())
-        })?;
-        aidoku_kindle::reader_timing::mark("startup_workers_started");
-        Ok(())
+        })
     }
 
     fn spawn(

@@ -1,4 +1,5 @@
-//! Optional acceleration for local cover thumbnails, not Reader image processing.
+//! Optional ARM NEON acceleration for bit-exact grayscale conversion and
+//! vertical row accumulation in covers and the reader raster pipeline.
 
 use anyhow::Result;
 use image::{GrayImage, RgbImage};
@@ -7,6 +8,7 @@ use image::{GrayImage, RgbImage};
 pub(super) struct Kernels {
     weighted_rows: unsafe extern "C" fn(*mut f32, *const u8, usize, *const f32, usize),
     rgb8_luma: unsafe extern "C" fn(*mut u8, *const u8, usize),
+    reader_rgb8_luma: unsafe extern "C" fn(*mut u8, *const u8, usize),
 }
 
 #[cfg(all(feature = "kindle", target_os = "linux", target_arch = "arm"))]
@@ -22,6 +24,7 @@ pub(super) fn available() -> Option<Kernels> {
             taps: usize,
         );
         fn aidoku_cover_rgb8_luma(out: *mut u8, source: *const u8, count: usize);
+        fn aidoku_reader_rgb8_luma(out: *mut u8, source: *const u8, count: usize);
     }
     const HWCAP_NEON: libc::c_ulong = 1 << 12;
     static DISPATCH: OnceLock<Option<Kernels>> = OnceLock::new();
@@ -31,6 +34,7 @@ pub(super) fn available() -> Option<Kernels> {
         (hwcap & HWCAP_NEON != 0).then_some(Kernels {
             weighted_rows: aidoku_cover_weighted_rows,
             rgb8_luma: aidoku_cover_rgb8_luma,
+            reader_rgb8_luma: aidoku_reader_rgb8_luma,
         })
     })
 }
@@ -42,6 +46,18 @@ pub(super) fn available() -> Option<Kernels> {
 
 impl Kernels {
     pub(super) fn grayscale(self, source: RgbImage) -> Result<GrayImage> {
+        self.rgb8_with_kernel(source, self.rgb8_luma)
+    }
+
+    pub(super) fn reader_grayscale(self, source: RgbImage) -> Result<GrayImage> {
+        self.rgb8_with_kernel(source, self.reader_rgb8_luma)
+    }
+
+    fn rgb8_with_kernel(
+        self,
+        source: RgbImage,
+        kernel: unsafe extern "C" fn(*mut u8, *const u8, usize),
+    ) -> Result<GrayImage> {
         let (width, height) = source.dimensions();
         let mut gray = GrayImage::new(width, height);
         let len = gray.as_raw().len();
@@ -52,7 +68,7 @@ impl Kernels {
             super::check_decode_cancelled()?;
             // SAFETY: there are three source bytes per unique output byte and
             // `available` verifies the required ISA before providing the kernels.
-            unsafe { (self.rgb8_luma)(dst.as_mut_ptr(), src.as_ptr(), dst.len()) };
+            unsafe { kernel(dst.as_mut_ptr(), src.as_ptr(), dst.len()) };
         }
         Ok(gray)
     }

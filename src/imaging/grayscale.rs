@@ -26,14 +26,14 @@ pub(super) fn into_reader_grayscale(image: DynamicImage) -> Result<GrayImage> {
                 .map(|pixel| [pixel[0], pixel[0], pixel[0], pixel[1]]),
             length,
         )?,
-        DynamicImage::ImageRgb8(image) => reader_gray_pixels(
-            image
-                .as_raw()
-                .chunks_exact(3)
-                .take(length)
-                .map(|pixel| [pixel[0], pixel[1], pixel[2], 255]),
-            length,
-        )?,
+        DynamicImage::ImageRgb8(image) => {
+            if let Some(kernels) = super::cover_kernels::available() {
+                let gray = kernels.reader_grayscale(image)?;
+                super::check_decode_cancelled()?;
+                return Ok(gray);
+            }
+            reader_rgb8_pixels(&image.as_raw()[..3 * length], length)?
+        }
         DynamicImage::ImageRgba8(image) => reader_gray_pixels(
             image
                 .as_raw()
@@ -49,6 +49,35 @@ pub(super) fn into_reader_grayscale(image: DynamicImage) -> Result<GrayImage> {
     super::check_decode_cancelled()?;
     GrayImage::from_raw(width, height, pixels)
         .context("The reader grayscale conversion changed the image dimensions")
+}
+
+fn reader_rgb8_pixels(src: &[u8], length: usize) -> Result<Vec<u8>> {
+    let mut output = vec![0_u8; length];
+    for (src_chunk, dst_chunk) in src.chunks_exact(3 * 4096).zip(output.chunks_exact_mut(4096)) {
+        super::check_decode_cancelled()?;
+        for (pixel, out) in src_chunk.chunks_exact(3).zip(dst_chunk.iter_mut()) {
+            *out = ((54 * u32::from(pixel[0])
+                + 183 * u32::from(pixel[1])
+                + 19 * u32::from(pixel[2])
+                + 128)
+                >> 8) as u8;
+        }
+    }
+    let done = (length / 4096) * 4096;
+    if done < length {
+        super::check_decode_cancelled()?;
+        for (pixel, out) in src[3 * done..]
+            .chunks_exact(3)
+            .zip(output[done..].iter_mut())
+        {
+            *out = ((54 * u32::from(pixel[0])
+                + 183 * u32::from(pixel[1])
+                + 19 * u32::from(pixel[2])
+                + 128)
+                >> 8) as u8;
+        }
+    }
+    Ok(output)
 }
 
 fn reader_gray_pixels(pixels: impl Iterator<Item = [u8; 4]>, length: usize) -> Result<Vec<u8>> {
