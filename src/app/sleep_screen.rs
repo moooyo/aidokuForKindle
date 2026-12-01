@@ -494,7 +494,7 @@ impl App {
             || self.reader_inflight.is_some()
             || self.reader_dirty
             || self.prefetch_inflight.is_some()
-            || self.cover_inflight.is_some()
+            || !self.cover_inflight.is_empty()
             || !self.cover_queue.is_empty()
         {
             return Ok(());

@@ -193,7 +193,7 @@ impl App {
         self.reader_inflight = None;
         self.chapter_inflight = None;
         self.prefetch_inflight = None;
-        self.cover_inflight = None;
+        self.cover_inflight.clear();
         self.pending.clear();
         self.busy = false;
         self.resume_reader_repair = false;

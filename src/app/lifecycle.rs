@@ -57,7 +57,7 @@ impl App {
         self.gate_reader_work_for_sleep();
         self.reader_inflight = None;
         self.prefetch_inflight = None;
-        self.cover_inflight = None;
+        self.cover_inflight.clear();
         self.cover_queue.clear();
         self.cover_pending.clear();
         self.cover_view.clear();

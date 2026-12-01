@@ -304,7 +304,7 @@ pub struct App {
     active_jobs: HashSet<u64>,
     cover_pending: HashSet<String>,
     cover_queue: VecDeque<Book>,
-    cover_inflight: Option<u64>,
+    cover_inflight: Vec<u64>,
     startup_cover_publication: Option<cover_jobs::StartupCoverPublication>,
     cover_view: Vec<String>,
     cover_retry_after: HashMap<String, Instant>,
@@ -497,7 +497,7 @@ impl App {
             active_jobs: HashSet::new(),
             cover_pending: HashSet::new(),
             cover_queue: VecDeque::new(),
-            cover_inflight: None,
+            cover_inflight: Vec::new(),
             startup_cover_publication: None,
             cover_view: Vec::new(),
             cover_retry_after: HashMap::new(),
@@ -633,10 +633,8 @@ impl App {
             {
                 self.chapter_inflight = None;
             }
-            if matches!(&message.context.kind, JobKind::Cover(_))
-                && self.cover_inflight == Some(message.id)
-            {
-                self.cover_inflight = None;
+            if matches!(&message.context.kind, JobKind::Cover(_)) {
+                self.cover_inflight.retain(|id| *id != message.id);
             }
             if reader_job && self.reader_inflight == Some(message.id) {
                 self.reader_inflight = None;
@@ -2068,7 +2066,7 @@ mod tests {
                 active_jobs: HashSet::new(),
                 cover_pending: HashSet::new(),
                 cover_queue: VecDeque::new(),
-                cover_inflight: None,
+                cover_inflight: Vec::new(),
                 startup_cover_publication: None,
                 cover_view: Vec::new(),
                 cover_retry_after: HashMap::new(),

@@ -3,6 +3,8 @@
 use super::*;
 
 const FINAL_LOCAL_GRACE: Duration = Duration::from_millis(40);
+const STARTUP_COVER_PUBLICATION_WINDOW: Duration = Duration::from_millis(450);
+const MAX_LOCAL_COVER_INFLIGHT: usize = 2;
 
 #[derive(Default)]
 struct LastCoverGrace {
@@ -38,10 +40,12 @@ pub(super) struct StartupCoverPublication {
 }
 
 impl App {
-    /// Gather initial cover results during the existing UI publication interval.
-    /// No UI model is changed from the accepted-frame observer.
+    /// Gather initial cover results during the startup publication interval so
+    /// fast local cover batches land in a single clean e-ink refresh instead of
+    /// splitting across intermediate repaints. Still flushes immediately once
+    /// all visible covers finish. No UI model is changed from the frame observer.
     pub fn begin_startup_cover_publication(&mut self, grace_enabled: bool) {
-        self.next_background_ui = Instant::now() + Duration::from_millis(300);
+        self.next_background_ui = Instant::now() + STARTUP_COVER_PUBLICATION_WINDOW;
         self.startup_cover_publication =
             (self.route == "library" && self.modal.is_empty()).then(|| StartupCoverPublication {
                 lifecycle_generation: self.lifecycle_generation,
@@ -94,11 +98,12 @@ impl App {
             && self.cover_retry_after.is_empty()
             && self.cover_view == startup.visible
             && visible == startup.visible.as_slice()
+            && self.cover_inflight.len() == 1
             && self.cover_pending.iter().next().is_some_and(|id| {
                 startup
                     .grace
                     .as_ref()
-                    .is_some_and(|grace| grace.eligible(visible, id, self.cover_inflight))
+                    .is_some_and(|grace| grace.eligible(visible, id, self.cover_inflight.first().copied()))
             })
     }
 
@@ -409,12 +414,15 @@ impl App {
         if self.shutting_down
             || self.suspended
             || self.resume_frame_pending
-            || self.cover_inflight.is_some()
+            || self.cover_inflight.len() >= MAX_LOCAL_COVER_INFLIGHT
             || self.platform.startup_render_pending()
         {
             return Ok(false);
         }
-        while let Some(queued) = self.cover_queue.pop_front() {
+        while self.cover_inflight.len() < MAX_LOCAL_COVER_INFLIGHT {
+            let Some(queued) = self.cover_queue.pop_front() else {
+                break;
+            };
             let id = queued.id;
             if !self.cover_view.contains(&id) {
                 self.cover_pending.remove(&id);
@@ -435,6 +443,11 @@ impl App {
                 && !self.options.demo
                 && !self.resume_network_pending
                 && !migration_origin;
+            let local_only = book.source_id == "local" || !allow_network;
+            if !local_only && !self.cover_inflight.is_empty() {
+                self.cover_queue.push_front(book);
+                break;
+            }
             let final_local = self.startup_cover_grace_active()
                 && self.cover_queue.is_empty()
                 && book.source_id == "local";
@@ -460,7 +473,7 @@ impl App {
             })();
             match result {
                 Ok(job) => {
-                    self.cover_inflight = Some(job);
+                    self.cover_inflight.push(job);
                     if final_local
                         && let Some(grace) = self
                             .startup_cover_publication
@@ -469,7 +482,9 @@ impl App {
                     {
                         grace.last_local_job = Some(job);
                     }
-                    break;
+                    if !local_only {
+                        break;
+                    }
                 }
                 Err(error) => {
                     self.cover_pending.remove(&id);
@@ -919,7 +934,7 @@ mod tests {
         pending_startup_publication(app, ids);
         app.background_ui_dirty = false;
         app.cover_ui_dirty = true;
-        app.cover_inflight = Some(17);
+        app.cover_inflight = vec![17];
         app.cover_pending = HashSet::from([ids[1].clone()]);
         let grace = app
             .startup_cover_publication
@@ -997,9 +1012,9 @@ mod tests {
         app.background_ui_dirty = true;
         assert!(!eligible(app));
         app.background_ui_dirty = false;
-        app.cover_inflight = Some(18);
+        app.cover_inflight = vec![18];
         assert!(!eligible(app));
-        app.cover_inflight = Some(17);
+        app.cover_inflight = vec![17];
         app.cover_pending.insert("a".into());
         assert!(!eligible(app));
         app.cover_pending.remove("a");
@@ -1043,7 +1058,7 @@ mod tests {
                 .is_none()
         );
         assert!(!app.defer_last_startup_cover(app.next_background_ui));
-        app.cover_inflight = None;
+        app.cover_inflight.clear();
         app.cover_pending.clear();
         assert!(app.finish_startup_cover_publication(&ids));
         assert!(!app.finish_startup_cover_publication(&ids));
@@ -1064,10 +1079,10 @@ mod tests {
         });
         assert!(!app.finish_startup_cover_publication(&visible));
         app.cover_queue.clear();
-        app.cover_inflight = Some(7);
+        app.cover_inflight = vec![7];
         app.cover_pending.insert(visible[0].clone());
         assert!(!app.finish_startup_cover_publication(&visible));
-        app.cover_inflight = None;
+        app.cover_inflight.clear();
         assert!(!app.finish_startup_cover_publication(&visible));
         app.cover_pending.clear();
         assert!(app.finish_startup_cover_publication(&visible));
@@ -1169,14 +1184,14 @@ mod tests {
         fixture.app.platform.set_startup_render_priority(true);
         fixture.app.start_cover_job().unwrap();
         assert_eq!(fixture.app.cover_queue.len(), 1);
-        assert!(fixture.app.cover_inflight.is_none());
+        assert!(fixture.app.cover_inflight.is_empty());
         assert!(fixture.app.platform.release_startup_render_priority());
         fixture.app.suspended = true;
         fixture.app.start_cover_job().unwrap();
-        assert!(fixture.app.cover_inflight.is_none());
+        assert!(fixture.app.cover_inflight.is_empty());
         fixture.app.suspended = false;
         fixture.app.start_cover_job().unwrap();
-        assert!(fixture.app.cover_inflight.is_some());
+        assert_eq!(fixture.app.cover_inflight.len(), 1);
         assert!(fixture.app.cover_queue.is_empty());
     }
 
@@ -1733,5 +1748,61 @@ mod tests {
         assert!(cover_pixels_fit(600, 840, &options));
         assert!(cover_pixels_fit(612, 800, &options));
         assert!(!cover_pixels_fit(0, 840, &options));
+    }
+
+    #[test]
+    fn local_covers_pipeline_two_wide_while_remote_network_covers_stay_serial() {
+        let mut fixture = crate::app::tests::DemoRouteFixture::new(
+            "library",
+            crate::platform::DeviceProfile::Scribe,
+            false,
+        );
+        fixture.app.options.offline = false;
+        fixture.app.options.demo = false;
+        fixture.app.cover_view.clear();
+        fixture.app.cover_pending.clear();
+        fixture.app.cover_queue.clear();
+        fixture.app.cover_inflight.clear();
+        for index in 1..=3 {
+            let book = Book {
+                id: format!("local:pipe-{index}"),
+                source_id: "local".into(),
+                remote_id: format!("pipe-{index}"),
+                title: format!("Pipe {index}"),
+                cover: format!("/tmp/missing-pipe-{index}.png"),
+                in_library: true,
+                ..Book::default()
+            };
+            fixture.app.store.upsert_book(&book).unwrap();
+            fixture.app.cover_view.push(book.id.clone());
+            fixture.app.cover_pending.insert(book.id.clone());
+            fixture.app.cover_queue.push_back(book);
+        }
+        fixture.app.start_cover_job().unwrap();
+        assert_eq!(fixture.app.cover_inflight.len(), MAX_LOCAL_COVER_INFLIGHT);
+        assert_eq!(fixture.app.cover_queue.len(), 1);
+
+        fixture.app.cover_inflight.clear();
+        fixture.app.cover_queue.clear();
+        fixture.app.cover_pending.clear();
+        fixture.app.cover_view.clear();
+        for index in 1..=2 {
+            let book = Book {
+                id: format!("komga:remote-{index}"),
+                source_id: "komga".into(),
+                remote_id: format!("remote-{index}"),
+                title: format!("Remote {index}"),
+                cover: format!("https://example.test/cover-{index}.png"),
+                in_library: true,
+                ..Book::default()
+            };
+            fixture.app.store.upsert_book(&book).unwrap();
+            fixture.app.cover_view.push(book.id.clone());
+            fixture.app.cover_pending.insert(book.id.clone());
+            fixture.app.cover_queue.push_back(book);
+        }
+        fixture.app.start_cover_job().unwrap();
+        assert_eq!(fixture.app.cover_inflight.len(), 1);
+        assert_eq!(fixture.app.cover_queue.len(), 1);
     }
 }

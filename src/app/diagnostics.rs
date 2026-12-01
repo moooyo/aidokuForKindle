@@ -83,7 +83,7 @@ fn startup_library_state(state: &State<'_>) -> Option<(bool, bool, bool)> {
 impl App {
     /// Report outstanding cover work without touching storage or loading assets.
     pub fn cover_work_pending(&self) -> bool {
-        self.cover_inflight.is_some() || !self.cover_queue.is_empty()
+        !self.cover_inflight.is_empty() || !self.cover_queue.is_empty()
     }
 
     /// A completed cover may still await the throttled view publication.
@@ -164,7 +164,7 @@ impl App {
         snapshot["pending_wide_navigation"] = json!(self.pending_wide_navigation);
         snapshot["cover_work_pending"] = json!(self.cover_work_pending());
         snapshot["capture_projection_pending"] = json!(self.capture_projection_pending());
-        snapshot["cover_inflight"] = json!(self.cover_inflight.is_some());
+        snapshot["cover_inflight"] = json!(!self.cover_inflight.is_empty());
         snapshot["cover_queued_count"] = json!(self.cover_queue.len());
         snapshot["cover_pending_count"] = json!(self.cover_pending.len());
         snapshot["cover_visible_count"] = json!(self.cover_view.len());

@@ -1406,7 +1406,12 @@ fn render_for_purpose(
     // Completing a bounded, valid output is useful even if the original reader
     // moved to that page meanwhile. Finish its durable publication without the
     // obsolete caller's fence, then let that caller stop before its next frame.
-    let write = || persist(cache, &key, &image, &metadata);
+    let encoding = if mode == RenderMode::LocalCover {
+        PngEncoding::FastCover
+    } else {
+        PngEncoding::Default
+    };
+    let write = || persist_with_policy(cache, &key, &image, &metadata, encoding);
     let (cache_path, persisted) = if purpose == RenderPurpose::ImportThumbnail {
         imaging::check_decode_cancelled()?;
         ensure!(
@@ -1486,14 +1491,25 @@ fn lock_render_gate(gate: &Mutex<()>) -> Result<MutexGuard<'_, ()>> {
     }
 }
 
+#[cfg(test)]
 fn persist(
     cache: &CacheManager,
     key: &RenderKey,
     image: &GrayImage,
     metadata: &Metadata,
 ) -> Result<PathBuf> {
+    persist_with_policy(cache, key, image, metadata, PngEncoding::Default)
+}
+
+fn persist_with_policy(
+    cache: &CacheManager,
+    key: &RenderKey,
+    image: &GrayImage,
+    metadata: &Metadata,
+    policy: PngEncoding,
+) -> Result<PathBuf> {
     let mut write = cache.begin_processed(key, 0)?;
-    encode(&mut write, image, metadata)?;
+    encode_with_policy(&mut write, image, metadata, policy)?;
     // Validate the final chunks, grayscale depth, bounded allocation, and
     // in-band metadata before the atomic publication boundary.
     validate_processed(write.temp_path(), key, image.dimensions())?;
@@ -1531,20 +1547,23 @@ fn lookup(
     });
     let resident_lease =
         candidate.and_then(|path| cache.lease_path(&path).ok().map(|lease| (path, lease)));
-    let (path, checksum) = match cache.lookup_processed_with_fingerprint(&key.render) {
-        Ok(Some(artifact)) => artifact,
-        Ok(None) => {
-            decoded(|state| state.invalidate(key));
-            return Ok(None);
-        }
-        Err(error) => {
-            decoded(|state| state.invalidate(key));
-            eprintln!(
-                "aidoku: processed page lookup unavailable; rebuilding from source: {error:#}"
-            );
-            return Ok(None);
-        }
-    };
+    const VERIFIED_DECODE_CAPTURE_BYTES: u64 = 1024 * 1024;
+    let (path, checksum, verified_bytes) =
+        match cache.lookup_processed_with_verified_bytes(&key.render, VERIFIED_DECODE_CAPTURE_BYTES)
+        {
+            Ok(Some(artifact)) => artifact,
+            Ok(None) => {
+                decoded(|state| state.invalidate(key));
+                return Ok(None);
+            }
+            Err(error) => {
+                decoded(|state| state.invalidate(key));
+                eprintln!(
+                    "aidoku: processed page lookup unavailable; rebuilding from source: {error:#}"
+                );
+                return Ok(None);
+            }
+        };
     let lease = match resident_lease {
         Some((candidate, lease)) if candidate == path => lease,
         _ => match cache.lease_path(&path) {
@@ -1572,7 +1591,10 @@ fn lookup(
         crate::reader_timing::mark("cover_resident_pixels_hit");
         return Ok(Some(page));
     }
-    let decoded_page = decode_processed(&path, &key.render);
+    let decoded_page = match verified_bytes {
+        Some(bytes) => decode_processed_bytes(&path, &key.render, bytes),
+        None => decode_processed(&path, &key.render),
+    };
     if let Ok(page) = &decoded_page {
         decoded(|state| {
             state.stats.disk_hits += 1;
@@ -1695,12 +1717,14 @@ impl Write for ReservedWriter<'_> {
 
 enum PngEncoding {
     Default,
+    FastCover,
     #[cfg(test)]
     Fastest,
     #[cfg(all(test, target_os = "linux"))]
     NoFilter,
 }
 
+#[cfg(test)]
 fn encode(write: &mut CacheWrite, image: &GrayImage, metadata: &Metadata) -> Result<()> {
     encode_with_policy(write, image, metadata, PngEncoding::Default)
 }
@@ -1727,6 +1751,10 @@ fn encode_with_policy(
     encoder.set_depth(png::BitDepth::Eight);
     match policy {
         PngEncoding::Default => {}
+        PngEncoding::FastCover => {
+            encoder.set_compression(png::Compression::Fastest);
+            encoder.set_filter(png::Filter::NoFilter);
+        }
         #[cfg(test)]
         PngEncoding::Fastest => encoder.set_compression(png::Compression::Fastest),
         #[cfg(all(test, target_os = "linux"))]
@@ -1888,6 +1916,26 @@ fn decode_processed(path: &Path, key: &RenderKey) -> Result<RenderedPage> {
     #[cfg(test)]
     count_work(|work| work.processed_decodes += 1);
     let result = decode_processed_inner(path, key);
+    if result.is_err() {
+        decoded(|state| state.stats.processed_decode_failures += 1);
+    }
+    result
+}
+
+fn decode_processed_bytes(path: &Path, key: &RenderKey, bytes: Vec<u8>) -> Result<RenderedPage> {
+    let _decode_guard = imaging::decode_permit()?;
+    decoded(|state| state.stats.processed_decodes += 1);
+    #[cfg(test)]
+    count_work(|work| work.processed_decodes += 1);
+    let result = (|| -> Result<RenderedPage> {
+        ensure!(
+            bytes.len() as u64 <= MAX_PAGE_BYTES,
+            "The processed PNG exceeds the compressed-image limit"
+        );
+        let (reader, metadata) =
+            processed_input(Cursor::new(bytes), Some(key), MAX_DECODE_BYTES as usize)?;
+        read_processed_frame(path, reader, metadata)
+    })();
     if result.is_err() {
         decoded(|state| state.stats.processed_decode_failures += 1);
     }
@@ -4764,5 +4812,25 @@ mod tests {
         );
         assert_eq!(fixture.cache.stats().commits, 0);
         assert_eq!(fixture.cache.stats().writes_inflight, 0);
+    }
+
+    #[test]
+    fn local_cover_fast_png_round_trips_and_verified_bytes_hit_cold_reopen() {
+        let fixture = Fixture::new(artwork());
+        let cover_opts = ImageOptions {
+            width: 376,
+            height: 514,
+            ..options()
+        };
+        let prepared =
+            render_local_cover(&fixture.cache, &fixture.page, &fixture.raw, &cover_opts).unwrap();
+        assert!(!prepared.cache_hit);
+        clear_memory(&fixture.cache);
+
+        let reopened = CacheManager::open(fixture.directory.path().join("state")).unwrap();
+        let warm = render_local_cover(&reopened, &fixture.page, &fixture.raw, &cover_opts).unwrap();
+        assert!(warm.cache_hit);
+        assert!(!warm.memory_hit);
+        assert_eq!(*warm.image, *prepared.image);
     }
 }

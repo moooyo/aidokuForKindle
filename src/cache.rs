@@ -698,6 +698,17 @@ impl CacheManager {
         self.lookup_with_fingerprint(Kind::Processed, &render_key(key)?)
     }
 
+    /// Return the path, checksum, and (when freshly verified from disk within
+    /// `max_bytes`) the exact checksum-verified artifact bytes so callers avoid
+    /// a redundant open/read pass on cold-process warm hits.
+    pub(crate) fn lookup_processed_with_verified_bytes(
+        &self,
+        key: &RenderKey,
+        max_bytes: u64,
+    ) -> Result<Option<(PathBuf, String, Option<Vec<u8>>)>> {
+        self.lookup_with_fingerprint_and_bytes(Kind::Processed, &render_key(key)?, max_bytes)
+    }
+
     /// A hint for speculative reads only. It grants neither a lease nor proof
     /// of the current bytes; the caller must hash the exact snapshot it uses.
     pub(crate) fn processed_read_hint(
@@ -903,6 +914,17 @@ impl CacheManager {
     }
 
     fn lookup_with_fingerprint(&self, kind: Kind, key: &str) -> Result<Option<(PathBuf, String)>> {
+        Ok(self
+            .lookup_with_fingerprint_and_bytes(kind, key, 0)?
+            .map(|(path, checksum, _)| (path, checksum)))
+    }
+
+    fn lookup_with_fingerprint_and_bytes(
+        &self,
+        kind: Kind,
+        key: &str,
+        max_capture: u64,
+    ) -> Result<Option<(PathBuf, String, Option<Vec<u8>>)>> {
         let id = cache_id(kind, key);
         for _ in 0..2 {
             let entry = { self.lock()?.load_entry(&id)? };
@@ -935,11 +957,16 @@ impl CacheManager {
                 {
                     state.touch(&id)?;
                     record_hit(&mut state.stats, kind);
-                    return Ok(Some((path, entry.checksum)));
+                    return Ok(Some((path, entry.checksum, None)));
                 }
                 continue;
             }
-            let (checksum, size) = checksum_file(&path)?;
+            let capture_limit = if max_capture > 0 && entry.size <= max_capture {
+                max_capture
+            } else {
+                0
+            };
+            let (checksum, size, bytes) = checksum_and_read_file(&path, capture_limit)?;
             let after = safe_file_fingerprint(&self.inner.root, &path)?;
             if after.as_deref() != Some(&fingerprint) {
                 continue;
@@ -963,7 +990,7 @@ impl CacheManager {
             state.remember_entry(entry);
             state.touch(&id)?;
             record_hit(&mut state.stats, kind);
-            return Ok(Some((path, checksum)));
+            return Ok(Some((path, checksum, bytes)));
         }
         self.record_miss(kind)?;
         Ok(None)
@@ -2236,10 +2263,21 @@ fn same_file_identity(first: &Metadata, second: &Metadata) -> bool {
 }
 
 fn checksum_file(path: &Path) -> Result<(String, u64)> {
+    let (checksum, total, _) = checksum_and_read_file(path, 0)?;
+    Ok((checksum, total))
+}
+
+fn checksum_and_read_file(path: &Path, max_capture: u64) -> Result<(String, u64, Option<Vec<u8>>)> {
     let mut file = File::open(path).context("Open an artifact checksum")?;
     let mut hash = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     let mut total = 0_u64;
+    let mut captured = if max_capture > 0 {
+        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        (len > 0 && len <= max_capture).then(|| Vec::with_capacity(len as usize))
+    } else {
+        None
+    };
     loop {
         let read = file
             .read(&mut buffer)
@@ -2249,8 +2287,15 @@ fn checksum_file(path: &Path) -> Result<(String, u64)> {
         }
         hash.update(&buffer[..read]);
         total = total.saturating_add(read as u64);
+        if let Some(bytes) = captured.as_mut() {
+            if total <= max_capture {
+                bytes.extend_from_slice(&buffer[..read]);
+            } else {
+                captured = None;
+            }
+        }
     }
-    Ok((format!("{:x}", hash.finalize()), total))
+    Ok((format!("{:x}", hash.finalize()), total, captured))
 }
 
 fn hash_part(hash: &mut Sha256, value: &[u8]) {
