@@ -13,6 +13,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <linux/fb.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -503,9 +504,9 @@ static bool lipc_open_session(struct lipc_api *api) {
     if (!override || !*override) return false;
     api->library = dlopen(override, RTLD_NOW | RTLD_LOCAL);
 #else
-    api->library = dlopen("/usr/lib/liblipc.so.1", RTLD_NOW | RTLD_LOCAL);
+    api->library = dlopen("/usr/lib/liblipc.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (!api->library)
-        api->library = dlopen("/usr/lib/liblipc.so.1.0", RTLD_NOW | RTLD_LOCAL);
+        api->library = dlopen("/usr/lib/liblipc.so.1.0", RTLD_LAZY | RTLD_LOCAL);
 #endif
     if (!api->library) return false;
     api->open = (LipcHandle *(*)(void))dlsym(api->library, "LipcOpenNoName");
@@ -1250,6 +1251,17 @@ static bool publish_done(int dir_fd, const char *done) {
     return renameat(dir_fd, "native-read-done.pending", dir_fd, "native-read-done") == 0;
 }
 
+struct sensor_probe_state {
+    bool ok;
+    bool automatic;
+};
+
+static void *sensor_probe_worker(void *arg) {
+    struct sensor_probe_state *state = (struct sensor_probe_state *)arg;
+    state->ok = observe_native_portrait_sensor(&state->automatic);
+    return NULL;
+}
+
 static bool run_calibration(const struct lease_context *ctx, const char *profile,
                             bool observe_sleep, char result[16], size_t *result_len) {
     struct lease_identity initial;
@@ -1261,8 +1273,20 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
     if (started == UINT64_MAX) return false;
     uint64_t deadline = started + TRANSACTION_TIMEOUT_MS;
 
+    /* Overlap the read-only evdev sensor scan and its Linux 4.9 evdev_release
+     * synchronize_rcu() close wait with LIPC session open and initial queries.
+     * This runs only after launcher permission and lease checks succeed. */
+    struct sensor_probe_state sensor_state = {.ok = false, .automatic = false};
+    pthread_t sensor_thread;
+    bool sensor_async =
+        (pthread_create(&sensor_thread, NULL, sensor_probe_worker, &sensor_state) == 0);
+    bool sensor_joined = false;
+
     struct lipc_api api;
-    if (!lipc_open_session(&api)) return false;
+    if (!lipc_open_session(&api)) {
+        if (sensor_async) (void)pthread_join(sensor_thread, NULL);
+        return false;
+    }
 
     bool sleep_supported = false;
     if (observe_sleep) {
@@ -1289,7 +1313,14 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
         mode = lipc_read_mode(&api, deadline);
         if (!mode) break;
         if (!probe_native_framebuffer(&fb_before)) break;
-        if (!observe_native_portrait_sensor(&automatic)) break;
+        if (sensor_async) {
+            (void)pthread_join(sensor_thread, NULL);
+            sensor_joined = true;
+            if (!sensor_state.ok) break;
+            automatic = sensor_state.automatic;
+        } else {
+            if (!observe_native_portrait_sensor(&automatic)) break;
+        }
         if (automatic) {
             direction = lipc_read_direction(&api, profile, deadline);
             if (!direction) break;
@@ -1308,6 +1339,7 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
         observed_ok = true;
     } while (0);
 
+    if (sensor_async && !sensor_joined) (void)pthread_join(sensor_thread, NULL);
     lipc_close_session(&api);
     if (!observed_ok || !deadline_ok(deadline)) return false;
     if (!lease_still_valid(ctx, &initial)) return false;

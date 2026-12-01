@@ -917,6 +917,24 @@ if owned_pid "$AIDOKU_FAKE_WM" "$$"; then exit 4; fi
         self.stop_launcher()
         self.assert_recovered()
 
+    def test_stop_statusbar_stdout_avoids_redundant_status_poll(self) -> None:
+        self.shell(self.bin / "status", r'''
+printf '%s\n' "status:$1" >>"$AIDOKU_TEST_ROOT/operations"
+if [ "$(cat "$AIDOKU_TEST_ROOT/statusbar")" = running ]; then printf '%s\n' "statusbar start/running, process 123"; else printf '%s\n' "statusbar stop/waiting"; fi
+''')
+        self.shell(self.bin / "stop", r'''
+printf '%s\n' "stop:$1" >>"$AIDOKU_TEST_ROOT/operations"
+printf stopped >"$AIDOKU_TEST_ROOT/statusbar"
+printf '%s\n' "statusbar stop/waiting"
+''')
+        self.environment["AIDOKU_FAKE_EXIT_AFTER"] = "0.2"
+        self.start_launcher()
+        self.assertEqual(self.complete(), 0)
+        operations = self.operations.read_text().splitlines()
+        self.assertEqual(operations.count("status:statusbar"), 1, operations)
+        self.assertEqual(operations.count("stop:statusbar"), 1, operations)
+        self.assertEqual(operations.count("start:statusbar"), 1, operations)
+
     def test_preexisting_stopped_resources_are_not_started(self) -> None:
         self.statusbar.write_text("stopped")
         os.kill(self.wm.pid, signal.SIGSTOP)

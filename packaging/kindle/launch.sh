@@ -236,16 +236,21 @@ stop_native_read() {
         # Before setsid completes the gated wrapper has not started an IPC.
         kill -KILL "$NATIVE_READ_PID" 2>/dev/null || :
     fi
-    native_read_reap=50; native_read_reap_sleep=20000
+    native_read_reap=50; native_read_reap_sleep=20000; native_read_reap_fast=0
     if [ "${native_portrait_mode:-}" = native ]; then
-        native_read_reap=200; native_read_reap_sleep=5000
+        native_read_reap=200; native_read_reap_sleep=5000; native_read_reap_fast=10
     fi
     while native_read_is_owned && [ "$native_read_reap" -gt 0 ]; do
         case "$NATIVE_READ_STATE" in
             Z*|X*|'') break ;;
         esac
-        usleep "$native_read_reap_sleep"
-        native_read_reap=$((native_read_reap - 1))
+        if [ "$native_read_reap_fast" -gt 0 ]; then
+            usleep 1000
+            native_read_reap_fast=$((native_read_reap_fast - 1))
+        else
+            usleep "$native_read_reap_sleep"
+            native_read_reap=$((native_read_reap - 1))
+        fi
     done
     if [ -n "$NATIVE_READ_PID" ]; then
         native_read_final_state=''
@@ -288,7 +293,9 @@ startup_portrait_native() (
 )
 
 native_read_command() {
-    rm -f "$LOCK_DIR/native-read-output" "$LOCK_DIR/native-read-done" "$LOCK_DIR/native-read-done.pending" "$LOCK_DIR/native-read-command" "$LOCK_DIR/native-read-command.pending" "$LOCK_DIR/native-read-go" "$LOCK_DIR/native-read-go.pending" || return 1
+    if [ "$NATIVE_READ_SEQUENCE" -gt 0 ]; then
+        rm -f "$LOCK_DIR/native-read-output" "$LOCK_DIR/native-read-done" "$LOCK_DIR/native-read-done.pending" "$LOCK_DIR/native-read-command" "$LOCK_DIR/native-read-command.pending" "$LOCK_DIR/native-read-go" "$LOCK_DIR/native-read-go.pending" || return 1
+    fi
     NATIVE_READ_SEQUENCE=$((NATIVE_READ_SEQUENCE + 1))
     native_portrait_mode=''
     if [ "$1" = "$APP_DIR/aidoku" ] && [ "${2:-}" = --kindle ] && [ "${3:-}" = --device ] &&
@@ -366,14 +373,12 @@ start_legacy_native_read() {
 
 finish_native_read() {
     NATIVE_READ_BIRTH=''; NATIVE_READ_STATE=''
-    # Keep the same two-second sleep budget, with earlier completion detection.
-    native_read_checks=100; native_read_sleep=20000
-    if [ "${native_portrait_mode:-}" = native ]; then
-        native_read_checks=400; native_read_sleep=5000
-    fi
+    # Keep the same two-second sleep budget, with a 2 ms permission handshake
+    # and 5 ms completion polling while the native calibrator executes.
+    native_read_budget_ms=2000
     native_read_status=1
     native_read_released=0
-    while [ "$native_read_checks" -gt 0 ]; do
+    while [ "$native_read_budget_ms" -gt 0 ]; do
         if ! process_stat_fields "$NATIVE_READ_PID"; then break; fi
         set -- $process_fields
         [ "$#" -ge 20 ] || break
@@ -405,8 +410,16 @@ finish_native_read() {
                 break
             fi
         fi
-        native_read_checks=$((native_read_checks - 1))
-        usleep "$native_read_sleep"
+        if [ "${native_portrait_mode:-}" = native ]; then
+            if [ "$native_read_released" -eq 0 ]; then
+                native_read_step_ms=2; usleep 2000
+            else
+                native_read_step_ms=5; usleep 5000
+            fi
+        else
+            native_read_step_ms=20; usleep 20000
+        fi
+        native_read_budget_ms=$((native_read_budget_ms - native_read_step_ms))
     done
     stop_native_read
     return "$native_read_status"
@@ -547,9 +560,13 @@ take_display() {
     if command -v status >/dev/null 2>&1 && command -v stop >/dev/null 2>&1 && command -v start >/dev/null 2>&1; then
         case "$(status statusbar 2>/dev/null || :)" in
             *start/running*)
-                if stop statusbar >/dev/null 2>&1; then
+                if statusbar_stop_out=$(stop statusbar 2>/dev/null); then
                     STATUSBAR_STOPPED=1
-                    case "$(status statusbar 2>/dev/null || :)" in *stop/waiting*) STATUSBAR_QUIESCED=1 ;; esac
+                    case "$statusbar_stop_out" in
+                        *stop/waiting*) STATUSBAR_QUIESCED=1 ;;
+                        *)
+                            case "$(status statusbar 2>/dev/null || :)" in *stop/waiting*) STATUSBAR_QUIESCED=1 ;; esac ;;
+                    esac
                 fi ;;
         esac
     fi
@@ -663,14 +680,21 @@ start_observer() {
 }
 wait_for_observer() {
     launcher_diag_mark observer_wait_begin
-    observer_checks=100
-    while [ "$observer_checks" -gt 0 ]; do
+    observer_budget_ms=2000
+    observer_fast=15
+    while [ "$observer_budget_ms" -gt 0 ]; do
         owned_pid "$OBSERVER_PID" "$ROOT_PID" || fail 'Power event observation ended before startup.'
         if [ -f "$LOCK_DIR/observer-command" ] && [ ! -L "$LOCK_DIR/observer-command" ] &&
             { IFS= read -r observer_command && ! IFS= read -r extra && [ -z "$extra" ]; } 2>/dev/null <"$LOCK_DIR/observer-command" &&
             owned_pid "$observer_command" "$OBSERVER_PID"; then launcher_diag_mark observer_ready; return 0; fi
-        observer_checks=$((observer_checks - 1))
-        usleep 20000
+        if [ "$observer_fast" -gt 0 ]; then
+            observer_fast=$((observer_fast - 1))
+            observer_budget_ms=$((observer_budget_ms - 2))
+            usleep 2000
+        else
+            observer_budget_ms=$((observer_budget_ms - 20))
+            usleep 20000
+        fi
     done
     fail 'Power event observer ownership was not established before startup.'
 }
@@ -694,10 +718,12 @@ run_application() {
 }
 start_application() {
     APP_GENERATION=$((APP_GENERATION + 1)); APP_PID=''
-    if [ "$APP_GENERATION" -gt 1 ]; then LAUNCHER_DIAG_ENABLED=0; fi
-    clear_sleep_cover_records
-    rm -f "$LOCK_DIR/application-pid" "$LOCK_DIR/sleep-request" "$LOCK_DIR/sleep-ready" "$LOCK_DIR/resume-request" "$LOCK_DIR/resume-ready" "$LOCK_DIR/fallback-sleep" "$LOCK_DIR/ordinary-exit" "$LOCK_DIR/native-portrait-calibration" "$LOCK_DIR/native-portrait-calibration.pending" "$LOCK_DIR/resume-native-portrait-calibration" "$LOCK_DIR/resume-native-portrait-calibration.pending"
-    rm -f "$LOCK_DIR"/resume-native-portrait-calibration-*.pending
+    if [ "$APP_GENERATION" -gt 1 ]; then
+        LAUNCHER_DIAG_ENABLED=0
+        clear_sleep_cover_records
+        rm -f "$LOCK_DIR/application-pid" "$LOCK_DIR/sleep-request" "$LOCK_DIR/sleep-ready" "$LOCK_DIR/resume-request" "$LOCK_DIR/resume-ready" "$LOCK_DIR/fallback-sleep" "$LOCK_DIR/ordinary-exit" "$LOCK_DIR/native-portrait-calibration" "$LOCK_DIR/native-portrait-calibration.pending" "$LOCK_DIR/resume-native-portrait-calibration" "$LOCK_DIR/resume-native-portrait-calibration.pending"
+        rm -f "$LOCK_DIR"/resume-native-portrait-calibration-*.pending
+    fi
     write_record generation "$APP_GENERATION:$NONCE"
     AIDOKU_LAUNCH_GENERATION=$APP_GENERATION; export AIDOKU_LAUNCH_GENERATION
     set_phase starting
@@ -941,7 +967,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 command -v lipc-wait-event >/dev/null 2>&1 || fail 'Power-event observation is required.'
 command -v setsid >/dev/null 2>&1 && command -v usleep >/dev/null 2>&1 || fail 'A bounded private native-reader group is required.'
-NONCE=$(tr -d '\n-' </proc/sys/kernel/random/uuid)
+IFS= read -r nonce_raw </proc/sys/kernel/random/uuid
+NONCE=''
+while :; do
+    case "$nonce_raw" in
+        *-*) NONCE=$NONCE${nonce_raw%%-*}; nonce_raw=${nonce_raw#*-} ;;
+        *) NONCE=$NONCE$nonce_raw; break ;;
+    esac
+done
 case "$NONCE" in ''|*[!0-9a-fA-F]*) fail 'The launcher nonce is invalid.' ;; esac
 [ "${#NONCE}" -eq 32 ] || fail 'The launcher nonce has an invalid length.'
 AIDOKU_LAUNCHER_DIR=$LOCK_DIR; AIDOKU_LAUNCH_NONCE=$NONCE

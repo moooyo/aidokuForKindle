@@ -64,6 +64,11 @@ static bool read_file_trimmed(const char *leaf, char *buf, size_t cap) {
 
 void *LipcOpenNoName(void) {
     record_event("lipc_open");
+    char delay[32] = {0};
+    if (read_file_trimmed("lipc_open_delay_ms", delay, sizeof(delay))) {
+        unsigned ms = (unsigned)strtoul(delay, NULL, 10);
+        if (ms > 0) usleep(ms * 1000);
+    }
     char mode[64] = {0};
     if (read_file_trimmed("mode", mode, sizeof(mode))) {
         if (strcmp(mode, "hang") == 0) {
@@ -157,6 +162,11 @@ int aidoku_test_fb_probe(struct fb_var_screeninfo *var, struct fb_fix_screeninfo
 
 int aidoku_test_sensor_observe(bool *automatic) {
     record_event("sensor_observe");
+    char delay[32] = {0};
+    if (read_file_trimmed("sensor_delay_ms", delay, sizeof(delay))) {
+        unsigned ms = (unsigned)strtoul(delay, NULL, 10);
+        if (ms > 0) usleep(ms * 1000);
+    }
     char val[64] = {0};
     if (read_file_trimmed("sensor", val, sizeof(val))) {
         if (strcmp(val, "error") == 0) return -1;
@@ -209,9 +219,9 @@ class StartupPortraitSupervisorTests(unittest.TestCase):
         subprocess.run(['cc', '-shared', '-fPIC', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                         str(mock_src), '-o', str(cls.mock_lib)], check=True)
         subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-DAIDOKU_STARTUP_PORTRAIT_TEST', str(SOURCE), '-ldl', '-o', str(cls.binary)], check=True)
+                        '-DAIDOKU_STARTUP_PORTRAIT_TEST', str(SOURCE), '-ldl', '-pthread', '-o', str(cls.binary)], check=True)
         subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        str(SOURCE), '-ldl', '-o', str(cls.prod_binary)], check=True)
+                        str(SOURCE), '-ldl', '-pthread', '-o', str(cls.prod_binary)], check=True)
         libc = ctypes.CDLL(None, use_errno=True)
         previous = ctypes.c_int()
         # Adopt and reap orphaned fixture descendants when simulating parent loss.
@@ -374,6 +384,17 @@ class StartupPortraitSupervisorTests(unittest.TestCase):
         record = json.loads(self.calibration.read_text())
         self.assertEqual(record['native_direction'], 'FIXED')
         self.assertNotIn('lipc:com.lab126.winmgr/accelerometer', self.events.read_text())
+
+    def test_sensor_probe_overlaps_lipc_open(self):
+        (self.root / 'lipc_open_delay_ms').write_text('150')
+        (self.root / 'sensor_delay_ms').write_text('150')
+        worker = self.launch(caps=True, profile='scribe')
+        self.gate(worker)
+        started = time.monotonic()
+        eventually(self.done.is_file)
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        self.assertTrue(self.was_success())
+        self.assertLess(elapsed_ms, 260.0, f'Expected concurrent sensor+LIPC overlap, took {elapsed_ms:.1f}ms')
 
     def test_changing_power_mode_direction_or_framebuffer_is_rejected(self):
         cases = [
