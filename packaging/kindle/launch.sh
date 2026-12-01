@@ -723,10 +723,15 @@ start_application() {
         clear_sleep_cover_records
         rm -f "$LOCK_DIR/application-pid" "$LOCK_DIR/sleep-request" "$LOCK_DIR/sleep-ready" "$LOCK_DIR/resume-request" "$LOCK_DIR/resume-ready" "$LOCK_DIR/fallback-sleep" "$LOCK_DIR/ordinary-exit" "$LOCK_DIR/native-portrait-calibration" "$LOCK_DIR/native-portrait-calibration.pending" "$LOCK_DIR/resume-native-portrait-calibration" "$LOCK_DIR/resume-native-portrait-calibration.pending"
         rm -f "$LOCK_DIR"/resume-native-portrait-calibration-*.pending
+        write_record generation "$APP_GENERATION:$NONCE"
+        AIDOKU_LAUNCH_GENERATION=$APP_GENERATION; export AIDOKU_LAUNCH_GENERATION
+        set_phase starting
+    else
+        printf '%s\n' "$APP_GENERATION:$NONCE" >"$LOCK_DIR/generation"
+        AIDOKU_LAUNCH_GENERATION=$APP_GENERATION; export AIDOKU_LAUNCH_GENERATION
+        APP_PHASE=starting
+        printf '%s\n' "$APP_PHASE" >"$LOCK_DIR/phase"
     fi
-    write_record generation "$APP_GENERATION:$NONCE"
-    AIDOKU_LAUNCH_GENERATION=$APP_GENERATION; export AIDOKU_LAUNCH_GENERATION
-    set_phase starting
     # Every ELF generation has its own native WM/GETVAR anchor. The bounded
     # reader publishes its typed private record before awesome is stopped.
     if [ "$DISPLAY_OWNED" -eq 1 ]; then release_display 0; fi
@@ -983,7 +988,8 @@ mkfifo "$LOCK_DIR/power-events"
 # Keep both ends open so transitions cannot drop queued wake or exit events.
 exec 3<>"$LOCK_DIR/power-events"; EVENT_FD_OPEN=1
 start_observer
-write_record nonce "$NONCE"; write_record epoch 0
+printf '%s\n' "$NONCE" >"$LOCK_DIR/nonce"
+printf '%s\n' 0 >"$LOCK_DIR/epoch"
 start_application 0
 
 while IFS= read -r event <&3; do

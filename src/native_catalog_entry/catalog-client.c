@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -67,7 +68,7 @@ static bool wait_for(int descriptor, short events) {
 }
 
 static bool load_api(void) {
-    void *library = dlopen(CATALOG_JSON_LIBRARY, RTLD_NOW | RTLD_LOCAL);
+    void *library = dlopen(CATALOG_JSON_LIBRARY, RTLD_LAZY | RTLD_LOCAL);
     if (!library) { failure = "json-library"; return false; }
 #define JSON_SYMBOL(field, name) do { \
     *(void **)(&json.field) = dlsym(library, name); \
@@ -84,7 +85,7 @@ static bool load_api(void) {
     JSON_SYMBOL(is_array, "cJSON_IsArray");
     JSON_SYMBOL(is_true, "cJSON_IsTrue");
 #undef JSON_SYMBOL
-    library = dlopen(CATALOG_UTILS_LIBRARY, RTLD_NOW | RTLD_LOCAL);
+    library = dlopen(CATALOG_UTILS_LIBRARY, RTLD_LAZY | RTLD_LOCAL);
     if (!library) { failure = "token-library"; return false; }
     char *(*read_token)(void) = NULL;
     *(void **)(&read_token) = dlsym(library, "get_lab126_session_token");
@@ -125,15 +126,18 @@ static json_value *post(const char *path, const char *body) {
         socklen_t size = sizeof(error);
         if (getsockopt(descriptor, SOL_SOCKET, SO_ERROR, &error, &size) != 0 || error) goto failed;
     }
-    char header[1024];
-    int header_size = snprintf(header, sizeof(header),
+    int one = 1;
+    (void)setsockopt(descriptor, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    size_t body_len = strlen(body);
+    char request[1536];
+    int request_size = snprintf(request, sizeof(request),
         "POST %s HTTP/1.0\r\nHost: localhost:%d\r\nAuthToken: %s\r\n"
-        "Content-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n",
-        path, CATALOG_PORT, token, strlen(body));
-    if (header_size <= 0 || (size_t)header_size >= sizeof(header) ||
-        !send_all(descriptor, header, (size_t)header_size) ||
-        !send_all(descriptor, body, strlen(body))) goto failed;
-    memset(header, 0, sizeof(header));
+        "Content-Type: application/json\r\nConnection: close\r\nContent-Length: %zu\r\n\r\n%s",
+        path, CATALOG_PORT, token, body_len, body);
+    bool sent_ok = request_size > 0 && (size_t)request_size < sizeof(request) &&
+        send_all(descriptor, request, (size_t)request_size);
+    memset(request, 0, sizeof(request));
+    if (!sent_ok) goto failed;
 
     char response[RESPONSE_LIMIT + 1];
     size_t used = 0;

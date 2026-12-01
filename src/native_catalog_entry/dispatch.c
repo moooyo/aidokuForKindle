@@ -15,7 +15,7 @@ static int qualify_file(const char *path,const char *expected,char identity[192]
     struct stat before,after;
     if (fstat(descriptor,&before)!=0 || !S_ISREG(before.st_mode) || before.st_size<=0 || before.st_size>1024*1024) { close(descriptor);return 0; }
     struct entry_sha256 hash;entry_sha256_init(&hash);
-    unsigned char buffer[8192];
+    unsigned char buffer[65536];
     for (;;) {
         ssize_t size=read(descriptor,buffer,sizeof(buffer));
         if (size<0 && errno==EINTR) continue;

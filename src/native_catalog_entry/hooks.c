@@ -128,7 +128,7 @@ static bool run_catalog_client(void) {
         }
         unsigned long long current = monotonic_ms();
         if (!current || current - started >= 1200) break;
-        struct timespec pause = { .tv_sec = 0, .tv_nsec = 5000000 };
+        struct timespec pause = { .tv_sec = 0, .tv_nsec = released ? 2000000 : 1000000 };
         nanosleep(&pause, NULL);
     }
     close(gate[0]);
