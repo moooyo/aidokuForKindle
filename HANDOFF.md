@@ -2,6 +2,18 @@
 
 ## Start here: 2026-12-01 (Asia/Shanghai)
 
+**I/O-wait channel: standalone Scribe positive control passed.** The original
+sampler recorded **243.089 ms** for one deliberately delayed FUSE page read,
+matching `sched_stat_iowait` exactly. The same reader's ordinary sleep accrued
+about **240.134 ms** of CFS sleep and **zero** I/O wait. The [closed control and
+reproduction steps](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#io-wait-positive-control)
+cover only the isolated Scribe 5.20.1 kernel accounting path, not physical
+storage. Trace and FUSE mounts were removed, the scheduler setting was restored
+and the private guest stopped. No app, physical card or device lease was used.
+The 20 ms same-frame edge cap did not change; the v2 refusal below still stands.
+The physical 210.440 ms is not apportioned. The next timing step, if pursued,
+is a lower-overhead sampler on an actual Library frame in the isolated guest.
+
 **First Library scheduler probe v2: closeout verified, timing refused.** The
 [isolated qualification](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#revised-probe-qualification-december-1)
 used one Scribe boot. The 21 host checks and five stock ash replays passed;

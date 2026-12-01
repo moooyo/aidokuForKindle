@@ -1,0 +1,65 @@
+{
+  "date_asia_shanghai": "2026-12-01",
+  "host": "test-env",
+  "source": "44b7086",
+  "scope": "Standalone original sampler I/O-channel control, not an Aidoku launch or physical timing",
+  "profile": "scribe",
+  "firmware": "5.20.1",
+  "kernel_release": "4.9.77-lab126",
+  "isolated_copy_on_write_guest_disk": true,
+  "unchanged_draw_sampler_bytes": true,
+  "arm_release_build_passed": true,
+  "host_tests_passed": 28,
+  "positive_control": "Page-cache read of one page whose pending FUSE reply is deliberately delayed",
+  "negative_control": "Ordinary timed sleep on the same thread",
+  "planned_fuse_reply_delay_ms": 240,
+  "trace_entries_and_written": [8, 8],
+  "existing_edge_admission_limit_ns": 20000000,
+  "measurements": {
+    "verified_file_bytes": 4096,
+    "fuse_request_to_reply_trace_us": 242882,
+    "controls": {
+      "sleep": {
+        "wall_ns": 241996385,
+        "envelope_over_draw_ns": 3668769,
+        "scheduler_deltas_ns": {"ready_ns": 0, "sleep_ns": 240134462, "io_ns": 0},
+        "io_flagged_blocks": 0,
+        "io_trace_events": 0,
+        "io_trace_ns": 0,
+        "render_estimates_ns": {
+          "runnable_queue": [0, 0],
+          "cfs_accounted_sleep": [236465693, 240134462],
+          "kernel_io_wait": [0, 0],
+          "cfs_accounted_non_io_sleep": [236465693, 240134462]
+        }
+      },
+      "fuse": {
+        "wall_ns": 245269770,
+        "envelope_over_draw_ns": 1160461,
+        "scheduler_deltas_ns": {"ready_ns": 1213001, "sleep_ns": 243089462, "io_ns": 243089462},
+        "io_flagged_blocks": 1,
+        "io_trace_events": 1,
+        "io_trace_ns": 243089462,
+        "render_estimates_ns": {
+          "runnable_queue": [52540, 1213001],
+          "cfs_accounted_sleep": [241929001, 243089462],
+          "kernel_io_wait": [241929001, 243089462],
+          "cfs_accounted_non_io_sleep": [0, 1160461]
+        }
+      }
+    }
+  },
+  "earlier_attempts": [
+    {"route": "virtual MMC throttle", "refusal": "block backend name supplied as a qdev ID; no measured read", "private_qmp_quit_verified": true},
+    {"route": "direct file reads", "refusal": "verified file bytes but insufficient backend read evidence and no I/O-wait event", "private_qmp_quit_verified": true},
+    {"route": "delayed FUSE page", "refusal": "matching I/O event and sampler delta but unsuccessful full fixture cleanup", "private_qmp_quit_verified": true}
+  ],
+  "final_trace_independently_replayed": true,
+  "final_private_mounts_and_fixture_removed": true,
+  "final_scheduler_setting_restored_and_verified": true,
+  "final_private_qmp_quit_verified": true,
+  "physical_access": false,
+  "physical_lease_acquired": false,
+  "new_accepted_library_frames": 0,
+  "historical_physical_residual_attributed": false
+}

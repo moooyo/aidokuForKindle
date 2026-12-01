@@ -275,6 +275,82 @@ replacement run was opened, and no physical work was dispatched. Before any
 future physical diagnostic, qualify a lower-overhead sampler on isolated
 firmware without changing the existing admission limit.
 
+### I/O-wait positive control
+
+The timed sleep and same-core contention controls do not test whether the
+sampler's I/O counter can advance. The separate
+[page-read control](tools/draw_wait_io_control.rs) compiles the **unchanged**
+[draw sampler](tools/draw_wait_probe.rs) into a small ARM executable. It uses
+one private, one-page FUSE file: prefetch asks the kernel to read it in the
+background, then the foreground reader demands that same page while the
+server has not replied. The server waits 240 ms before completing the request;
+the consumer verifies every byte. No Aidoku app or stock card is opened. The
+[runner](tools/run_draw_wait_io_control.py) boots the same 5.20.1 Scribe firmware
+with a disposable copy-on-write disk and removes the FUSE and tracing mounts.
+It does not alter the kernel, a shared disk or cache settings.
+
+A fresh tracefs instance enables `sched_blocked_reason` and
+`sched_stat_iowait` for the one reader thread. A successful read alone is
+not a positive control: a wait must be marked `iowait=1` after the server
+starts completing the held request, and the sum of those thread-specific
+I/O-delay events must equal the sampler's `iowait_sum` delta. Both paths use
+the kernel's scheduler accounting; this is an independent capture, not an
+independent timebase or an eMMC service-time measurement. The same-thread
+sleep must show accounted sleep and no I/O event. Missing or truncated events,
+an always-zero I/O path, mismatched totals and a capture that exceeds the
+existing 20 ms edge cap are refused. Trace collection is not enabled for real
+draws.
+
+The initial virtual-MMC attempt failed admission before any measured read:
+QMP distinguishes a drive backend name from a qdev ID. After correcting that
+name, a separate `O_DIRECT` visit returned its 512 KiB fixture but did not
+produce a thread-specific I/O-wait event or meet the separate block-backend
+read admission. Do not equate opening an `O_DIRECT` file with observing an
+I/O sleep. The first FUSE visit produced a matching event and counter but
+failed full temporary-directory cleanup, so it is not the final qualified
+control. All three guests were stopped via QMP and ran on disposable overlays.
+
+The final closed [Scribe control](evidence/first-library-draw-iowait-control-20261201.json)
+verified the 4 KiB page. The trace showed **242.882 ms** between receiving
+and starting to reply to its request. The reader had one `iowait=1` block;
+`sched_stat_iowait` and the sampler both recorded **243.089462 ms**. Its
+sampling envelope exceeded the control window by **1.160461 ms**. The same
+thread's timed sleep produced **240.134462 ms** of CFS-accounted sleep,
+**0 ms** of I/O wait and no I/O event. The 28 host checks (seven control,
+13 scheduler-analyzer, six same-frame and two Rust parser checks) passed.
+The final trace was independently replayed and the old workspace refused
+reuse. The private mounts and files were removed, the scheduler setting
+was restored and read back, and the guest was stopped via QMP.
+
+This qualifies a nonzero response for one known page-wait path on the guest.
+It does not prove that the probe captures every kind of storage or off-CPU
+wait, that a future zero rules out I/O, or where the physical 210.440 ms went.
+It is not a new Library frame, does not alter the previous v2 timing refusal,
+and does not authorize or qualify a physical run.
+
+To reproduce this standalone control only, create a mode-0700
+`/root/aidoku-io-wait.XXXXXXXX` workspace on `test-env`. Copy the tracked review
+tools into `tooling/` and create `crate/src/`. Stage `draw_wait_io_control.rs` as
+`crate/src/main.rs`, with the unchanged `draw_wait_probe.rs` beside it. The
+private crate has edition 2024, package name `aidoku-iowait`, version `0.0.0`
+and the project's locked `libc = "=0.2.191"` dependency. The runner must be run
+outside the build jail so it can acquire the existing emulator-only lock.
+
+```sh
+/opt/kindle-toolchain/ubuntu-run --build "$work" sh -ec '
+  cd /work/crate
+  cargo generate-lockfile --offline
+  cargo zigbuild --offline --locked --release --target armv7-unknown-linux-musleabihf -j6
+  install -m 700 /work/target/armv7-unknown-linux-musleabihf/release/aidoku-iowait /work/aidoku-iowait
+'
+python3 -B "$work/tooling/test_draw_wait_io_control.py"
+python3 -B "$work/tooling/run_draw_wait_io_control.py" "$work"
+```
+
+Require the same boot, the unchanged sampler, a matching complete event
+capture, the restored scheduler setting, both private mounts removed, and
+verified QMP shutdown. Never run this FUSE fixture on physical hardware.
+
 ### Reproduce off-device
 
 Use `test-env` and a new private `/root/aidoku-first-draw-wait.*` workspace.
