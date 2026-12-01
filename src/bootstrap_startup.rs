@@ -247,12 +247,19 @@ impl Startup {
     }
 
     fn prime_available_fonts(&mut self, ui: &AppWindow, allowed: impl Fn() -> bool) -> Result<()> {
-        if self.cancelled.load(Ordering::Acquire) || !allowed() {
-            return Ok(());
-        }
-        self.collect_preparation()?;
-        while !self.fonts_registered && self.fonts.can_register_next() && allowed() {
-            self.register_next_font(ui)?;
+        while !self.fonts_registered && !self.cancelled.load(Ordering::Acquire) && allowed() {
+            self.collect_preparation()?;
+            while !self.fonts_registered && self.fonts.can_register_next() && allowed() {
+                self.register_next_font(ui)?;
+            }
+            if self.fonts_registered || !self.workers_started || !allowed() {
+                break;
+            }
+            match self.receiver.recv_timeout(Duration::from_millis(5)) {
+                Ok(event) => self.accept_event(event)?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
         if self.fonts_registered {
             aidoku_kindle::reader_timing::mark("startup_fence_fonts_ready");
@@ -260,17 +267,22 @@ impl Startup {
         Ok(())
     }
 
+    fn accept_event(&mut self, event: StartupEvent) -> Result<()> {
+        match event {
+            StartupEvent::Font(font) => self.fonts.accept(font)?,
+            StartupEvent::State(prepared) => {
+                self.prepared = Some(prepared);
+                #[cfg(feature = "startup-stage-diagnostics")]
+                startup_transition(StartupTransition::MetadataReceived);
+            }
+            StartupEvent::Failed(error) => return Err(anyhow!(error)),
+        }
+        Ok(())
+    }
+
     fn collect_preparation(&mut self) -> Result<()> {
         while let Ok(event) = self.receiver.try_recv() {
-            match event {
-                StartupEvent::Font(font) => self.fonts.accept(font)?,
-                StartupEvent::State(prepared) => {
-                    self.prepared = Some(prepared);
-                    #[cfg(feature = "startup-stage-diagnostics")]
-                    startup_transition(StartupTransition::MetadataReceived);
-                }
-                StartupEvent::Failed(error) => return Err(anyhow!(error)),
-            }
+            self.accept_event(event)?;
         }
         Ok(())
     }
@@ -326,8 +338,9 @@ impl Startup {
                 return Ok(false);
             }
         }
-        let attached = application.borrow().clone();
-        if attached.is_none() {
+        let app = if let Some(app) = application.borrow().clone() {
+            app
+        } else {
             let Some(prepared) = self.prepared.take() else {
                 ui.global::<State>().set_startup_stage(1);
                 self.update_activity(ui, platform);
@@ -339,14 +352,16 @@ impl Startup {
             #[cfg(feature = "startup-stage-diagnostics")]
             startup_transition(StartupTransition::AttachEnter);
             let app = App::attach_prepared(ui, prepared, platform.clone())?;
-            *application.borrow_mut() = Some(app);
+            *application.borrow_mut() = Some(app.clone());
             #[cfg(feature = "startup-stage-diagnostics")]
             startup_transition(StartupTransition::AttachExit);
             aidoku_kindle::reader_timing::mark("application_attached");
-            self.schedule();
-            return Ok(false);
-        }
-        let app = attached.expect("The startup application is attached");
+            if !platform.is_kindle() || !crate::bootstrap_lifecycle::startup_speculation_allowed() {
+                self.schedule();
+                return Ok(false);
+            }
+            app
+        };
         if !app.borrow_mut().advance_startup()? {
             self.schedule();
             return Ok(false);

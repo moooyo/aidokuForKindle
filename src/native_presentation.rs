@@ -14,7 +14,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use slint_backend_kindle::{
-    NativeFramebufferObservation, NativePortraitOrientation, NativePortraitSensorObservation,
+    NativeFramebufferObservation, NativePortraitOrientation, NativePortraitSensorHandle,
+    NativePortraitSensorObservation,
 };
 
 use crate::platform::DeviceProfile;
@@ -137,6 +138,8 @@ pub struct NativePortraitObservation {
     pub holding: NativePortraitOrientation,
     pub scanout: NativePortraitOrientation,
     pub framebuffer: NativeFramebufferObservation,
+    /// Validated open descriptor handed to the event loop to avoid a startup close/reopen RCU stall.
+    pub sensor: Option<NativePortraitSensorHandle>,
 }
 
 #[derive(Clone)]
@@ -225,13 +228,17 @@ impl NativePresentationContext {
         )?;
         // Recognized non-pose samples retain automatic observation. Their
         // holding fallback is this transaction's fresh calibrated scanout.
-        let (holding, holding_from_sensor) = match self.startup.native_direction {
-            NativeDirection::Fixed => (NativePortraitOrientation::Up, false),
-            _ => resolve_current_holding(
-                scanout,
-                slint_backend_kindle::observe_native_portrait_sensor()
-                    .context("Observe the current trusted native portrait sensor")?,
-            )?,
+        let (holding, holding_from_sensor, sensor) = match self.startup.native_direction {
+            NativeDirection::Fixed => (NativePortraitOrientation::Up, false, None),
+            _ => {
+                let (observation, handle) =
+                    slint_backend_kindle::observe_native_portrait_sensor_retained()
+                        .context("Observe the current trusted native portrait sensor")?
+                        .context("The calibrated portrait sensor is unavailable")?;
+                let (holding, holding_from_sensor) =
+                    resolve_current_holding(scanout, Some(observation))?;
+                (holding, holding_from_sensor, Some(handle))
+            }
         };
         self.ensure_startup_current()?;
         if let Some(value) = epoch {
@@ -252,6 +259,7 @@ impl NativePresentationContext {
             holding,
             scanout,
             framebuffer,
+            sensor,
         })
     }
 

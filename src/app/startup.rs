@@ -261,15 +261,26 @@ impl App {
     }
 
     /// Coalesce cheap stages, yielding after a slow stage or blocked lifecycle.
-    /// The budget is checked between stages; an individual stage is not preempted.
+    /// On the normal Library startup route, finish the cheap post-view stages
+    /// in the same turn so the event loop never submits a redundant loading
+    /// frame before switching out of boot mode.
     pub fn advance_startup(&mut self) -> Result<bool> {
         let started = Instant::now();
+        let coalesce_library_tail = !self.options.resume && self.route == "library";
         loop {
             let previous = self.startup_stage;
             if self.advance_startup_stage()? {
                 return Ok(true);
             }
-            if self.startup_stage == previous || started.elapsed() >= Duration::from_millis(4) {
+            if self.startup_stage == previous {
+                return Ok(false);
+            }
+            let in_library_tail = coalesce_library_tail
+                && matches!(
+                    self.startup_stage,
+                    Some(AttachStage::Settings | AttachStage::Covers | AttachStage::Ready)
+                );
+            if !in_library_tail && started.elapsed() >= Duration::from_millis(4) {
                 return Ok(false);
             }
         }

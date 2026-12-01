@@ -4601,6 +4601,7 @@ impl App {
 
     fn save_preferences_with_render(&mut self, render_images: bool) -> Result<()> {
         self.store.save_preferences(&self.prefs)?;
+        crate::startup_style::save(&self.data_dir, &self.prefs.language, self.prefs.night_mode);
         self.platform.apply_preferences(&self.prefs)?;
         self.sync_runtime_geometry()?;
         let effective = self.effective_reader_preferences();

@@ -254,6 +254,7 @@ pub struct Platform {
     startup_toolbar: RefCell<StartupToolbar>,
     startup_render_pending: Cell<bool>,
     applied_lighting: Cell<Option<(u8, u8)>>,
+    deferred_startup_lighting: Cell<Option<(u8, u8)>>,
     scene_inverted: Cell<bool>,
     reader_hardware_y4_requested: Cell<bool>,
     reader_display: Cell<Option<crate::display::DisplayMode>>,
@@ -301,6 +302,7 @@ impl Platform {
             startup_toolbar: RefCell::new(StartupToolbar::default()),
             startup_render_pending: Cell::new(false),
             applied_lighting: Cell::new(None),
+            deferred_startup_lighting: Cell::new(None),
             scene_inverted: Cell::new(false),
             reader_hardware_y4_requested: Cell::new(false),
             reader_display: Cell::new(None),
@@ -581,6 +583,7 @@ impl Platform {
 
     pub fn begin_suspend(&self) -> Result<()> {
         self.sleep_requested.set(true);
+        self.deferred_startup_lighting.set(None);
         self.startup_toolbar.borrow_mut().retire();
         if let Some(worker) = self.device_policies.borrow().as_ref() {
             worker.pause();
@@ -715,10 +718,11 @@ impl Platform {
                     .as_ref()
                     .context("The native backend is not installed")?
                     .lifecycle_handle()
-                    .set_native_framebuffer_portrait_calibration(
+                    .set_native_framebuffer_portrait_calibration_with_sensor(
                         observed.holding,
                         observed.scanout,
                         observed.framebuffer,
+                        observed.sensor,
                     )?;
             }
         }
@@ -792,10 +796,11 @@ impl Platform {
                 {
                     backend
                         .lifecycle_handle()
-                        .set_native_framebuffer_portrait_calibration(
+                        .set_native_framebuffer_portrait_calibration_with_sensor(
                             observed.holding,
                             observed.scanout,
                             observed.framebuffer,
+                            observed.sensor,
                         )?;
                 }
                 if crate::reader_timing::enabled() {
@@ -1137,6 +1142,14 @@ impl Platform {
         let brightness = preferences.brightness.min(24);
         let warmth = preferences.warmth.min(24);
         let previous = self.applied_lighting.get();
+        if self.startup_render_pending.get() && previous.is_none() {
+            // Apply initial frontlight/warmth right after the first Library
+            // frame submits so the LIPC helper subprocess does not stall draw.
+            self.deferred_startup_lighting
+                .set(Some((brightness, warmth)));
+            return Ok(());
+        }
+        self.deferred_startup_lighting.set(None);
         set_lighting(
             (self.profile.has_frontlight() && previous.map(|value| value.0) != Some(brightness))
                 .then_some(brightness),
@@ -1145,6 +1158,27 @@ impl Platform {
         )?;
         self.applied_lighting.set(Some((brightness, warmth)));
         Ok(())
+    }
+
+    /// Apply any startup lighting deferred across the first Library submission.
+    pub fn flush_deferred_startup_lighting(&self) {
+        let Some((brightness, warmth)) = self.deferred_startup_lighting.take() else {
+            return;
+        };
+        if !self.kindle || self.sleep_requested.get() {
+            return;
+        }
+        let previous = self.applied_lighting.get();
+        let next_brightness =
+            (self.profile.has_frontlight() && previous.map(|value| value.0) != Some(brightness))
+                .then_some(brightness);
+        let next_warmth =
+            (self.profile.has_warmth() && previous.map(|value| value.1) != Some(warmth))
+                .then_some(warmth);
+        match set_lighting(next_brightness, next_warmth) {
+            Ok(()) => self.applied_lighting.set(Some((brightness, warmth))),
+            Err(error) => eprintln!("aidoku: deferred startup lighting failed: {error:#}"),
+        }
     }
 
     /// Input hot path: only atomics and a bounded nonblocking notification.
@@ -2350,6 +2384,23 @@ mod tests {
         let refreshed = platform.status();
         assert_eq!((refreshed.brightness, refreshed.warmth), (15, 6));
         assert_eq!(platform.cached_status(), refreshed);
+    }
+
+    #[test]
+    fn deferred_startup_lighting_clears_on_suspend_and_skips_desktop() {
+        let platform = Platform::new(DeviceProfile::Scribe, false).unwrap();
+        platform.set_startup_render_priority(true);
+        platform
+            .apply_preferences(&Preferences {
+                brightness: 12,
+                warmth: 8,
+                ..Preferences::default()
+            })
+            .unwrap();
+        assert!(platform.deferred_startup_lighting.get().is_none());
+        platform.deferred_startup_lighting.set(Some((12, 8)));
+        platform.begin_suspend().unwrap();
+        assert!(platform.deferred_startup_lighting.get().is_none());
     }
 
     #[cfg(all(feature = "kindle", target_os = "linux"))]

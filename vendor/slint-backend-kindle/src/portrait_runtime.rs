@@ -1,5 +1,6 @@
 //! Event-driven portrait observation owned exclusively by the platform loop.
 
+use std::fs::File;
 use std::io;
 
 use crate::framebuffer::Framebuffer;
@@ -79,24 +80,34 @@ impl LivePortrait {
     }
 
     /// Open only once per active ownership generation; absence is explicit.
-    pub(crate) fn ensure_observer(&mut self) -> io::Result<bool> {
+    pub(crate) fn ensure_observer(&mut self, retained_sensor: Option<File>) -> io::Result<bool> {
         if self.paused || self.binding.is_none() || self.observer_attempted {
             return Ok(false);
         }
         self.observer_attempted = true;
         self.observer_generation = self.observer_generation.wrapping_add(1);
-        let observer = match NativePortraitObserver::open() {
-            Ok(Some(observer)) => observer,
-            Ok(None) => {
-                self.source_failed = true;
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "the calibrated portrait sensor is unavailable",
-                ));
+        let observer = if let Some(file) = retained_sensor {
+            match NativePortraitObserver::from_file(file) {
+                Ok(observer) => observer,
+                Err(error) => {
+                    self.source_failed = true;
+                    return Err(error);
+                }
             }
-            Err(error) => {
-                self.source_failed = true;
-                return Err(error);
+        } else {
+            match NativePortraitObserver::open() {
+                Ok(Some(observer)) => observer,
+                Ok(None) => {
+                    self.source_failed = true;
+                    return Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "the calibrated portrait sensor is unavailable",
+                    ));
+                }
+                Err(error) => {
+                    self.source_failed = true;
+                    return Err(error);
+                }
             }
         };
         if let Some(holding) = observer.current_pose() {

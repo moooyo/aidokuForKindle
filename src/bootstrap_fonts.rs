@@ -113,6 +113,7 @@ impl Fonts {
             deliver(face)?;
         }
         aidoku_kindle::reader_timing::mark("fonts_loaded");
+        prefault_primary_library_fonts(cancelled);
         Ok(())
     }
 
@@ -185,6 +186,38 @@ fn register_face(bytes: FontBytes, family: &str, weight: f32) -> Result<()> {
         "Bundled font did not register as {family} weight {weight}"
     );
     Ok(())
+}
+
+/// Hint the kernel to page in the primary Library UI font slices asynchronously
+/// while the initial loading frame settles, reducing major page faults in the
+/// first Library draw without blocking cancellation.
+fn prefault_primary_library_fonts(cancelled: &AtomicBool) {
+    #[cfg(target_os = "linux")]
+    {
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if page_size <= 0 {
+            return;
+        }
+        let page_size = page_size as usize;
+        for (family, _, bytes) in BUNDLED_FONTS {
+            if cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            if *family == "Noto Serif CJK SC" || bytes.is_empty() {
+                continue;
+            }
+            let start = bytes.as_ptr() as usize;
+            let aligned = start & !(page_size - 1);
+            let len = bytes.len() + (start - aligned);
+            // SAFETY: `bytes` points into immutable static ELF rodata that stays
+            // mapped for the process lifetime; MADV_WILLNEED is a read-only hint.
+            unsafe {
+                let _ = libc::madvise(aligned as *mut libc::c_void, len, libc::MADV_WILLNEED);
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cancelled;
 }
 
 #[cfg(test)]

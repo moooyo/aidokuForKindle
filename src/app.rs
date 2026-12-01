@@ -1802,6 +1802,7 @@ impl App {
             let _ = self.save_reader_progress();
             let _ = self.checkpoint_navigation(true);
             let _ = self.store.save_preferences(&self.prefs);
+            crate::startup_style::save(&self.data_dir, &self.prefs.language, self.prefs.night_mode);
         }
         self.downloads.shutdown();
         self.pairing = None;

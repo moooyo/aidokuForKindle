@@ -23,6 +23,7 @@ pub mod render_cache;
 pub mod resident;
 pub mod sources;
 pub mod startup_options;
+pub mod startup_style;
 pub mod store;
 pub mod tracking;
 

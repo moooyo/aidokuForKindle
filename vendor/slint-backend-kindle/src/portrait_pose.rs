@@ -272,6 +272,22 @@ pub fn read_native_portrait_pose() -> io::Result<Option<NativePortraitOrientatio
     normalize_pose(&name, query_native_portrait_value(file.as_raw_fd())?)
 }
 
+/// Validated open descriptor for the unique recognized portrait sensor.
+pub struct NativePortraitSensorHandle {
+    file: File,
+}
+
+impl NativePortraitSensorHandle {
+    pub(crate) fn into_file(self) -> File {
+        self.file
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_file(file: File) -> Self {
+        Self { file }
+    }
+}
+
 /// Distinguish a recognized source from its current valid holding sample.
 ///
 /// None means no unique recognized pressure-only sensor. Some with pose=None
@@ -280,10 +296,20 @@ pub fn read_native_portrait_pose() -> io::Result<Option<NativePortraitOrientatio
 /// Name/metadata I/O and multiple-source errors remain fail-closed. No event
 /// stream is consumed, and this function performs no grab or display operation.
 pub fn observe_native_portrait_sensor() -> io::Result<Option<NativePortraitSensorObservation>> {
+    observe_native_portrait_sensor_retained().map(|pair| pair.map(|(observed, _)| observed))
+}
+
+/// Same checked sensor observation as [`observe_native_portrait_sensor`], while
+/// retaining the validated descriptor so the event loop can adopt it without a
+/// startup close/reopen RCU stall.
+pub fn observe_native_portrait_sensor_retained()
+-> io::Result<Option<(NativePortraitSensorObservation, NativePortraitSensorHandle)>> {
     let Some((file, name)) = open_native_portrait_sensor()? else {
         return Ok(None);
     };
-    observe_validated_sensor(&name, || query_native_portrait_value(file.as_raw_fd()))
+    let observed =
+        observe_validated_sensor(&name, || query_native_portrait_value(file.as_raw_fd()))?;
+    Ok(observed.map(|observation| (observation, NativePortraitSensorHandle { file })))
 }
 
 #[cfg(test)]

@@ -48,7 +48,8 @@ pub use framebuffer::{NativeFramebufferObservation, probe_native_framebuffer};
 pub use lifecycle::{LifecycleError, LifecycleHandle, LifecycleStatus};
 pub use portrait::NativePortraitOrientation;
 pub use portrait_pose::{
-    NativePortraitSensorObservation, observe_native_portrait_sensor, read_native_portrait_pose,
+    NativePortraitSensorHandle, NativePortraitSensorObservation, observe_native_portrait_sensor,
+    observe_native_portrait_sensor_retained, read_native_portrait_pose,
 };
 pub use refresh::{
     PhysicalRect, RefreshArea, RefreshError, RefreshHandle, RefreshRequest, RefreshWaveform,

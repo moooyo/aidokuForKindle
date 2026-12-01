@@ -177,6 +177,11 @@ impl NativePortraitObserver {
         Self::initialize_with(file, query_native_portrait_value).map(Some)
     }
 
+    /// Adopt an already validated read-only sensor descriptor without closing it.
+    pub(crate) fn from_file(file: File) -> io::Result<Self> {
+        Self::initialize_with(file, query_native_portrait_value)
+    }
+
     fn initialize_with(
         file: File,
         mut query: impl FnMut(libc::c_int) -> io::Result<i32>,

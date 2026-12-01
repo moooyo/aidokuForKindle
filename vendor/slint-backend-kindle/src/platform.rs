@@ -196,7 +196,20 @@ impl KindlePlatform {
             }
         }
         if !paused {
-            match portrait.ensure_observer() {
+            let retained_sensor = {
+                let mut slot = self
+                    .lifecycle
+                    .portrait_sensor
+                    .lock()
+                    .expect("portrait sensor poisoned");
+                match slot.take() {
+                    Some((sensor_revision, handle)) if sensor_revision == revision => {
+                        Some(handle.into_file())
+                    }
+                    _ => None,
+                }
+            };
+            match portrait.ensure_observer(retained_sensor) {
                 Ok(true) => {
                     self.observe_portrait(framebuffer, touch, portrait, epoch)?;
                 }

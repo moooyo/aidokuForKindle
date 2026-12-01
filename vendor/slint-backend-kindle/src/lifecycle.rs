@@ -10,6 +10,7 @@ use crate::framebuffer::NativeFramebufferObservation;
 use crate::portrait::{
     NativePortraitBinding, NativePortraitCalibration, NativePortraitOrientation,
 };
+use crate::portrait_pose::NativePortraitSensorHandle;
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct LifecycleStatus {
@@ -65,6 +66,7 @@ pub(crate) struct LifecycleState {
     pub(crate) input_generation: AtomicU64,
     pub(crate) native_io_started: AtomicBool,
     pub(crate) portrait_calibration: Mutex<Option<NativePortraitBinding>>,
+    pub(crate) portrait_sensor: Mutex<Option<(u64, NativePortraitSensorHandle)>>,
     pub(crate) portrait_revision: AtomicU64,
     pub(crate) sleep_presentation: crate::sleep_presentation::SleepPresentationControl,
 }
@@ -157,6 +159,21 @@ impl LifecycleHandle {
         scanout: NativePortraitOrientation,
         observed: NativeFramebufferObservation,
     ) -> Result<(), LifecycleError> {
+        self.set_native_framebuffer_portrait_calibration_with_sensor(
+            holding, scanout, observed, None,
+        )
+    }
+
+    /// Same contract as [`Self::set_native_framebuffer_portrait_calibration`],
+    /// optionally handing off the validated sensor descriptor so the event loop
+    /// can adopt it without closing and reopening the evdev node.
+    pub fn set_native_framebuffer_portrait_calibration_with_sensor(
+        &self,
+        holding: NativePortraitOrientation,
+        scanout: NativePortraitOrientation,
+        observed: NativeFramebufferObservation,
+        sensor: Option<NativePortraitSensorHandle>,
+    ) -> Result<(), LifecycleError> {
         self.ensure_live()?;
         if observed.rotation > 3 {
             return Err(LifecycleError::InvalidPortraitCalibration);
@@ -175,6 +192,14 @@ impl LifecycleHandle {
             .lock()
             .expect("portrait calibration poisoned");
         if *current == Some(calibration) {
+            if let Some(handle) = sensor {
+                let revision = self.state.portrait_revision.load(Ordering::Acquire);
+                *self
+                    .state
+                    .portrait_sensor
+                    .lock()
+                    .expect("portrait sensor poisoned") = Some((revision, handle));
+            }
             return Ok(());
         }
         if self.state.native_io_started.load(Ordering::Acquire)
@@ -183,7 +208,16 @@ impl LifecycleHandle {
             return Err(LifecycleError::PortraitCalibrationRequiresPause);
         }
         *current = Some(calibration);
-        self.state.portrait_revision.fetch_add(1, Ordering::AcqRel);
+        let revision = self
+            .state
+            .portrait_revision
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        *self
+            .state
+            .portrait_sensor
+            .lock()
+            .expect("portrait sensor poisoned") = sensor.map(|handle| (revision, handle));
         self.state
             .full_repaint_requested
             .store(true, Ordering::Release);
@@ -193,6 +227,11 @@ impl LifecycleHandle {
 
     pub fn begin_pause(&self) -> Result<(), LifecycleError> {
         self.ensure_live()?;
+        *self
+            .state
+            .portrait_sensor
+            .lock()
+            .expect("portrait sensor poisoned") = None;
         self.state.parked.store(false, Ordering::Release);
         self.state.pause_requested.store(true, Ordering::Release);
         let _ = self.state.sleep_presentation.cancel_pending();
@@ -421,5 +460,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(handle.state.portrait_revision.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn retained_portrait_sensor_is_bound_to_revision_and_cleared_on_pause() {
+        let (handle, _read) = handle();
+        let observed = NativeFramebufferObservation::for_test_rotation(1);
+        let file = std::fs::File::open("/dev/null").unwrap();
+        handle
+            .set_native_framebuffer_portrait_calibration_with_sensor(
+                NativePortraitOrientation::Up,
+                NativePortraitOrientation::Up,
+                observed,
+                Some(NativePortraitSensorHandle::from_test_file(file)),
+            )
+            .unwrap();
+        {
+            let guard = handle.state.portrait_sensor.lock().unwrap();
+            assert!(matches!(guard.as_ref(), Some((1, _))));
+        }
+        handle.begin_pause().unwrap();
+        assert!(handle.state.portrait_sensor.lock().unwrap().is_none());
     }
 }

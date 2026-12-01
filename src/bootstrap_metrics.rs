@@ -134,8 +134,15 @@ pub fn observe(
                 app.borrow_mut().begin_startup_cover_publication(last_cover_grace);
             }
             let ui = ui.as_weak();
+            let platform = observed_platform.clone();
+            let lifecycle = Rc::downgrade(&lifecycle);
             // Return to the regular lifecycle-gated dispatcher before starting work.
             slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                if let (Some(platform), Some(lifecycle)) = (platform.upgrade(), lifecycle.upgrade())
+                    && lifecycle.borrow().application_work_allowed()
+                {
+                    platform.flush_deferred_startup_lighting();
+                }
                 if let Some(ui) = ui.upgrade() {
                     ui.global::<Commands>().invoke_job_ready();
                 }

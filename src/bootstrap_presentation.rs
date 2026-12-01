@@ -2,56 +2,17 @@
 
 use std::{path::Path, time::Duration};
 
-use aidoku_kindle::ui::{AppWindow, State};
+use aidoku_kindle::{
+    startup_style::{self, StartupStyle},
+    ui::{AppWindow, State},
+};
 use anyhow::{Result, ensure};
 use slint::ComponentHandle;
 
 pub const ACTIVITY_INTERVAL: Duration = Duration::from_millis(400);
 
-#[derive(Debug, PartialEq, Eq)]
-struct StartupStyle {
-    language: String,
-    dark_mode: bool,
-}
-
 fn startup_style(data_dir: &Path, demo: bool) -> StartupStyle {
-    use rusqlite::{Connection, OpenFlags};
-
-    let data_dir = if demo {
-        data_dir.join("demo")
-    } else {
-        data_dir.to_owned()
-    };
-    let document = (|| {
-        // Reading one optional row must not create a database, migrate it, or
-        // wait behind another connection before the first loading frame.
-        let connection = Connection::open_with_flags(
-            data_dir.join("library.sqlite3"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()?;
-        connection.busy_timeout(Duration::ZERO).ok()?;
-        let document = connection.query_row(
-            "SELECT document FROM preferences WHERE key='application' AND length(document)<=65536",
-            [],
-            |row| row.get::<_, String>(0),
-        ).ok()?;
-        serde_json::from_str::<serde_json::Value>(&document).ok()
-    })();
-    let language = document
-        .as_ref()
-        .and_then(|value| value.get("language"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| matches!(*value, "zh-CN" | "zh-TW" | "en" | "ja"))
-        .unwrap_or("zh-CN");
-    StartupStyle {
-        language: language.to_owned(),
-        dark_mode: document
-            .as_ref()
-            .and_then(|value| value.get("night_mode"))
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
-    }
+    startup_style::load(data_dir, demo)
 }
 
 /// Keep every locale visible in the same scene before full font registration.
