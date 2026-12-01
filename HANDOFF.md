@@ -2,6 +2,24 @@
 
 ## Start here: 2026-12-01 (Asia/Shanghai)
 
+**First Library scheduler probe v3: tightened sampler qualified on Scribe guest,
+not physical.** Moving `/proc` open/close, EOF check and parsing outside the
+outer timer brought the draw sample envelope excess down to **2.619 ms**
+(unchanged **20 ms** cap). The [v3 qualification](docs/review/startup-stock-admission-20261127/FIRST_LIBRARY_DRAW.md#tightened-sampler-qualification-december-1)
+also binds every guest write to one boot, verifies a shared per-build ID across
+`aidoku` and `draw-wait-control`, and splits `mountinfo` strictly on `LF`. In
+the one isolated Scribe 5.20.1 visit, draw elapsed was **803.173 ms** (CPU
+**420.032 ms**, residual **383.141 ms**): **353.161–355.781 ms** runnable queue
+delay and **24.480–27.100 ms** CFS-accounted sleep (of which **17.867–20.487 ms**
+was kernel-classified I/O wait). All 31 host tests, both controls, empty shelf
+visual checks before/after Settings, independent replay, restoration and
+shutdown passed. The standalone FUSE I/O positive control also passed on the
+exact v3 sampler (**0.816 ms** FUSE edge, **266.755 ms** exact match; **0 ms**
+on timed sleep) after fixing a `mount()`/server-thread startup race and one
+earlier sleep-edge refusal. No physical access, lease or production change. The
+physical 210.440 ms remains unattributed; the next step, if pursued, is a fresh
+ordinary-card physical Scribe plan using the v3 sampler.
+
 **I/O-wait channel: standalone Scribe positive control passed.** The original
 sampler recorded **243.089 ms** for one deliberately delayed FUSE page read,
 matching `sched_stat_iowait` exactly. The same reader's ordinary sleep accrued

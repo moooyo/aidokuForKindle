@@ -172,9 +172,11 @@ def run_guest(work, proc, qmp, program):
     if IFS= read -r name 2>/dev/null <"$p"; then test "$name" != aidoku-iowait || exit 1; fi
 done
 if [ -f {trace}/tracing_on ]; then printf "0\\n" >{trace}/tracing_on; rmdir {trace}; fi
-# Use the command's exact private mountpoint, not grep against procfs path aliases.
-if [ -d {ram}/fixture ]; then umount {ram}/fixture 2>/dev/null || :; rmdir {ram}/fixture; fi
-if [ -d {ram}/trace ]; then umount {ram}/trace 2>/dev/null || :; rmdir {ram}/trace; fi
+# Always attempt umount first: a broken FUSE mount fails stat() with ENOTCONN.
+umount {ram}/fixture 2>/dev/null || :
+if [ -d {ram}/fixture ]; then rmdir {ram}/fixture; fi
+umount {ram}/trace 2>/dev/null || :
+if [ -d {ram}/trace ]; then rmdir {ram}/trace; fi
 rm -f {ram}/aidoku-iowait {ram}/fuse
 # Retire only the mkdir-owned root, after both mountpoint directories are gone.
 rm -rf {ram}

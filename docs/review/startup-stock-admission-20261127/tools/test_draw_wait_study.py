@@ -17,14 +17,17 @@ P = runpy.run_path(str(HERE/'draw_wait_study.py'))
 BASE = runpy.run_path(str(HERE/'test_first_library_draw_report.py'))
 worker = BASE['WORKER']
 exit_row = b'aidoku: Launcher worker exited with status 0.'
-wait_row = (b'aidoku: startup_draw_wait v2 sequence=4 marker=7 submitted_us=1900000 '
-            b'outer_ns=331000000 ready_ns=45000000 sleep_ns=180000000 io_ns=175000000\n')
+BUILD = 'dw3-0123456789abcdef'
+OTHER_BUILD = 'dw3-fedcba9876543210'
+wait_row = (f'aidoku: startup_draw_wait v3 build={BUILD} sequence=4 marker=7 submitted_us=1900000 '
+            'outer_ns=331000000 ready_ns=45000000 sleep_ns=180000000 io_ns=175000000\n').encode('ascii')
+build_row = f'build {BUILD}\n'.encode('ascii')
 sleep = b'sleep 240100000 241000000 100000 240000000 0\n'
 busy = b'contended 240100000 241000000 110000000 0 0\n'
 
 
-def summarize(log):
-    return P['summarize'](log, worker, P['DRAW']['summarize'](log, worker))
+def summarize(log, *, expected_build=BUILD):
+    return P['summarize'](log, worker, P['DRAW']['summarize'](log, worker), expected_build=expected_build)
 
 
 class DrawWait(unittest.TestCase):
@@ -41,7 +44,9 @@ class DrawWait(unittest.TestCase):
 
     def test_refuse_missing_mixed_or_reordered_rows(self):
         baseline = BASE['log']()
-        for row in (b'', wait_row+wait_row, wait_row.replace(b'v2', b'v1'),
+        for row in (b'', wait_row+wait_row, wait_row.replace(b'v3', b'v2'),
+                    wait_row.replace(BUILD.encode(), OTHER_BUILD.encode()),
+                    wait_row.replace(BUILD.encode(), b'not-a-build'),
                     wait_row.replace(b'sequence=4', b'sequence=5'), wait_row.replace(b'marker=7', b'marker=8'),
                     wait_row.replace(b'submitted_us=1900000', b'submitted_us=1900001'),
                     wait_row.replace(b'io_ns=175000000', b'io_ns=none')):
@@ -60,13 +65,15 @@ class DrawWait(unittest.TestCase):
             summarize(BASE['log']().replace(b'thread_us=97000', b'thread_us=none').replace(exit_row, wait_row+exit_row))
 
     def test_controls_require_both_expected_effects_not_all_zeroes(self):
-        result = P['controls'](sleep+busy)
+        result = P['controls'](build_row+sleep+busy, expected_build=BUILD)
+        self.assertEqual(result['build_id'], BUILD)
         self.assertEqual(result['sleep']['render_estimates_ns']['kernel_io_wait'], [0, 0])
         self.assertEqual(result['contended']['render_estimates_ns']['cfs_accounted_sleep'], [0, 0])
-        for bad in (sleep, busy+sleep, sleep+busy.replace(b'110000000', b'0'),
-                    sleep.replace(b'240000000', b'0')+busy, sleep+busy+b'\n'):
+        for bad in (sleep+busy, f'build {OTHER_BUILD}\n'.encode()+sleep+busy, build_row+sleep,
+                    build_row+busy+sleep, build_row+sleep+busy.replace(b'110000000', b'0'),
+                    build_row+sleep.replace(b'240000000', b'0')+busy, build_row+sleep+busy+b'\n'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                P['controls'](bad)
+                P['controls'](bad, expected_build=BUILD)
 
 
 class ScratchAndRelease(unittest.TestCase):
@@ -104,6 +111,25 @@ class ScratchAndRelease(unittest.TestCase):
         self.assertTrue(P['mounts_under'](Path('/root/aidoku'), [row % b'/root/aidoku']))
         self.assertTrue(P['mounts_under'](Path('/root/a b'), [row % rb'/root/a\040b/source']))
         self.assertFalse(P['mounts_under'](Path('/root/aidoku'), [row % b'/root/aidoku-other/source']))
+        cr_raw = (row % b'/root/aidoku/a\rb') + b'\n' + (row % b'/other') + b'\n'
+        self.assertTrue(P['mounts_under'](Path('/root/aidoku'), P['mountinfo_rows'](cr_raw)))
+
+    def test_mismatched_app_and_control_build_refused(self):
+        elf = b'\x7fELF\x01\x01' + b'\0'*12 + b'\x28\x00'
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root)
+            (work/'bin').mkdir(mode=0o700)
+            app = work/'bin/aidoku'
+            ctl = work/'bin/draw-wait-control'
+            app.write_bytes(elf + b'aidoku: startup_draw_wait v3 build=' + BUILD.encode())
+            ctl.write_bytes(elf + BUILD.encode())
+            P['verify_build_pair'](work, BUILD)
+            ctl.write_bytes(elf + OTHER_BUILD.encode())
+            with self.assertRaisesRegex(ValueError, 'mismatched_scratch_app_and_control_build'):
+                P['verify_build_pair'](work, BUILD)
+            ctl.write_bytes(b'#!/bin/sh\n' + BUILD.encode())
+            with self.assertRaisesRegex(ValueError, 'wrong_scratch_arm_elf'):
+                P['verify_build_pair'](work, BUILD)
 
     def test_authentic_launch_script_does_not_authorize_another_query(self):
         control = b'#!/bin/sh\n'
@@ -266,6 +292,39 @@ class GuestCloseout(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('Guest boot changed', result.stderr)
         self.assertEqual(result.stdout.splitlines(), ['sync', 'owned guest quit'])
+
+    def test_boot_switch_between_inspect_and_upload_refuses_writes(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            boot_file = base/'boot_id'
+            boot_a = '8e387f9b-6433-4f4e-9af7-3979d821c105'
+            boot_b = '11111111-2222-3333-4444-555555555555'
+            boot_file.write_text(boot_a + '\n')
+            fake_ssh = base/'fake-ssh'
+            fake_ssh.write_text('#!/bin/sh\ncmd=$(printf "%s" "$1" | sed "s#/proc/sys/kernel/random/boot_id#'
+                                + str(boot_file) + '#g")\nexec sh -c "$cmd"\n')
+            fake_ssh.chmod(0o700)
+            target_dir = base/'staged'
+            target_file = base/'payload.bin'
+            guard = f'test "$(cat /proc/sys/kernel/random/boot_id)" = {boot_a} || exit 1\n'
+
+            def run_guest(command, *, payload=None):
+                return subprocess.run([str(fake_ssh), guard + command], input=payload,
+                                      capture_output=True, timeout=3)
+
+            # Inspection and upload succeed on the original boot.
+            self.assertEqual(run_guest('printf ok').stdout, b'ok')
+            self.assertEqual(run_guest(f'cat >{target_file}', payload=b'abc').returncode, 0)
+            self.assertEqual(target_file.read_bytes(), b'abc')
+
+            # After a guest reboot, neither mkdir nor put mutates the new boot.
+            boot_file.write_text(boot_b + '\n')
+            mk = run_guest(f'mkdir {target_dir}')
+            self.assertEqual(mk.returncode, 1)
+            self.assertFalse(target_dir.exists())
+            put = run_guest(f'cat >{target_file}', payload=b'NEW')
+            self.assertEqual(put.returncode, 1)
+            self.assertEqual(target_file.read_bytes(), b'abc')
 
 
 if __name__ == '__main__':

@@ -351,6 +351,57 @@ Require the same boot, the unchanged sampler, a matching complete event
 capture, the restored scheduler setting, both private mounts removed, and
 verified QMP shutdown. Never run this FUSE fixture on physical hardware.
 
+### Tightened sampler qualification: December 1
+
+The v3 [draw sampler](tools/draw_wait_probe.rs) keeps the unchanged 20 ms edge
+cap while removing work that cannot belong to the counter delta: both
+`/proc/thread-self/sched` descriptors are opened and the start buffer is zeroed
+before `started`, the end timestamp is taken immediately after the last
+non-empty `read()`, and the start EOF check, descriptor closes and text parsing
+run afterward. The same update also:
+
+- injects the runner's `boot_id` guard into every guest command, including
+  `mkdir` and file uploads;
+- embeds one per-build token into both `aidoku` and `draw-wait-control` and
+  checks it in staging, control stdout and the `startup_draw_wait v3` log row;
+- splits `/proc/self/mountinfo` strictly on `LF` so a literal `CR` inside a
+  mount target cannot truncate a row.
+
+On `test-env`, all 31 host tests passed (15 `draw_wait_study`, six same-frame,
+seven I/O-control and three Rust sampler tests). The ARM build passed at `-j6`,
+and PW6 was refused before boot. One isolated Scribe 5.20.1 visit passed on the
+first run, with both controls and the Library frame sharing the same build ID:
+
+| Tightened v3 Scribe guest visit, same frame | Time |
+| --- | ---: |
+| Software draw elapsed | 803.173 ms |
+| GUI-thread CPU | 420.032 ms |
+| Elapsed minus CPU | 383.141 ms |
+| Sampler envelope over render timer | 2.619 ms |
+| Runnable, waiting for CPU | 353.161–355.781 ms |
+| CFS-accounted sleep and blocking | 24.480–27.100 ms |
+| Of which: kernel-classified I/O wait | 17.867–20.487 ms |
+
+The same-frame resource counters (clean of `/proc` reads) were 243 minor
+faults, 128 major faults, 22 voluntary switches and 169 involuntary switches;
+the arithmetic residual after CPU and CFS deltas was **0.261 ms**. Both empty
+Library screenshots (before and after Settings), independent replay, normal
+exit, fixture removal, native/scheduler restoration and shutdown passed.
+
+The standalone FUSE I/O control was re-run using the exact tightened sampler
+source. The first attempt hit a startup race where the FUSE server thread
+called `read(/dev/fuse)` before `mount()` finished (`ENOTCONN`), which also
+exposed that `[ -d ]` skips unmounting a disconnected FUSE mount; both were
+fixed. The second attempt had a 0.676 ms edge and 242.557 ms exact match on
+the FUSE read, but its timed sleep exceeded the 20 ms cap (38.974 ms edge) and
+was refused. A third fresh overlay passed with a **0.816 ms** edge on the FUSE
+read (**266.755 ms** in both `sched_stat_iowait` and the sampler), a
+**3.067 ms** edge on the timed sleep (**240.227 ms** CFS sleep, **0 ms** I/O),
+verified mount/fixture/setting cleanup and QMP shutdown. See the
+[v3 record](evidence/first-library-draw-wait-v3-scribe-20261201.json). No
+physical device or lease was used, and the physical 210.440 ms remains
+unattributed.
+
 ### Reproduce off-device
 
 Use `test-env` and a new private `/root/aidoku-first-draw-wait.*` workspace.

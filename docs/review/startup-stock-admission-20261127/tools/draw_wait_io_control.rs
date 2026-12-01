@@ -192,9 +192,10 @@ fn main() -> io::Result<()> {
     let server_fuse = fuse.try_clone()?;
     let armed = Arc::new(AtomicBool::new(false));
     let server_armed = armed.clone();
-    let server = thread::spawn(move || serve(server_fuse, server_marker, server_armed));
+    // Mount before starting the FUSE loop so read(/dev/fuse) cannot race mount().
     mount_fixture(fuse.as_raw_fd(), mountpoint)?;
     drop(fuse);
+    let server = thread::spawn(move || serve(server_fuse, server_marker, server_armed));
     let file = File::open(mountpoint.join("page"))?;
     println!("aidoku-iowait-fuse-v1 {pid}");
     trace_write(trace, "tracing_on", "1\n")?;

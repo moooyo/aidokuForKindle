@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import secrets
 import stat
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -18,7 +19,10 @@ DRAW = runpy.run_path(str(HERE/'first_library_draw_report.py'))
 require = DRAW['require']
 SOURCE = 'f3e5070577e74a29552f772491edac660ec62a53'
 PREFIX = 'aidoku-first-draw-wait.'
-OPT_IN = 'draw-wait-v2'
+OPT_IN = 'draw-wait-v3'
+WIRE = 'startup_draw_wait v3'
+BUILD_ID_RE = re.compile(rb'dw3-[0-9a-f]{16}')
+BUILD_ANCHOR = 'pub const BUILD_ID: &str = "aidoku-draw-wait-unprepared";'
 FIELDS = ('outer_ns', 'ready_ns', 'sleep_ns', 'io_ns')
 MAX_NS = 120_000_000_000
 BUNDLE = 'aidoku-kindle-development.zip'
@@ -26,6 +30,14 @@ LAUNCHER = 'aidoku/launch.sh'
 QUERY = 'aidoku/app/aidoku-native-query'
 CONTROL_NAME = 'aidoku-draw-ctl'  # Fits the kernel's 15-byte comm limit.
 CONTROL_COMMAND = f'exec timeout -s KILL 8 {{root}}/{CONTROL_NAME}'
+
+
+def build_token(raw, expected=None):
+    require(BUILD_ID_RE.fullmatch(raw) is not None, 'invalid_draw_scheduler_build_id')
+    token = raw.decode('ascii')
+    if expected is not None:
+        require(token == expected, 'mismatched_draw_scheduler_build_id')
+    return token
 
 
 def intervals(wall_ns, outer_ns, ready_ns, sleep_ns, io_ns, *, resolution_ns=0):
@@ -47,12 +59,15 @@ def intervals(wall_ns, outer_ns, ready_ns, sleep_ns, io_ns, *, resolution_ns=0):
                                     'kernel_io_wait': io, 'cfs_accounted_non_io_sleep': other}}
 
 
-def controls(raw):
+def controls(raw, *, expected_build=None):
     require(len(raw) < 512 and raw.endswith(b'\n'), 'invalid_draw_scheduler_controls')
     rows = raw.split(b'\n')[:-1]
-    require(len(rows) == 2, 'missing_draw_scheduler_controls')
+    require(len(rows) == 3, 'missing_draw_scheduler_controls')
+    header = rows[0].split(b' ')
+    require(len(header) == 2 and header[0] == b'build', 'missing_draw_scheduler_control_build_id')
+    build_id = build_token(header[1], expected_build)
     results = {}
-    for name, row in zip(('sleep', 'contended'), rows, strict=True):
+    for name, row in zip(('sleep', 'contended'), rows[1:], strict=True):
         label, *values = row.split(b' ')
         require(label == name.encode() and len(values) == 5, 'invalid_draw_scheduler_control')
         values = [DRAW['unsigned'](v, MAX_NS) for v in values]
@@ -64,18 +79,19 @@ def controls(raw):
     require(s['cfs_accounted_sleep'][0] >= 180_000_000 and s['kernel_io_wait'][1] <= 5_000_000
             and c['runnable_queue'][0] >= 40_000_000 and c['cfs_accounted_sleep'][1] <= 5_000_000,
             'draw_scheduler_controls_did_not_discriminate_sleep_and_queue')
-    return results
+    return results | {'build_id': build_id}
 
 
-def summarize(raw, worker, bound):
+def summarize(raw, worker, bound, *, expected_build=None):
     # The caller runs the unmodified same-frame and ownership gates first.
     require(0 < len(raw) <= 1_048_576 and raw.endswith(b'\n'), 'invalid_draw_scheduler_log')
     lines = raw.split(b'\n')[:-1]
     original, _ = DRAW['record'](lines, 'startup_draw_cpu', (*DRAW['FRAME'], 'wall_us', 'thread_us',
                                                           *DRAW['COUNTERS'], 'width', 'height', 'format'))
-    mark, row = DRAW['record'](lines, 'startup_draw_wait v2', (*DRAW['FRAME'], *FIELDS))
+    mark, row = DRAW['record'](lines, WIRE, ('build', *DRAW['FRAME'], *FIELDS))
     hits = [i for i, line in enumerate(lines) if line.startswith(b'aidoku: startup_draw_wait')]
     require(hits == [mark] and mark == original+1, 'mixed_or_reordered_draw_scheduler_record')
+    build_id = build_token(row['build'], expected_build)
     require(DRAW['frame_identity'](row, 'submitted_us') == tuple(bound['private_frame']),
             'wrong_draw_scheduler_frame')
     start = f'aidoku: Launcher worker started (pid={worker}).'.encode()
@@ -88,7 +104,7 @@ def summarize(raw, worker, bound):
     require(cpu is not None, 'missing_draw_scheduler_thread_clock')
     nominal_residual = wall_ns-cpu*1000-sum(wait['scheduler_deltas_ns'][key] for key in ('ready_ns', 'sleep_ns'))
     require(nominal_residual >= -wait['envelope_over_draw_ns']-2_000_000, 'unreconciled_draw_scheduler_intervals')
-    return wait | {'render_us': wall_ns//1000, 'thread_cpu_us': cpu,
+    return wait | {'build_id': build_id, 'render_us': wall_ns//1000, 'thread_cpu_us': cpu,
                    'wall_minus_thread_cpu_us': wall_ns//1000-cpu,
                    'wall_minus_cpu_and_scheduler_deltas_ns': nominal_residual}
 
@@ -99,6 +115,11 @@ def workspace(work):
             and work.name.startswith(PREFIX) and stat.S_ISDIR(info.st_mode)
             and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
             'Use a fresh private Scribe draw-wait lab on test-env')
+
+
+def mountinfo_rows(raw):
+    # Split only on LF so a literal CR inside a mount path cannot truncate a row.
+    return [row for row in raw.split(b'\n') if row]
 
 
 def mounts_under(work, rows):
@@ -114,7 +135,7 @@ def mounts_under(work, rows):
 
 
 def require_unmounted_workspace(work):
-    require(not mounts_under(work, Path('/proc/self/mountinfo').read_bytes().splitlines()),
+    require(not mounts_under(work, mountinfo_rows(Path('/proc/self/mountinfo').read_bytes())),
             'mount_in_scratch_workspace')
 
 
@@ -176,9 +197,11 @@ def release_query(bundle, control):
     return query
 
 
-def prepare_source(work):
+def prepare_source(work, *, build_id=None):
     workspace(work)
     require_unmounted_workspace(work)
+    build_id = build_id or f'dw3-{secrets.token_hex(8)}'
+    build_token(build_id.encode('ascii'))
     helpers = runpy.run_path(str(HERE/'portrait_phase_sources.py'))
     after, before, reversible = (helpers[k] for k in ('after', 'before', 'reversible'))
     source = work/'source'
@@ -187,7 +210,7 @@ def prepare_source(work):
     patches = (
         (after('pub mod draw_diagnostics;\n', '#[cfg(feature = "startup-draw-diagnostics")]\nmod draw_wait_probe;\n'),),
         (after('use std::{cell::Cell, mem::MaybeUninit, time::Duration};\n',
-               'use crate::draw_wait_probe::Snapshot;\npub use crate::draw_wait_probe::WaitSample;\n'),
+               'use crate::draw_wait_probe::Snapshot;\npub use crate::draw_wait_probe::{BUILD_ID as WAIT_BUILD_ID, WaitSample};\n'),
          after('    pub counters: Option<ThreadCounters>,\n', '    pub waits: Option<WaitSample>,\n'),
          after('    static WINDOW: Cell<Window> = const { Cell::new(Window::Closed) };\n',
                '    static WAIT_ACCOUNTING: Cell<bool> = const { Cell::new(false) };\n'),
@@ -201,8 +224,8 @@ def prepare_source(work):
         (('    writeln!(output, " width={} height={} format={}", draw.width, draw.height, if draw.gray { "gray8" } else { "rgb8" })\n',
           '''    writeln!(output, " width={} height={} format={}", draw.width, draw.height, if draw.gray { "gray8" } else { "rgb8" })?;
     if let Some(wait) = draw.waits {
-        writeln!(output, "aidoku: startup_draw_wait v2 sequence={} marker={marker} submitted_us={submitted} outer_ns={} ready_ns={} sleep_ns={} io_ns={}",
-                 frame.sequence, wait.outer_ns, wait.ready_ns, wait.sleep_ns, wait.io_ns)?;
+        writeln!(output, "aidoku: startup_draw_wait v3 build={} sequence={} marker={marker} submitted_us={submitted} outer_ns={} ready_ns={} sleep_ns={} io_ns={}",
+                 slint_backend_kindle::draw_diagnostics::WAIT_BUILD_ID, frame.sequence, wait.outer_ns, wait.ready_ns, wait.sleep_ns, wait.io_ns)?;
     }
     Ok(())
 '''),
@@ -210,17 +233,23 @@ def prepare_source(work):
           'draw: Some(DrawAccounting { thread: Some(Duration::ZERO), counters: None, waits: None, width:')),
     )
     destinations = (backend/'draw_wait_probe.rs', source/'src/bin/draw_wait_control.rs')
+    metadata = work/'draw-wait-build.json'
     for p in paths:
         scratch_path(work, p)
-    for p in destinations:
+    for p in (*destinations, metadata):
         scratch_path(work, p, new=True)
     updated = [reversible(p.read_text(encoding='utf-8'), diff) for p, diff in zip(paths, patches, strict=True)]
-    additions = [(HERE/p.name).read_bytes() for p in destinations]
+    probe_text = reversible((HERE/'draw_wait_probe.rs').read_text(encoding='utf-8'),
+                            ((BUILD_ANCHOR, f'pub const BUILD_ID: &str = "{build_id}";'),))
+    additions = (probe_text.encode('utf-8'), (HERE/'draw_wait_control.rs').read_bytes())
     for p, data in zip(paths, updated, strict=True):
         replace_source(p, data)
     for p, data in zip(destinations, additions, strict=True):
         with p.open('xb') as copy:
             copy.write(data)
+    with metadata.open('xb') as out:
+        out.write((json.dumps({'build_id': build_id, 'opt_in': OPT_IN}, sort_keys=True)+'\n').encode('ascii'))
+    return build_id
 
 
 # /proc processes can exit during the scan. Ignore an unreadable comm only
@@ -239,18 +268,26 @@ BOOT_ID = 'cat /proc/sys/kernel/random/boot_id'
 BOOT_FORMAT = r'[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 
 
-def guest_driver(base, reversible):
+def guest_driver(base, reversible, build_id):
+    build_token(build_id.encode('ascii'))
     ready = 'set -eu\n' + GUEST_IDLE + GUEST_READY + ' || exit 1\n' + BOOT_ID
     control = f'''            wait = runpy.run_path(str(self.draw_lab / "draw_wait_runtime.py"))
             require(self.guest({ready!r}).decode("ascii").strip() == self.draw_wait_boot, "Guest changed before control")
-            calibration = wait["controls"](self.guest(self.draw_wait_boot_guard + f"{CONTROL_COMMAND}", timeout=20))
+            calibration = wait["controls"](self.guest(f"{CONTROL_COMMAND}", timeout=20), expected_build={build_id!r})
             require(self.guest({ready!r}).decode("ascii").strip() == self.draw_wait_boot, "Guest changed after control")
             self.results.append(self.run_startup_case(True))
             self.results[-1].checks["draw_wait_controls"] = calibration
 '''
-    cleanup = f'''                self.guest(self.draw_wait_boot_guard + {GUEST_IDLE!r} + f"rm -rf {{root}} && test ! -e {{root}}")
+    cleanup = f'''                self.guest({GUEST_IDLE!r} + f"rm -rf {{root}} && test ! -e {{root}}")
 '''
     return reversible(base, (
+        ('    def guest(self, command: str, *, payload: bytes | None = None, timeout: float = 15) -> bytes:\n        process = subprocess.run(\n',
+         '''    def guest(self, command: str, *, payload: bytes | None = None, timeout: float = 15) -> bytes:
+        guard = getattr(self, "draw_wait_boot_guard", "")
+        if guard:
+            command = guard + command
+        process = subprocess.run(
+'''),
         ('    def run_startup_library(self) -> int:\n        self.inspect_guest()\n',
          f'''    def run_startup_library(self) -> int:
         import os, runpy
@@ -276,8 +313,8 @@ def guest_driver(base, reversible):
          '                if not guest_log_retrieved:\n                    try:\n                        self.retrieve(device_log, log_path.with_suffix(".guest-failure.log"))\n                    except Exception:\n                        pass\n'),
         ('        process: subprocess.Popen[bytes] | None = None\n        paths = {label:',
          '        process: subprocess.Popen[bytes] | None = None\n        guest_log_retrieved = False\n        paths = {label:'),
-        ('            result.checks["private_draw_identity"] = owned\n', '''            wait = runpy.run_path(str(self.draw_lab / "draw_wait_runtime.py"))
-            result.checks["draw_wait"] = wait["summarize"](log_path.read_bytes(), owned["worker"], bound)
+        ('            result.checks["private_draw_identity"] = owned\n', f'''            wait = runpy.run_path(str(self.draw_lab / "draw_wait_runtime.py"))
+            result.checks["draw_wait"] = wait["summarize"](log_path.read_bytes(), owned["worker"], bound, expected_build={build_id!r})
             result.checks["private_draw_identity"] = owned
 '''),
         ('"scope": "Actual release ELF and Library waiter in full-system QEMU; no stock card tap or physical timing."',
@@ -362,16 +399,28 @@ previous=$(timeout 12 "$root/$guest" "$guest_boot_guard"'lipc-get-prop -i com.la
     ))
 
 
+def verify_build_pair(work, build_id):
+    token = build_token(build_id.encode('ascii')).encode('ascii')
+    app = scratch_path(work, work/'bin/aidoku').read_bytes()
+    control = scratch_path(work, work/'bin/draw-wait-control').read_bytes()
+    for data in (app, control):
+        require(data.startswith(b'\x7fELF\x01\x01') and data[18:20] == b'\x28\x00', 'wrong_scratch_arm_elf')
+    require(b'aidoku: startup_draw_wait v3 build=' in app and token in app and token in control,
+            'mismatched_scratch_app_and_control_build')
+
+
 def prepare_guest(work, bundle):
     workspace(work)
     require_unmounted_workspace(work)
     qa = runpy.run_path(str(HERE/'prepare_first_library_draw_guest.py'))
     reversible = qa['reversible']
     release = release_query(bundle, scratch_path(work, work/'source/packaging/kindle/launch.sh').read_bytes())
-    require(b'aidoku: startup_draw_wait v2 sequence=' in scratch_path(work, work/'bin/aidoku').read_bytes()
-            and scratch_path(work, work/'bin/draw-wait-control').is_file(), 'Scratch ARM programs are not staged')
+    meta = json.loads(scratch_path(work, work/'draw-wait-build.json').read_bytes())
+    require(meta.get('opt_in') == OPT_IN and isinstance(meta.get('build_id'), str), 'missing_scratch_build_metadata')
+    build_id = build_token(meta['build_id'].encode('ascii'))
+    verify_build_pair(work, build_id)
     base = qa['driver'](scratch_path(work, work/'support/guest-driver.py').read_text(encoding='utf-8'))
-    driver = guest_driver(base, reversible)
+    driver = guest_driver(base, reversible, build_id)
     base_runner = qa['scribe_runner'](scratch_path(work, work/'support/verify-firmware.sh').read_text(encoding='utf-8'), 'aidoku-draw-wait')
     runner = guest_runner(base_runner, reversible)
     compile(driver, '<isolated Scribe draw-wait driver>', 'exec')

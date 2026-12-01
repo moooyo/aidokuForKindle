@@ -52,6 +52,7 @@ fn measure(label: &str, run: impl FnOnce()) {
 fn main() {
     arm_lifetime_limit();
     pin_to_one_allowed_cpu();
+    println!("build {}", draw_wait_probe::BUILD_ID);
     measure("sleep", || thread::sleep(Duration::from_millis(240)));
 
     let ready = Arc::new(Barrier::new(2));
