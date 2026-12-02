@@ -29,6 +29,7 @@ sh "$SCRIPT_DIR/build-native-catalog-entry.sh" "$NATIVE_CATALOG_DIR"
 mkdir -p "$STAGING_ROOT/aidoku/app" "$STAGING_ROOT/aidoku/assets" \
     "$STAGING_ROOT/aidoku/licenses/launcher" "$STAGING_ROOT/aidoku/licenses/backend" \
     "$STAGING_ROOT/aidoku/licenses/image-triangle" \
+    "$STAGING_ROOT/aidoku/licenses/libjpeg-turbo" \
     "$STAGING_ROOT/aidoku/licenses/pinyin" "$STAGING_ROOT/aidoku/licenses/sources" \
     "$STAGING_ROOT/aidoku/licenses/icons" "$STAGING_ROOT/aidoku/licenses/demo" \
     "$STAGING_ROOT/extensions/aidoku" "$STAGING_ROOT/documents" "$STAGING_ROOT/aidoku/native-catalog"
@@ -55,6 +56,9 @@ for notice in LICENSE-MIT LICENSE-APACHE UPSTREAM_REVISION PATCHES.md AIDOKU_PRO
 done
 for notice in README.md LICENSE-MIT LICENSE-APACHE; do
     install -m 644 "vendor/image-triangle-reference-0.25.10/$notice" "$STAGING_ROOT/aidoku/licenses/image-triangle/$notice"
+done
+for notice in LICENSE.md README.ijg AIDOKU_PROVENANCE.md; do
+    install -m 644 "vendor/libjpeg-turbo-3.1.0/$notice" "$STAGING_ROOT/aidoku/licenses/libjpeg-turbo/$notice"
 done
 # Fonts, dictionary data, and icons are embedded in the ELF. Retain their full
 # license/provenance records without staging another copy of those payloads.

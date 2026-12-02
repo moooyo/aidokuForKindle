@@ -36,6 +36,15 @@ is not copied, vendored, or linked. Installing an independently supplied `.aix`
 package does not grant rights to that package's source code or hosted content;
 source-package authors retain their own licenses.
 
+## libjpeg-turbo (8-bit JPEG Decoder + ARMv7 NEON SIMD)
+
+- Upstream: [libjpeg-turbo/libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo).
+- Release: `3.1.0`.
+- Licenses: Independent JPEG Group (IJG) License (`vendor/libjpeg-turbo-3.1.0/README.ijg`),
+  Modified 3-Clause BSD License (`vendor/libjpeg-turbo-3.1.0/LICENSE.md`), and zlib License
+  for the ARM NEON SIMD intrinsics (subsumed by IJG in the libjpeg API library).
+- Provenance: `vendor/libjpeg-turbo-3.1.0/AIDOKU_PROVENANCE.md`.
+
 ## Offline Pinyin data
 
 - Upstream: [Android Open Source Project PinyinIME](https://android.googlesource.com/platform/packages/inputmethods/PinyinIME/).

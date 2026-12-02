@@ -8,6 +8,7 @@ mod reader_raster;
 pub use reader_fit::ReaderFit;
 pub use reader_fit::decode as decode_fitted_reader_raster;
 mod row_resize;
+mod turbo_jpeg;
 
 #[cfg(test)]
 pub(crate) mod fixture_profile;
@@ -292,11 +293,16 @@ fn decode_raster(
         } else {
             "cover_cpu_scalar_started"
         });
-        let image = decode_bounded_image(bytes)?;
-        crate::reader_timing::mark("cover_cpu_source_decoded");
-        match (image, kernels) {
-            (image::DynamicImage::ImageRgb8(rgb), Some(kernels)) => kernels.grayscale(rgb)?,
-            (image, _) => grayscale::into_grayscale(image),
+        if let Some(decoded) = turbo_jpeg::try_decode_grayscale(bytes, false)? {
+            crate::reader_timing::mark("cover_cpu_source_decoded");
+            decoded
+        } else {
+            let image = decode_bounded_image(bytes)?;
+            crate::reader_timing::mark("cover_cpu_source_decoded");
+            match (image, kernels) {
+                (image::DynamicImage::ImageRgb8(rgb), Some(kernels)) => kernels.grayscale(rgb)?,
+                (image, _) => grayscale::into_grayscale(image),
+            }
         }
     } else if matches!(algorithm, RasterAlgorithm::BiliTriangle) {
         decode_reader_grayscale_with_acceleration(bytes, options.media_acceleration)?
@@ -980,11 +986,26 @@ fn png_gray_sample(row: &[u8], x: usize, color: png::ColorType, algorithm: Raste
     ((gray * alpha + 255 * (255 - alpha) + 127) / 255) as u8
 }
 
+#[cfg(test)]
+fn record_bitmap_decode() {
+    IMAGE_WORK.with(|work| {
+        let mut current = work.get();
+        current.bitmap_decodes += 1;
+        work.set(current);
+    });
+}
+
 fn decode_grayscale(bytes: &[u8]) -> Result<GrayImage> {
+    if let Some(decoded) = turbo_jpeg::try_decode_grayscale(bytes, false)? {
+        return Ok(decoded);
+    }
     Ok(grayscale::into_grayscale(decode_bounded_image(bytes)?))
 }
 
 fn decode_reader_grayscale(bytes: &[u8]) -> Result<GrayImage> {
+    if let Some(decoded) = turbo_jpeg::try_decode_grayscale(bytes, true)? {
+        return Ok(decoded);
+    }
     grayscale::into_reader_grayscale(decode_bounded_image(bytes)?)
 }
 
