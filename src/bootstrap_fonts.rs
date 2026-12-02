@@ -13,55 +13,69 @@ use slint::{ComponentHandle, fontique_010::fontique};
 
 const STARTUP_FAMILY: &str = "BiliComics Startup";
 const LOCALE_FALLBACK_FAMILY: &str = "Aidoku Locale Fallback";
-static BUNDLED_FONTS: &[(&str, f32, &[u8])] = &[
+/// `(family, weight, library_first_frame, bytes)`.
+/// Faces with `library_first_frame == false` (`NotoSansSC` 500, `NotoSerifSC` 400
+/// and 900; ~17 MB uncompressed OTF) are unused on the initial Library shelf
+/// frame and can be registered immediately after Frame #1 submits to the EPDC.
+static BUNDLED_FONTS: &[(&str, f32, bool, &[u8])] = &[
     (
         "Noto Sans CJK SC",
         400.0,
+        true,
         include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSansSC-Regular.otf")),
     ),
     (
         "Noto Sans CJK SC",
         500.0,
+        false,
         include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSansSC-Medium.otf")),
     ),
     (
         "Noto Sans CJK SC",
         700.0,
+        true,
         include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSansSC-Bold.otf")),
     ),
     (
         "Noto Serif CJK SC",
         400.0,
+        false,
         include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSerifSC-Regular.otf")),
     ),
     (
         "Noto Serif CJK SC",
         700.0,
+        true,
         include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSerifSC-Bold.otf")),
     ),
     (
         "Noto Serif CJK SC",
         900.0,
+        false,
         include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSerifSC-Black.otf")),
     ),
     (
         "Literata",
         400.0,
+        true,
         include_bytes!(concat!(env!("OUT_DIR"), "/fonts/Literata-Regular.ttf")),
     ),
     (
         "Literata",
         600.0,
+        true,
         include_bytes!(concat!(env!("OUT_DIR"), "/fonts/Literata-SemiBold.ttf")),
     ),
     (
         "Literata",
         700.0,
+        true,
         include_bytes!(concat!(env!("OUT_DIR"), "/fonts/Literata-Bold.ttf")),
     ),
     (
         LOCALE_FALLBACK_FAMILY,
         400.0,
+        true,
         include_bytes!("../assets/fonts/LocaleFallback.otf"),
     ),
 ];
@@ -77,6 +91,8 @@ pub struct PreparedFont {
 pub struct Fonts {
     faces: Vec<FontBytes>,
     registered: usize,
+    registered_mask: u16,
+    deferred_pending: bool,
 }
 
 impl Fonts {
@@ -98,7 +114,7 @@ impl Fonts {
         cancelled: &AtomicBool,
         mut deliver: impl FnMut(PreparedFont) -> Result<()>,
     ) -> Result<()> {
-        for (index, (_, _, bytes)) in BUNDLED_FONTS.iter().enumerate() {
+        for (index, (_, _, _, bytes)) in BUNDLED_FONTS.iter().enumerate() {
             if cancelled.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -139,33 +155,60 @@ impl Fonts {
         let Some(bytes) = self.faces.get(self.registered) else {
             return Ok(self.registered == BUNDLED_FONTS.len());
         };
-        let (family, weight, _) = BUNDLED_FONTS[self.registered];
-        register_face(bytes.clone(), family, weight)?;
+        let (family, weight, _, _) = BUNDLED_FONTS[self.registered];
+        let bit = 1u16 << self.registered;
+        if self.registered_mask & bit == 0 {
+            register_face(bytes.clone(), family, weight)?;
+            self.registered_mask |= bit;
+        }
         self.registered += 1;
         Ok(self.registered == BUNDLED_FONTS.len())
     }
 
-    /// Register every bundled font directly from static ELF slices and switch
-    /// UI theme families in one pass for the direct first-screen shelf path.
-    /// Avoids synchronous `MADV_WILLNEED` prefaulting on the main thread so cold
-    /// launches only demand-page the glyphs actually needed for Frame #1.
-    pub fn register_all_direct(&mut self, ui: &AppWindow) -> Result<()> {
-        for index in self.registered..BUNDLED_FONTS.len() {
-            let (family, weight, bytes) = BUNDLED_FONTS[index];
-            let shared: FontBytes = Arc::new(bytes);
-            if self.faces.len() == index {
-                self.faces.push(shared.clone());
+    /// Register the faces rendered on Library Frame #1 directly from static ELF
+    /// slices and switch UI theme families in one pass for the direct first-screen
+    /// shelf path. The remaining non-Library faces are registered right after
+    /// Frame #1 submits via `register_deferred_direct()`.
+    pub fn register_library_direct(&mut self, ui: &AppWindow) -> Result<()> {
+        for (index, &(family, weight, library_first_frame, bytes)) in
+            BUNDLED_FONTS.iter().enumerate()
+        {
+            if !library_first_frame {
+                continue;
             }
-            register_face(shared, family, weight)?;
-            self.registered = index + 1;
+            let bit = 1u16 << index;
+            if self.registered_mask & bit == 0 {
+                register_face(Arc::new(bytes), family, weight)?;
+                self.registered_mask |= bit;
+            }
         }
+        self.deferred_pending = self.registered_mask != ((1u16 << BUNDLED_FONTS.len()) - 1);
         #[cfg(feature = "startup-stage-diagnostics")]
         {
             startup_transition(StartupTransition::FontsReady);
             startup_transition(StartupTransition::FontsReceived);
         }
         aidoku_kindle::reader_timing::mark("fonts_loaded");
-        self.finish(ui)?;
+        self.publish_families(ui);
+        Ok(())
+    }
+
+    /// Register any bundled faces deferred across Library Frame #1 without
+    /// altering UI theme properties or re-counting font initialization.
+    pub fn register_deferred_direct(&mut self) -> Result<()> {
+        if !self.deferred_pending {
+            return Ok(());
+        }
+        for (index, &(family, weight, _, bytes)) in BUNDLED_FONTS.iter().enumerate() {
+            let bit = 1u16 << index;
+            if self.registered_mask & bit == 0 {
+                register_face(Arc::new(bytes), family, weight)?;
+                self.registered_mask |= bit;
+            }
+        }
+        self.registered = BUNDLED_FONTS.len();
+        self.deferred_pending = false;
+        aidoku_kindle::reader_timing::mark("fonts_deferred_registered");
         Ok(())
     }
 
@@ -175,6 +218,11 @@ impl Fonts {
             self.registered == BUNDLED_FONTS.len(),
             "Bundled font registration is not complete"
         );
+        self.publish_families(ui);
+        Ok(())
+    }
+
+    fn publish_families(&self, ui: &AppWindow) {
         {
             let mut collection = slint::fontique_010::shared_collection();
             let fallback = collection.family_id(LOCALE_FALLBACK_FAMILY);
@@ -195,7 +243,6 @@ impl Fonts {
         #[cfg(feature = "startup-stage-diagnostics")]
         startup_transition(StartupTransition::FontsRegistered);
         aidoku_kindle::reader_timing::mark("fonts_registered");
-        Ok(())
     }
 }
 
@@ -223,7 +270,7 @@ fn prefault_primary_library_fonts(cancelled: &AtomicBool) {
             return;
         }
         let page_size = page_size as usize;
-        for (family, _, bytes) in BUNDLED_FONTS {
+        for (family, _, _, bytes) in BUNDLED_FONTS {
             if cancelled.load(Ordering::Acquire) {
                 return;
             }
@@ -324,8 +371,8 @@ mod tests {
         // the manifest of build-expanded gzip assets.
         let observed = BUNDLED_FONTS
             .iter()
-            .filter(|(family, _, _)| *family != LOCALE_FALLBACK_FAMILY)
-            .map(|(_, _, bytes)| (format!("{:x}", Sha256::digest(bytes)), bytes.len() as u64))
+            .filter(|(family, _, _, _)| *family != LOCALE_FALLBACK_FAMILY)
+            .map(|(_, _, _, bytes)| (format!("{:x}", Sha256::digest(bytes)), bytes.len() as u64))
             .collect::<BTreeSet<_>>();
         assert_eq!(observed.len(), BUNDLED_FONTS.len() - 1);
         assert_eq!(observed, expected);
@@ -336,12 +383,46 @@ mod tests {
         let mut delivered = 0;
         Fonts::prepare_faces(&AtomicBool::new(false), |face| {
             let bytes = face.bytes.as_ref().as_ref();
-            assert_eq!(bytes.as_ptr(), BUNDLED_FONTS[face.index].2.as_ptr());
-            assert_eq!(bytes.len(), BUNDLED_FONTS[face.index].2.len());
+            assert_eq!(bytes.as_ptr(), BUNDLED_FONTS[face.index].3.as_ptr());
+            assert_eq!(bytes.len(), BUNDLED_FONTS[face.index].3.len());
             delivered += 1;
             Ok(())
         })
         .unwrap();
         assert_eq!(delivered, BUNDLED_FONTS.len());
+    }
+
+    #[test]
+    fn library_first_frame_faces_cover_library_weights_and_defer_unused_faces() {
+        let immediate: Vec<(&str, f32)> = BUNDLED_FONTS
+            .iter()
+            .filter(|(_, _, library_first_frame, _)| *library_first_frame)
+            .map(|(family, weight, _, _)| (*family, *weight))
+            .collect();
+        let deferred: Vec<(&str, f32)> = BUNDLED_FONTS
+            .iter()
+            .filter(|(_, _, library_first_frame, _)| !*library_first_frame)
+            .map(|(family, weight, _, _)| (*family, *weight))
+            .collect();
+        assert_eq!(
+            immediate,
+            vec![
+                ("Noto Sans CJK SC", 400.0),
+                ("Noto Sans CJK SC", 700.0),
+                ("Noto Serif CJK SC", 700.0),
+                ("Literata", 400.0),
+                ("Literata", 600.0),
+                ("Literata", 700.0),
+                (LOCALE_FALLBACK_FAMILY, 400.0),
+            ]
+        );
+        assert_eq!(
+            deferred,
+            vec![
+                ("Noto Sans CJK SC", 500.0),
+                ("Noto Serif CJK SC", 400.0),
+                ("Noto Serif CJK SC", 900.0),
+            ]
+        );
     }
 }

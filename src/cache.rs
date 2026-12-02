@@ -556,49 +556,73 @@ impl CacheManager {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&index, fs::Permissions::from_mode(0o600))
-                .context("Restrict the cache index permissions")?;
+            let needs_chmod = fs::metadata(&index)
+                .map(|meta| (meta.permissions().mode() & 0o777) != 0o600)
+                .unwrap_or(true);
+            if needs_chmod {
+                fs::set_permissions(&index, fs::Permissions::from_mode(0o600))
+                    .context("Restrict the cache index permissions")?;
+            }
         }
         database.busy_timeout(Duration::from_secs(5))?;
-        database
-            .execute_batch(
-                "PRAGMA journal_mode=DELETE;
-             PRAGMA synchronous=FULL;
+        let journal_mode: String =
+            database.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if !journal_mode.eq_ignore_ascii_case("delete") {
+            database.pragma_update(None, "journal_mode", "DELETE")?;
+        }
+        database.execute_batch(
+            "PRAGMA synchronous=FULL;
              PRAGMA foreign_keys=ON;
-             PRAGMA mmap_size=0;
-             CREATE TABLE IF NOT EXISTS artifacts (
-                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, cache_key TEXT NOT NULL,
-                 size INTEGER NOT NULL CHECK(size >= 0), checksum TEXT NOT NULL,
-                 fingerprint TEXT NOT NULL, last_access INTEGER NOT NULL,
-                 valid INTEGER NOT NULL DEFAULT 1
-             );
-             CREATE INDEX IF NOT EXISTS artifact_lru ON artifacts(last_access);
-             CREATE TABLE IF NOT EXISTS aliases (
-                 alias_key TEXT PRIMARY KEY,
-                 artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-                 cover INTEGER CHECK(cover IN (0,1))
-             );
-             CREATE INDEX IF NOT EXISTS alias_artifact ON aliases(artifact_id);
-             CREATE TABLE IF NOT EXISTS pins (
-                 raw_key TEXT NOT NULL, owner TEXT NOT NULL,
-                 process_id INTEGER NOT NULL DEFAULT 0,
-                 PRIMARY KEY(raw_key, owner)
-             );
-             CREATE INDEX IF NOT EXISTS pin_owner ON pins(owner);",
-            )
-            .context("Initialize the shared cache index")?;
-        initialize_alias_classification(&mut database)?;
-        let pin_columns = {
-            let mut statement = database.prepare("PRAGMA table_info(pins)")?;
-            statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        if !pin_columns.iter().any(|name| name == "process_id") {
-            database.execute(
-                "ALTER TABLE pins ADD COLUMN process_id INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
+             PRAGMA mmap_size=0;",
+        )?;
+        let cache_schema_ready: bool = database.query_row(
+            "SELECT
+                (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('artifacts','aliases','pins')) = 3
+                AND (SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN (
+                    'artifact_lru','alias_artifact','pin_owner','alias_artifact_cover'
+                )) = 4
+                AND EXISTS(SELECT 1 FROM pragma_table_info('aliases') WHERE name='cover')
+                AND EXISTS(SELECT 1 FROM pragma_table_info('pins') WHERE name='process_id')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !cache_schema_ready {
+            database
+                .execute_batch(
+                    "CREATE TABLE IF NOT EXISTS artifacts (
+                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, cache_key TEXT NOT NULL,
+                     size INTEGER NOT NULL CHECK(size >= 0), checksum TEXT NOT NULL,
+                     fingerprint TEXT NOT NULL, last_access INTEGER NOT NULL,
+                     valid INTEGER NOT NULL DEFAULT 1
+                 );
+                 CREATE INDEX IF NOT EXISTS artifact_lru ON artifacts(last_access);
+                 CREATE TABLE IF NOT EXISTS aliases (
+                     alias_key TEXT PRIMARY KEY,
+                     artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+                     cover INTEGER CHECK(cover IN (0,1))
+                 );
+                 CREATE INDEX IF NOT EXISTS alias_artifact ON aliases(artifact_id);
+                 CREATE TABLE IF NOT EXISTS pins (
+                     raw_key TEXT NOT NULL, owner TEXT NOT NULL,
+                     process_id INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY(raw_key, owner)
+                 );
+                 CREATE INDEX IF NOT EXISTS pin_owner ON pins(owner);",
+                )
+                .context("Initialize the shared cache index")?;
+            initialize_alias_classification(&mut database)?;
+            let pin_columns = {
+                let mut statement = database.prepare("PRAGMA table_info(pins)")?;
+                statement
+                    .query_map([], |row| row.get::<_, String>(1))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            if !pin_columns.iter().any(|name| name == "process_id") {
+                database.execute(
+                    "ALTER TABLE pins ADD COLUMN process_id INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )?;
+            }
         }
         let access_clock = database.query_row(
             "SELECT COALESCE(MAX(last_access), 0) FROM artifacts",

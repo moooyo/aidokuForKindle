@@ -8,7 +8,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
@@ -68,25 +68,41 @@ impl WakeGate {
 
 #[derive(Clone)]
 struct StartupWake {
-    window: slint::Weak<AppWindow>,
+    window: Arc<OnceLock<slint::Weak<AppWindow>>>,
     gate: Arc<WakeGate>,
 }
 
 impl StartupWake {
+    #[cfg(test)]
     fn new(window: slint::Weak<AppWindow>) -> Self {
+        let slot = Arc::new(OnceLock::new());
+        let _ = slot.set(window);
         Self {
-            window,
+            window: slot,
             gate: Arc::new(WakeGate::default()),
         }
     }
 
+    fn deferred() -> Self {
+        Self {
+            window: Arc::new(OnceLock::new()),
+            gate: Arc::new(WakeGate::default()),
+        }
+    }
+
+    fn bind(&self, window: slint::Weak<AppWindow>) {
+        let _ = self.window.set(window);
+    }
+
     fn request(&self) {
+        let Some(window) = self.window.get() else {
+            return;
+        };
         if !self.gate.request() {
             return;
         }
         let gate = self.gate.clone();
-        if self
-            .window
+        if window
             .upgrade_in_event_loop(move |ui| {
                 if gate.begin_dispatch() {
                     ui.global::<Commands>().invoke_job_ready();
@@ -148,8 +164,46 @@ pub struct Startup {
 }
 
 impl Startup {
+    #[cfg(test)]
     pub fn new(
         ui: &AppWindow,
+        options: AppOptions,
+        profile: DeviceProfile,
+        import: Option<PathBuf>,
+        submitted_baseline: u64,
+        warm_limit: u8,
+    ) -> Self {
+        Self::with_wake(
+            StartupWake::new(ui.as_weak()),
+            options,
+            profile,
+            import,
+            submitted_baseline,
+            warm_limit,
+        )
+    }
+
+    /// Construct before `AppWindow::new()` so direct-shelf preparation workers
+    /// can overlap window construction and font registration after backend setup.
+    pub fn new_deferred(
+        options: AppOptions,
+        profile: DeviceProfile,
+        import: Option<PathBuf>,
+        submitted_baseline: u64,
+        warm_limit: u8,
+    ) -> Self {
+        Self::with_wake(
+            StartupWake::deferred(),
+            options,
+            profile,
+            import,
+            submitted_baseline,
+            warm_limit,
+        )
+    }
+
+    fn with_wake(
+        wake: StartupWake,
         options: AppOptions,
         profile: DeviceProfile,
         import: Option<PathBuf>,
@@ -169,7 +223,7 @@ impl Startup {
             completed,
             handles: Vec::new(),
             cancelled: Arc::new(AtomicBool::new(false)),
-            wake: StartupWake::new(ui.as_weak()),
+            wake,
             continuation_pending: Rc::new(Cell::new(false)),
             first_scene: FirstScene {
                 submitted_baseline,
@@ -184,6 +238,43 @@ impl Startup {
             failed: false,
             activity_at: Instant::now(),
             activity_frame: 0,
+        }
+    }
+
+    pub fn bind_window(&self, ui: &AppWindow) {
+        self.wake.bind(ui.as_weak());
+    }
+
+    pub fn fonts_registered(&self) -> bool {
+        self.fonts_registered
+    }
+
+    /// Start the background metadata and toolbar workers immediately after
+    /// `install_backend()` on direct-shelf launches, overlapping SQLite/cache
+    /// open and LIPC toolbar probing with `AppWindow::new()` on the main thread.
+    pub fn begin_direct_shelf_workers(&mut self, platform: &Platform) -> Result<()> {
+        if self.ready
+            || self.failed
+            || self.workers_started
+            || self.cancelled.load(Ordering::Acquire)
+            || !crate::bootstrap_lifecycle::startup_speculation_allowed()
+        {
+            return Ok(());
+        }
+        self.prepare_toolbar_in_background(platform);
+        self.workers_started = true;
+        self.spawn_startup_worker()?;
+        aidoku_kindle::reader_timing::mark("startup_workers_started");
+        Ok(())
+    }
+
+    /// Register non-Library bundled faces deferred across Frame #1.
+    pub fn finish_deferred_fonts(&mut self) {
+        if self.cancelled.load(Ordering::Acquire) {
+            return;
+        }
+        if let Err(error) = self.fonts.register_deferred_direct() {
+            eprintln!("aidoku: deferred bundled font registration failed: {error:#}");
         }
     }
 
@@ -233,11 +324,8 @@ impl Startup {
         if !crate::bootstrap_lifecycle::startup_speculation_allowed() {
             return Ok(false);
         }
-        self.prepare_toolbar_in_background(platform);
-        self.workers_started = true;
-        self.spawn_startup_worker()?;
-        aidoku_kindle::reader_timing::mark("startup_workers_started");
-        self.fonts.register_all_direct(ui)?;
+        self.begin_direct_shelf_workers(platform)?;
+        self.fonts.register_library_direct(ui)?;
         self.fonts_registered = true;
 
         while self.prepared.is_none() {

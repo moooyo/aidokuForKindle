@@ -48,40 +48,49 @@ impl Language {
 
 static LANGUAGE: AtomicU8 = AtomicU8::new(Language::SimplifiedChinese as u8);
 
-struct Catalogs {
-    simplified: Map<String, Value>,
-    traditional: Map<String, Value>,
-    english: Map<String, Value>,
-    japanese: Map<String, Value>,
-}
-
-fn catalogs() -> &'static Catalogs {
-    static CATALOGS: OnceLock<Catalogs> = OnceLock::new();
-    CATALOGS.get_or_init(|| Catalogs {
-        simplified: serde_json::from_str(include_str!("../assets/i18n/zh-CN.json"))
-            .expect("Bundled Simplified Chinese translations"),
-        traditional: serde_json::from_str(include_str!("../assets/i18n/zh-TW.json"))
-            .expect("Bundled Traditional Chinese translations"),
-        english: serde_json::from_str(include_str!("../assets/i18n/en.json"))
-            .expect("Bundled English translations"),
-        japanese: serde_json::from_str(include_str!("../assets/i18n/ja.json"))
-            .expect("Bundled Japanese translations"),
-    })
+fn catalog(language: Language) -> &'static Map<String, Value> {
+    static SIMPLIFIED: OnceLock<Map<String, Value>> = OnceLock::new();
+    static TRADITIONAL: OnceLock<Map<String, Value>> = OnceLock::new();
+    static ENGLISH: OnceLock<Map<String, Value>> = OnceLock::new();
+    static JAPANESE: OnceLock<Map<String, Value>> = OnceLock::new();
+    match language {
+        Language::SimplifiedChinese => SIMPLIFIED.get_or_init(|| {
+            serde_json::from_str(include_str!("../assets/i18n/zh-CN.json"))
+                .expect("Bundled Simplified Chinese translations")
+        }),
+        Language::TraditionalChinese => TRADITIONAL.get_or_init(|| {
+            serde_json::from_str(include_str!("../assets/i18n/zh-TW.json"))
+                .expect("Bundled Traditional Chinese translations")
+        }),
+        Language::English => ENGLISH.get_or_init(|| {
+            serde_json::from_str(include_str!("../assets/i18n/en.json"))
+                .expect("Bundled English translations")
+        }),
+        Language::Japanese => JAPANESE.get_or_init(|| {
+            serde_json::from_str(include_str!("../assets/i18n/ja.json"))
+                .expect("Bundled Japanese translations")
+        }),
+    }
 }
 
 fn lookup(language: Language, key: &str) -> Option<&'static str> {
-    let catalogs = catalogs();
-    let selected = match language {
-        Language::SimplifiedChinese => &catalogs.simplified,
-        Language::TraditionalChinese => &catalogs.traditional,
-        Language::English => &catalogs.english,
-        Language::Japanese => &catalogs.japanese,
-    };
-    selected
+    catalog(language)
         .get(key)
         .and_then(Value::as_str)
-        .or_else(|| catalogs.english.get(key).and_then(Value::as_str))
-        .or_else(|| catalogs.simplified.get(key).and_then(Value::as_str))
+        .or_else(|| {
+            (language != Language::English)
+                .then(|| catalog(Language::English).get(key).and_then(Value::as_str))
+                .flatten()
+        })
+        .or_else(|| {
+            (language != Language::SimplifiedChinese)
+                .then(|| {
+                    catalog(Language::SimplifiedChinese)
+                        .get(key)
+                        .and_then(Value::as_str)
+                })
+                .flatten()
+        })
 }
 
 /// Select the process interface language. Unknown codes leave it unchanged.
@@ -141,14 +150,14 @@ mod tests {
 
     #[test]
     fn translated_templates_preserve_named_placeholders() {
-        let catalogs = catalogs();
+        let simplified = catalog(Language::SimplifiedChinese);
         for (locale, translations) in [
-            ("en", &catalogs.english),
-            ("zh-TW", &catalogs.traditional),
-            ("ja", &catalogs.japanese),
+            ("en", catalog(Language::English)),
+            ("zh-TW", catalog(Language::TraditionalChinese)),
+            ("ja", catalog(Language::Japanese)),
         ] {
             for (key, translated) in translations {
-                let Some(original) = catalogs.simplified.get(key).and_then(Value::as_str) else {
+                let Some(original) = simplified.get(key).and_then(Value::as_str) else {
                     continue;
                 };
                 assert_eq!(
@@ -162,13 +171,13 @@ mod tests {
 
     #[test]
     fn every_supported_catalog_covers_the_bundled_interface() {
-        let catalogs = catalogs();
+        let simplified = catalog(Language::SimplifiedChinese);
         for (locale, translations) in [
-            ("en", &catalogs.english),
-            ("zh-TW", &catalogs.traditional),
-            ("ja", &catalogs.japanese),
+            ("en", catalog(Language::English)),
+            ("zh-TW", catalog(Language::TraditionalChinese)),
+            ("ja", catalog(Language::Japanese)),
         ] {
-            for key in catalogs.simplified.keys() {
+            for key in simplified.keys() {
                 assert!(
                     translations.get(key).and_then(Value::as_str).is_some(),
                     "Missing translation for {locale}/{key}"

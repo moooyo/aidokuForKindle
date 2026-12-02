@@ -954,8 +954,28 @@ static bool query_sensor_pressure(int fd) {
     return ioctl(fd, evdev_ior(0x40 + ABS_PRESSURE_CODE, sizeof(info)), info) == 0;
 }
 
+struct sensor_probe_state {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    bool ready;
+    bool ok;
+    bool automatic;
+};
+
+static void sensor_probe_publish(struct sensor_probe_state *state, bool ok, bool automatic) {
+    if (!state) return;
+    pthread_mutex_lock(&state->mu);
+    if (!state->ready) {
+        state->ok = ok;
+        state->automatic = automatic;
+        state->ready = true;
+        pthread_cond_signal(&state->cv);
+    }
+    pthread_mutex_unlock(&state->mu);
+}
+
 /* Returns true on success (setting *automatic), false on I/O or ambiguity error. */
-static bool observe_native_portrait_sensor(bool *automatic) {
+static bool observe_native_portrait_sensor(bool *automatic, struct sensor_probe_state *notify) {
 #ifdef AIDOKU_STARTUP_PORTRAIT_TEST
     const char *lib_path = getenv("AIDOKU_TEST_LIPC_LIBRARY");
     if (lib_path && *lib_path) {
@@ -963,7 +983,11 @@ static bool observe_native_portrait_sensor(bool *automatic) {
         if (h) {
             typedef int (*test_sensor_fn)(bool *);
             test_sensor_fn hook = (test_sensor_fn)dlsym(h, "aidoku_test_sensor_observe");
-            if (hook) return hook(automatic) == 0;
+            if (hook) {
+                bool ok = (hook(automatic) == 0);
+                sensor_probe_publish(notify, ok, ok ? *automatic : false);
+                return ok;
+            }
         }
     }
 #endif
@@ -1009,10 +1033,17 @@ static bool observe_native_portrait_sensor(bool *automatic) {
             struct evdev_snapshot recheck;
             if (capture_evdev_snapshot(&recheck) && evdev_snapshot_equal(&snap, &recheck)) {
                 bool ok = query_sensor_pressure(found_fd);
+                if (ok) {
+                    *automatic = true;
+                    /* Publish readiness before closing the read-only evdev fd so
+                     * Linux 4.9 evdev_release() synchronize_rcu() overlaps the
+                     * remaining LIPC queries and calibration publication. */
+                    sensor_probe_publish(notify, true, true);
+                    close(found_fd);
+                    return true;
+                }
                 close(found_fd);
-                if (!ok) return false;
-                *automatic = true;
-                return true;
+                return false;
             }
         }
         if (found_fd >= 0) close(found_fd);
@@ -1050,12 +1081,17 @@ static bool observe_native_portrait_sensor(bool *automatic) {
     }
     if (found_fd >= 0) {
         bool ok = query_sensor_pressure(found_fd);
+        if (ok) {
+            *automatic = true;
+            sensor_probe_publish(notify, true, true);
+            close(found_fd);
+            return true;
+        }
         close(found_fd);
-        if (!ok) return false;
-        *automatic = true;
-        return true;
+        return false;
     }
     *automatic = false;
+    sensor_probe_publish(notify, true, false);
     return true;
 }
 
@@ -1251,14 +1287,11 @@ static bool publish_done(int dir_fd, const char *done) {
     return renameat(dir_fd, "native-read-done.pending", dir_fd, "native-read-done") == 0;
 }
 
-struct sensor_probe_state {
-    bool ok;
-    bool automatic;
-};
-
 static void *sensor_probe_worker(void *arg) {
     struct sensor_probe_state *state = (struct sensor_probe_state *)arg;
-    state->ok = observe_native_portrait_sensor(&state->automatic);
+    bool automatic = false;
+    bool ok = observe_native_portrait_sensor(&automatic, state);
+    sensor_probe_publish(state, ok, ok ? automatic : false);
     return NULL;
 }
 
@@ -1274,17 +1307,24 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
     uint64_t deadline = started + TRANSACTION_TIMEOUT_MS;
 
     /* Overlap the read-only evdev sensor scan and its Linux 4.9 evdev_release
-     * synchronize_rcu() close wait with LIPC session open and initial queries.
-     * This runs only after launcher permission and lease checks succeed. */
-    struct sensor_probe_state sensor_state = {.ok = false, .automatic = false};
+     * synchronize_rcu() close wait across the entire LIPC session and record
+     * publication. This runs only after launcher permission and lease checks succeed. */
+    struct sensor_probe_state sensor_state = {
+        .mu = PTHREAD_MUTEX_INITIALIZER,
+        .cv = PTHREAD_COND_INITIALIZER,
+        .ready = false,
+        .ok = false,
+        .automatic = false,
+    };
     pthread_t sensor_thread;
     bool sensor_async =
         (pthread_create(&sensor_thread, NULL, sensor_probe_worker, &sensor_state) == 0);
-    bool sensor_joined = false;
 
     struct lipc_api api;
     if (!lipc_open_session(&api)) {
         if (sensor_async) (void)pthread_join(sensor_thread, NULL);
+        pthread_cond_destroy(&sensor_state.cv);
+        pthread_mutex_destroy(&sensor_state.mu);
         return false;
     }
 
@@ -1314,12 +1354,15 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
         if (!mode) break;
         if (!probe_native_framebuffer(&fb_before)) break;
         if (sensor_async) {
-            (void)pthread_join(sensor_thread, NULL);
-            sensor_joined = true;
-            if (!sensor_state.ok) break;
+            pthread_mutex_lock(&sensor_state.mu);
+            while (!sensor_state.ready)
+                pthread_cond_wait(&sensor_state.cv, &sensor_state.mu);
+            bool sensor_ok = sensor_state.ok;
             automatic = sensor_state.automatic;
+            pthread_mutex_unlock(&sensor_state.mu);
+            if (!sensor_ok) break;
         } else {
-            if (!observe_native_portrait_sensor(&automatic)) break;
+            if (!observe_native_portrait_sensor(&automatic, NULL)) break;
         }
         if (automatic) {
             direction = lipc_read_direction(&api, profile, deadline);
@@ -1339,17 +1382,21 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
         observed_ok = true;
     } while (0);
 
-    if (sensor_async && !sensor_joined) (void)pthread_join(sensor_thread, NULL);
     lipc_close_session(&api);
-    if (!observed_ok || !deadline_ok(deadline)) return false;
-    if (!lease_still_valid(ctx, &initial)) return false;
-
-    static char json[MAX_MARKER_BYTES];
-    size_t json_len = 0;
-    if (!format_startup_calibration(ctx, &initial, profile, mode, direction,
-                                    &fb_after, json, &json_len))
-        return false;
-    if (!publish_calibration_record(ctx, &initial, json, json_len)) return false;
+    bool published = false;
+    if (observed_ok && deadline_ok(deadline) && lease_still_valid(ctx, &initial)) {
+        static char json[MAX_MARKER_BYTES];
+        size_t json_len = 0;
+        if (format_startup_calibration(ctx, &initial, profile, mode, direction,
+                                       &fb_after, json, &json_len) &&
+            publish_calibration_record(ctx, &initial, json, json_len)) {
+            published = true;
+        }
+    }
+    if (sensor_async) (void)pthread_join(sensor_thread, NULL);
+    pthread_cond_destroy(&sensor_state.cv);
+    pthread_mutex_destroy(&sensor_state.mu);
+    if (!published) return false;
 
     if (observe_sleep) {
         int n = snprintf(result, 16, "PUBLISHED %d\n", sleep_supported ? 1 : 0);
@@ -1411,7 +1458,7 @@ int main(int argc, char **argv) {
              "%ld:%s:%s\n", (long)group_id, argv[2], nonce);
 
     /* Wait for launcher-gated permission before any firmware library load or IPC. */
-    const struct timespec tick = {.tv_nsec = 1000000};
+    const struct timespec tick = {.tv_nsec = 250000};
     for (;;) {
         char perm_buf[160];
         size_t perm_len = 0;

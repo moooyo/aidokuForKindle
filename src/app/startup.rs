@@ -170,11 +170,6 @@ impl App {
         let database = data_dir.join("library.sqlite3");
         let store = Store::open(&database)?;
         let disk_cache = crate::cache::CacheManager::open(&data_dir)?;
-        crate::resident::prepare(&options);
-        let network_control = crate::sources::NetworkControl::open(&data_dir)?;
-        // Preparation must also be safe when powerd parks an unfinished boot.
-        // The UI opens this gate only while it owns an active display.
-        network_control.suspend();
         if options.demo {
             crate::demo::seed_for_screen(
                 &store,
@@ -187,6 +182,22 @@ impl App {
                 store.save_source(&source)?;
             }
         }
+        // Overlap the suspended download worker's secondary SQLite open with
+        // network control, preferences, continuation, and log state startup.
+        let pending_downloads = DownloadWorker::spawn_initialized(
+            data_dir.clone(),
+            database,
+            crate::downloads::DownloadOptions {
+                offline: options.offline || options.demo,
+                ..crate::downloads::DownloadOptions::default()
+            },
+            true,
+        )?;
+        crate::resident::prepare(&options);
+        let network_control = crate::sources::NetworkControl::open(&data_dir)?;
+        // Preparation must also be safe when powerd parks an unfinished boot.
+        // The UI opens this gate only while it owns an active display.
+        network_control.suspend();
         let mut prefs = store.preferences()?;
         if options.landscape {
             prefs.landscape = true;
@@ -229,15 +240,7 @@ impl App {
         };
         let data_management =
             data_management::DataManagementState::open(&data_dir, prefs.write_logs)?;
-        let downloads = DownloadWorker::start_initialized(
-            data_dir.clone(),
-            database,
-            crate::downloads::DownloadOptions {
-                offline: options.offline || options.demo,
-                ..crate::downloads::DownloadOptions::default()
-            },
-            true,
-        )?;
+        let downloads = pending_downloads.wait_ready()?;
         crate::reader_timing::mark("application_prepared");
         Ok((
             PreparedApp {

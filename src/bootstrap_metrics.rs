@@ -130,6 +130,12 @@ pub fn observe(
         }
         if frame.submitted && platform.release_startup_render_priority() {
             reader_timing::mark("startup_background_covers_admitted");
+            // Frame #1 is already handed off to EPDC; register the 3 deferred
+            // non-Library bundled faces now while the panel runs its GC16 refresh
+            // so every face is ready before the initial input barrier opens.
+            if let Some(startup) = startup.upgrade() {
+                startup.borrow_mut().finish_deferred_fonts();
+            }
             if let Some(app) = application.upgrade().and_then(|slot| slot.borrow().clone()) {
                 app.borrow_mut().begin_startup_cover_publication(last_cover_grace);
             }

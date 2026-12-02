@@ -201,6 +201,60 @@ pub struct DownloadWorker {
     suspend: Arc<SuspendState>,
 }
 
+/// In-flight download worker whose startup acknowledgement can overlap other
+/// read-only preparation before being materialized into a `DownloadWorker`.
+pub(crate) struct PendingDownloadWorker {
+    startup: Option<Receiver<Result<()>>>,
+    join_handle: Option<JoinHandle<()>>,
+    commands: Sender<Command>,
+    events: Option<Receiver<DownloadEvent>>,
+    controls: Option<Controls>,
+    stopping: Arc<AtomicBool>,
+    stopped: Option<Arc<(Mutex<bool>, Condvar)>>,
+    terminal_error: Option<Arc<Mutex<Option<String>>>>,
+    suspend: Option<Arc<SuspendState>>,
+}
+
+impl PendingDownloadWorker {
+    pub(crate) fn wait_ready(mut self) -> Result<DownloadWorker> {
+        let startup = self
+            .startup
+            .take()
+            .expect("PendingDownloadWorker already awaited");
+        let join_handle = self
+            .join_handle
+            .take()
+            .expect("PendingDownloadWorker missing join handle");
+        let join_handle = await_worker_startup(startup, join_handle)?;
+        Ok(DownloadWorker {
+            commands: self.commands.clone(),
+            events: self.events.take().expect("PendingDownloadWorker events"),
+            controls: self
+                .controls
+                .take()
+                .expect("PendingDownloadWorker controls"),
+            stopping: self.stopping.clone(),
+            stopped: self.stopped.take().expect("PendingDownloadWorker stopped"),
+            terminal_error: self
+                .terminal_error
+                .take()
+                .expect("PendingDownloadWorker terminal_error"),
+            join_handle: Mutex::new(Some(join_handle)),
+            suspend: self.suspend.take().expect("PendingDownloadWorker suspend"),
+        })
+    }
+}
+
+impl Drop for PendingDownloadWorker {
+    fn drop(&mut self) {
+        if let Some(join_handle) = self.join_handle.take() {
+            self.stopping.store(true, Ordering::Release);
+            let _ = self.commands.send(Command::Stop);
+            let _ = join_handle.join();
+        }
+    }
+}
+
 impl DownloadWorker {
     pub fn start(data_dir: PathBuf, database_path: PathBuf) -> Result<Self> {
         Self::start_configured(data_dir, database_path, DownloadOptions::default())
@@ -259,7 +313,18 @@ impl DownloadWorker {
         options: DownloadOptions,
         suspended: bool,
     ) -> Result<Self> {
-        Self::start_internal(
+        Self::spawn_initialized(data_dir, database_path, options, suspended)?.wait_ready()
+    }
+
+    /// Spawn the initialized download worker thread and return a handle whose
+    /// readiness acknowledgement can be overlapped with read-only startup work.
+    pub(crate) fn spawn_initialized(
+        data_dir: PathBuf,
+        database_path: PathBuf,
+        options: DownloadOptions,
+        suspended: bool,
+    ) -> Result<PendingDownloadWorker> {
+        Self::spawn_internal(
             data_dir,
             database_path,
             options,
@@ -275,6 +340,17 @@ impl DownloadWorker {
         suspended: bool,
         database_startup: DatabaseStartup,
     ) -> Result<Self> {
+        Self::spawn_internal(data_dir, database_path, options, suspended, database_startup)?
+            .wait_ready()
+    }
+
+    fn spawn_internal(
+        data_dir: PathBuf,
+        database_path: PathBuf,
+        options: DownloadOptions,
+        suspended: bool,
+        database_startup: DatabaseStartup,
+    ) -> Result<PendingDownloadWorker> {
         ensure!(
             (1..=2).contains(&options.page_concurrency),
             "Download page concurrency must be one or two"
@@ -349,16 +425,16 @@ impl DownloadWorker {
                 changed.notify_all();
             })
             .context("Start the download worker")?;
-        let join_handle = await_worker_startup(startup, join_handle)?;
-        Ok(Self {
+        Ok(PendingDownloadWorker {
+            startup: Some(startup),
+            join_handle: Some(join_handle),
             commands,
-            events,
-            controls,
+            events: Some(events),
+            controls: Some(controls),
             stopping,
-            stopped,
-            terminal_error,
-            join_handle: Mutex::new(Some(join_handle)),
-            suspend,
+            stopped: Some(stopped),
+            terminal_error: Some(terminal_error),
+            suspend: Some(suspend),
         })
     }
 

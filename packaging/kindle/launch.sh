@@ -373,8 +373,8 @@ start_legacy_native_read() {
 
 finish_native_read() {
     NATIVE_READ_BIRTH=''; NATIVE_READ_STATE=''
-    # Keep the same two-second sleep budget, with a 2 ms permission handshake
-    # and 5 ms completion polling while the native calibrator executes.
+    # Keep the same two-second sleep budget, with a 1 ms permission handshake
+    # and 2 ms completion polling while the native calibrator executes.
     native_read_budget_ms=2000
     native_read_status=1
     native_read_released=0
@@ -412,9 +412,9 @@ finish_native_read() {
         fi
         if [ "${native_portrait_mode:-}" = native ]; then
             if [ "$native_read_released" -eq 0 ]; then
-                native_read_step_ms=2; usleep 2000
+                native_read_step_ms=1; usleep 1000
             else
-                native_read_step_ms=5; usleep 5000
+                native_read_step_ms=2; usleep 2000
             fi
         else
             native_read_step_ms=20; usleep 20000
@@ -543,6 +543,13 @@ retain_sleep_cover() {
 take_display() {
     [ "$DISPLAY_OWNED" -eq 0 ] || return 0
     DISPLAY_OWNED=1; PAUSED_WM_RECORDS=''; STATUSBAR_STOPPED=0; STATUSBAR_QUIESCED=0; STOCK_REPAINT_PENDING=1
+    statusbar_status_pid=''
+    if command -v status >/dev/null 2>&1 && command -v stop >/dev/null 2>&1 && command -v start >/dev/null 2>&1; then
+        # Overlap the read-only Upstart status probe with awesome discovery/SIGSTOP;
+        # stop statusbar still runs strictly after awesome is frozen.
+        rm -f "$LOCK_DIR/statusbar-status"
+        status statusbar >"$LOCK_DIR/statusbar-status" 2>/dev/null 3>&- & statusbar_status_pid=$!
+    fi
     # Freeze the WM before stopping statusbar can damage the stock X11 scene.
     if command -v pidof >/dev/null 2>&1; then
         for wm_pid in $(pidof awesome 2>/dev/null || :); do
@@ -557,8 +564,14 @@ take_display() {
             if kill -STOP "$wm_pid" 2>/dev/null; then PAUSED_WM_RECORDS="$PAUSED_WM_RECORDS $wm_pid:$wm_birth"; fi
         done
     fi
-    if command -v status >/dev/null 2>&1 && command -v stop >/dev/null 2>&1 && command -v start >/dev/null 2>&1; then
-        case "$(status statusbar 2>/dev/null || :)" in
+    if [ -n "$statusbar_status_pid" ]; then
+        wait "$statusbar_status_pid" 2>/dev/null || :
+        statusbar_status_out=''
+        if [ -f "$LOCK_DIR/statusbar-status" ] && [ ! -L "$LOCK_DIR/statusbar-status" ]; then
+            IFS= read -r statusbar_status_out <"$LOCK_DIR/statusbar-status" || :
+        fi
+        rm -f "$LOCK_DIR/statusbar-status"
+        case "$statusbar_status_out" in
             *start/running*)
                 if statusbar_stop_out=$(stop statusbar 2>/dev/null); then
                     STATUSBAR_STOPPED=1
@@ -681,7 +694,7 @@ start_observer() {
 wait_for_observer() {
     launcher_diag_mark observer_wait_begin
     observer_budget_ms=2000
-    observer_fast=15
+    observer_fast=30
     while [ "$observer_budget_ms" -gt 0 ]; do
         owned_pid "$OBSERVER_PID" "$ROOT_PID" || fail 'Power event observation ended before startup.'
         if [ -f "$LOCK_DIR/observer-command" ] && [ ! -L "$LOCK_DIR/observer-command" ] &&
@@ -689,8 +702,8 @@ wait_for_observer() {
             owned_pid "$observer_command" "$OBSERVER_PID"; then launcher_diag_mark observer_ready; return 0; fi
         if [ "$observer_fast" -gt 0 ]; then
             observer_fast=$((observer_fast - 1))
-            observer_budget_ms=$((observer_budget_ms - 2))
-            usleep 2000
+            observer_budget_ms=$((observer_budget_ms - 1))
+            usleep 1000
         else
             observer_budget_ms=$((observer_budget_ms - 20))
             usleep 20000
@@ -960,7 +973,7 @@ cleanup() {
     release_display "$EXIT_REDRAW"
     finish_catalog_notification
     if [ "$EVENT_FD_OPEN" -eq 1 ]; then exec 3>&-; EVENT_FD_OPEN=0; fi
-    for record in pid nonce generation phase epoch application-pid power-events sleep-request sleep-ready resume-request resume-ready fallback-sleep ordinary-exit lifecycle-state.json native-portrait-calibration resume-native-portrait-calibration native-read-output native-read-done native-read-command native-read-go runner-child runner-command observer-child observer-command ack-child ack-command wake-child wake-command wake-power resume-child resume-command; do rm -f "$LOCK_DIR/$record" "$LOCK_DIR/$record.pending"; done
+    for record in pid nonce generation phase epoch application-pid power-events sleep-request sleep-ready resume-request resume-ready fallback-sleep ordinary-exit lifecycle-state.json native-portrait-calibration resume-native-portrait-calibration native-read-output native-read-done native-read-command native-read-go statusbar-status runner-child runner-command observer-child observer-command ack-child ack-command wake-child wake-command wake-power resume-child resume-command; do rm -f "$LOCK_DIR/$record" "$LOCK_DIR/$record.pending"; done
     rm -f "$LOCK_DIR"/resume-native-portrait-calibration-*.pending
     rmdir "$LOCK_DIR" 2>/dev/null || :
     printf 'aidoku: Launcher worker exited with status %s.\n' "$cleanup_status" >&2

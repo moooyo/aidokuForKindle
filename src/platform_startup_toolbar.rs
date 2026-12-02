@@ -186,7 +186,10 @@ impl StartupToolbar {
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
 fn query(cancelled: &dyn Fn() -> bool) -> Option<(bool, u8)> {
-    let deadline = Instant::now() + Duration::from_millis(250);
+    // Non-blocking background probe: allow enough budget for cold-cache
+    // liblipc dlopen + D-Bus connect so `view()` receives the snapshot without
+    // falling back to synchronous LIPC on the UI thread.
+    let deadline = Instant::now() + Duration::from_millis(400);
     query_helper(deadline, cancelled).or_else(|| query_stock(deadline, cancelled))
 }
 
@@ -223,7 +226,7 @@ fn query_stock(deadline: Instant, cancelled: &dyn Fn() -> bool) -> Option<(bool,
 fn parse_radio_status(wifi: &str, battery: &str) -> Option<(bool, u8)> {
     let connected = match wifi.to_ascii_lowercase().as_str() {
         "connected" => true,
-        "disconnected" | "notconnected" | "connecting" | "disabled" | "idle" => false,
+        "disconnected" | "notconnected" | "connecting" | "disabled" | "idle" | "na" => false,
         _ => return None,
     };
     Some((connected, battery.parse::<u8>().ok()?.min(100)))
@@ -346,6 +349,7 @@ mod tests {
     fn radio_values_are_usable_only_if_they_parse() {
         assert_eq!(parse_radio_status("CONNECTED", "42"), Some((true, 42)));
         assert_eq!(parse_radio_status("disabled", "101"), Some((false, 100)));
+        assert_eq!(parse_radio_status("NA", "77"), Some((false, 77)));
         assert_eq!(parse_radio_status("unexpected", "42"), None);
         assert_eq!(parse_radio_status("idle", "?"), None);
     }

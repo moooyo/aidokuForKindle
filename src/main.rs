@@ -285,30 +285,12 @@ fn run(arguments: Arguments) -> Result<()> {
     platform.install_backend(Fonts::bootstrap_bytes())?;
     aidoku_kindle::reader_timing::mark("startup_backend_installed");
     bootstrap_lifecycle::install_signal_wakeup(platform.signal_wakeup_fd())?;
-    let ui = AppWindow::new().context("Create the application window")?;
-    ui.global::<State>()
-        .set_optimized_library_projection(startup_options.first_layout_optimized);
-    aidoku_kindle::reader_timing::mark("startup_window_constructed");
-    Fonts::register_bootstrap(&ui)?;
-    aidoku_kindle::reader_timing::mark("startup_bootstrap_font_registered");
-    ui.global::<State>()
-        .set_large_screen(arguments.device.is_scribe());
-    ui.global::<State>().set_landscape(arguments.landscape);
-    let (width, height) = platform.runtime_logical_size(arguments.landscape);
-    ui.set_canvas_width(width as f32);
-    ui.set_canvas_height(height as f32);
-    platform.configure_window(ui.window(), arguments.landscape)?;
     let direct_shelf_eligible = ordinary_library
         && arguments.capture.is_none()
         && arguments.state_output.is_none()
         && aidoku_kindle::startup_style::cached_hit(&data_dir, arguments.demo);
     let startup_data_dir = data_dir.clone();
-    if !direct_shelf_eligible {
-        bootstrap_presentation::configure_startup(&ui, &data_dir, arguments.demo)?;
-    }
-    let app: ApplicationSlot = Rc::new(RefCell::new(None));
-    let startup = Rc::new(RefCell::new(Startup::new(
-        &ui,
+    let startup = Rc::new(RefCell::new(Startup::new_deferred(
         AppOptions {
             data_dir,
             startup_options,
@@ -327,6 +309,33 @@ fn run(arguments: Arguments) -> Result<()> {
             0
         },
     )));
+    if direct_shelf_eligible {
+        // Overlap SQLite/cache open and the LIPC toolbar probe with Slint
+        // window construction and bundled font registration on the main thread.
+        startup
+            .borrow_mut()
+            .begin_direct_shelf_workers(&platform)?;
+    }
+    let ui = AppWindow::new().context("Create the application window")?;
+    startup.borrow().bind_window(&ui);
+    ui.global::<State>()
+        .set_optimized_library_projection(startup_options.first_layout_optimized);
+    aidoku_kindle::reader_timing::mark("startup_window_constructed");
+    if !direct_shelf_eligible {
+        Fonts::register_bootstrap(&ui)?;
+        aidoku_kindle::reader_timing::mark("startup_bootstrap_font_registered");
+    }
+    ui.global::<State>()
+        .set_large_screen(arguments.device.is_scribe());
+    ui.global::<State>().set_landscape(arguments.landscape);
+    let (width, height) = platform.runtime_logical_size(arguments.landscape);
+    ui.set_canvas_width(width as f32);
+    ui.set_canvas_height(height as f32);
+    platform.configure_window(ui.window(), arguments.landscape)?;
+    if !direct_shelf_eligible {
+        bootstrap_presentation::configure_startup(&ui, &startup_data_dir, arguments.demo)?;
+    }
+    let app: ApplicationSlot = Rc::new(RefCell::new(None));
     {
         let ui_weak = ui.as_weak();
         ui.global::<Commands>()
@@ -699,6 +708,11 @@ fn run(arguments: Arguments) -> Result<()> {
                 true
             }
             Ok(false) => {
+                if !startup.borrow().fonts_registered() {
+                    Fonts::register_bootstrap(&ui)?;
+                } else {
+                    startup.borrow_mut().finish_deferred_fonts();
+                }
                 bootstrap_presentation::configure_startup(&ui, &startup_data_dir, arguments.demo)?;
                 false
             }
@@ -706,6 +720,11 @@ fn run(arguments: Arguments) -> Result<()> {
                 failures
                     .borrow_mut()
                     .push(format!("Startup failed: {error:#}"));
+                if !startup.borrow().fonts_registered() {
+                    let _ = Fonts::register_bootstrap(&ui);
+                } else {
+                    startup.borrow_mut().finish_deferred_fonts();
+                }
                 bootstrap_presentation::configure_startup(&ui, &startup_data_dir, arguments.demo)?;
                 if let Some(app) = app.borrow().as_ref() {
                     app.borrow_mut().shutdown();

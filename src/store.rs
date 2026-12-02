@@ -77,96 +77,107 @@ impl Store {
         // and the WAL-reset race in the bundled SQLite 3.50.2. Short rollback
         // transactions also keep the UI and download connections compatible.
         connection.pragma_update(None, "mmap_size", 0)?;
-        connection.pragma_update(None, "journal_mode", "DELETE")?;
+        let journal_mode: String =
+            connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if !journal_mode.eq_ignore_ascii_case("delete") {
+            connection.pragma_update(None, "journal_mode", "DELETE")?;
+        }
         connection.pragma_update(None, "synchronous", "FULL")?;
-        connection.execute_batch(
-            "BEGIN IMMEDIATE;
-             CREATE TABLE IF NOT EXISTS books (
-                 id TEXT PRIMARY KEY,
-                 source_id TEXT NOT NULL,
-                 remote_id TEXT NOT NULL,
-                 title TEXT NOT NULL,
-                 in_library INTEGER NOT NULL,
-                 category TEXT NOT NULL,
-                 updated_at INTEGER NOT NULL,
-                 document TEXT NOT NULL,
-                 UNIQUE(source_id, remote_id)
-             );
-             CREATE TABLE IF NOT EXISTS chapters (
-                 id TEXT PRIMARY KEY,
-                 book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                 source_id TEXT NOT NULL,
-                 remote_id TEXT NOT NULL,
-                 number REAL NOT NULL,
-                 document TEXT NOT NULL,
-                 UNIQUE(book_id, remote_id)
-             );
-             CREATE INDEX IF NOT EXISTS chapters_book ON chapters(book_id, number DESC);
-             CREATE INDEX IF NOT EXISTS chapters_book_identity ON chapters(book_id, id);
-             CREATE TABLE IF NOT EXISTS pages (
-                 chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
-                 position INTEGER NOT NULL,
-                 document TEXT NOT NULL,
-                 PRIMARY KEY(chapter_id, position)
-             );
-             CREATE TABLE IF NOT EXISTS progress (
-                 chapter_id TEXT PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
-                 book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                 page INTEGER NOT NULL,
-                 total INTEGER NOT NULL,
-                 completed INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS progress_recent ON progress(updated_at DESC);
-             CREATE INDEX IF NOT EXISTS progress_book_recent ON progress(book_id, updated_at DESC);
-             CREATE TABLE IF NOT EXISTS bookmarks (
-                 chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
-                 page INTEGER NOT NULL,
-                 book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                 created_at INTEGER NOT NULL,
-                 PRIMARY KEY(chapter_id, page)
-             );
-             CREATE TABLE IF NOT EXISTS preferences (
-                 key TEXT PRIMARY KEY,
-                 document TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS sources (
-                 id TEXT PRIMARY KEY,
-                 document TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS downloads (
-                 chapter_id TEXT PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
-                 book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                 state TEXT NOT NULL,
-                 document TEXT NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS downloads_state ON downloads(state);
-             CREATE INDEX IF NOT EXISTS downloads_book ON downloads(book_id);
-             CREATE TABLE IF NOT EXISTS download_sleep_ownership (
-                 chapter_id TEXT PRIMARY KEY REFERENCES downloads(chapter_id) ON DELETE CASCADE
-             );
-             CREATE INDEX IF NOT EXISTS books_library ON books(in_library, category, json_extract(document, '$.unread'));
-             CREATE INDEX IF NOT EXISTS books_source_library ON books(source_id, in_library, title COLLATE BINARY, id);
-             CREATE TABLE IF NOT EXISTS book_ui_metadata (
-                 book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
-                 added_at INTEGER NOT NULL DEFAULT 0 CHECK(added_at>=0),
-                 opened_at INTEGER NOT NULL DEFAULT 0 CHECK(opened_at>=0)
-             );
-             CREATE INDEX IF NOT EXISTS book_ui_added ON book_ui_metadata(added_at DESC,book_id);
-             CREATE INDEX IF NOT EXISTS book_ui_opened ON book_ui_metadata(opened_at DESC,book_id);
-             CREATE INDEX IF NOT EXISTS chapters_downloaded_book ON chapters(book_id) WHERE json_extract(document, '$.downloaded') = 1;
-             CREATE INDEX IF NOT EXISTS chapters_unread_book ON chapters(book_id) WHERE json_extract(document, '$.read') = 0;
-             CREATE INDEX IF NOT EXISTS chapters_unread_date ON chapters(substr(json_extract(document, '$.date'),1,10),book_id) WHERE json_extract(document, '$.read') = 0;
-             CREATE INDEX IF NOT EXISTS pages_local_path ON pages(json_extract(document, '$.local_path')) WHERE json_extract(document, '$.local_path') IS NOT NULL;
-             PRAGMA user_version = 1;
-             COMMIT;",
-        )?;
-        page_queries::ensure_page_counters(&connection)?;
-        categories::ensure_categories(&connection)?;
+        if !schema_already_initialized(&connection)? {
+            connection.execute_batch(
+                "BEGIN IMMEDIATE;
+                 CREATE TABLE IF NOT EXISTS books (
+                     id TEXT PRIMARY KEY,
+                     source_id TEXT NOT NULL,
+                     remote_id TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     in_library INTEGER NOT NULL,
+                     category TEXT NOT NULL,
+                     updated_at INTEGER NOT NULL,
+                     document TEXT NOT NULL,
+                     UNIQUE(source_id, remote_id)
+                 );
+                 CREATE TABLE IF NOT EXISTS chapters (
+                     id TEXT PRIMARY KEY,
+                     book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                     source_id TEXT NOT NULL,
+                     remote_id TEXT NOT NULL,
+                     number REAL NOT NULL,
+                     document TEXT NOT NULL,
+                     UNIQUE(book_id, remote_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS chapters_book ON chapters(book_id, number DESC);
+                 CREATE INDEX IF NOT EXISTS chapters_book_identity ON chapters(book_id, id);
+                 CREATE TABLE IF NOT EXISTS pages (
+                     chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+                     position INTEGER NOT NULL,
+                     document TEXT NOT NULL,
+                     PRIMARY KEY(chapter_id, position)
+                 );
+                 CREATE TABLE IF NOT EXISTS progress (
+                     chapter_id TEXT PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
+                     book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                     page INTEGER NOT NULL,
+                     total INTEGER NOT NULL,
+                     completed INTEGER NOT NULL,
+                     updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS progress_recent ON progress(updated_at DESC);
+                 CREATE INDEX IF NOT EXISTS progress_book_recent ON progress(book_id, updated_at DESC);
+                 CREATE TABLE IF NOT EXISTS bookmarks (
+                     chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+                     page INTEGER NOT NULL,
+                     book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                     created_at INTEGER NOT NULL,
+                     PRIMARY KEY(chapter_id, page)
+                 );
+                 CREATE TABLE IF NOT EXISTS preferences (
+                     key TEXT PRIMARY KEY,
+                     document TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS sources (
+                     id TEXT PRIMARY KEY,
+                     document TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS downloads (
+                     chapter_id TEXT PRIMARY KEY REFERENCES chapters(id) ON DELETE CASCADE,
+                     book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                     state TEXT NOT NULL,
+                     document TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS downloads_state ON downloads(state);
+                 CREATE INDEX IF NOT EXISTS downloads_book ON downloads(book_id);
+                 CREATE TABLE IF NOT EXISTS download_sleep_ownership (
+                     chapter_id TEXT PRIMARY KEY REFERENCES downloads(chapter_id) ON DELETE CASCADE
+                 );
+                 CREATE INDEX IF NOT EXISTS books_library ON books(in_library, category, json_extract(document, '$.unread'));
+                 CREATE INDEX IF NOT EXISTS books_source_library ON books(source_id, in_library, title COLLATE BINARY, id);
+                 CREATE TABLE IF NOT EXISTS book_ui_metadata (
+                     book_id TEXT PRIMARY KEY REFERENCES books(id) ON DELETE CASCADE,
+                     added_at INTEGER NOT NULL DEFAULT 0 CHECK(added_at>=0),
+                     opened_at INTEGER NOT NULL DEFAULT 0 CHECK(opened_at>=0)
+                 );
+                 CREATE INDEX IF NOT EXISTS book_ui_added ON book_ui_metadata(added_at DESC,book_id);
+                 CREATE INDEX IF NOT EXISTS book_ui_opened ON book_ui_metadata(opened_at DESC,book_id);
+                 CREATE INDEX IF NOT EXISTS chapters_downloaded_book ON chapters(book_id) WHERE json_extract(document, '$.downloaded') = 1;
+                 CREATE INDEX IF NOT EXISTS chapters_unread_book ON chapters(book_id) WHERE json_extract(document, '$.read') = 0;
+                 CREATE INDEX IF NOT EXISTS chapters_unread_date ON chapters(substr(json_extract(document, '$.date'),1,10),book_id) WHERE json_extract(document, '$.read') = 0;
+                 CREATE INDEX IF NOT EXISTS pages_local_path ON pages(json_extract(document, '$.local_path')) WHERE json_extract(document, '$.local_path') IS NOT NULL;
+                 PRAGMA user_version = 1;
+                 COMMIT;",
+            )?;
+            page_queries::ensure_page_counters(&connection)?;
+            categories::ensure_categories(&connection)?;
+        }
         #[cfg(unix)]
         if path != Path::new(":memory:") {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            let needs_chmod = fs::metadata(path)
+                .map(|meta| (meta.permissions().mode() & 0o777) != 0o600)
+                .unwrap_or(true);
+            if needs_chmod {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+            }
         }
         let store = Self { connection };
         store.recover_downloads()?;
@@ -1397,12 +1408,63 @@ impl Store {
     }
 
     fn recover_downloads(&self) -> Result<()> {
-        self.connection.execute(
-            "UPDATE downloads SET state='queued', document=json_set(document, '$.state', 'queued') WHERE state='downloading'",
+        let has_interrupted: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM downloads WHERE state='downloading')",
             [],
+            |row| row.get(0),
         )?;
+        if has_interrupted {
+            self.connection.execute(
+                "UPDATE downloads SET state='queued', document=json_set(document, '$.state', 'queued') WHERE state='downloading'",
+                [],
+            )?;
+        }
         Ok(())
     }
+}
+
+/// Read-only check verifying that an already-initialized database already has
+/// every expected table, index, page-counter trigger, and category record so
+/// ordinary startups avoid `BEGIN IMMEDIATE` + `PRAGMA user_version = 1`
+/// journal/fsync overhead on Kindle's fuse.fsp userstore.
+fn schema_already_initialized(connection: &Connection) -> Result<bool> {
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version != 1 {
+        return Ok(false);
+    }
+    let objects_ok: bool = connection.query_row(
+        "SELECT
+            (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN (
+                'books','chapters','pages','progress','bookmarks','preferences','sources',
+                'downloads','download_sleep_ownership','book_ui_metadata',
+                'chapter_page_stats','categories'
+            )) = 12
+            AND (SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN (
+                'chapters_book','chapters_book_identity','progress_recent','progress_book_recent',
+                'downloads_state','downloads_book','books_library','books_source_library',
+                'book_ui_added','book_ui_opened','chapters_downloaded_book',
+                'chapters_unread_book','chapters_unread_date','pages_local_path'
+            )) = 14
+            AND (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='pages' AND name IN (
+                'chapter_page_stats_insert_v1','chapter_page_stats_delete_v1','chapter_page_stats_update_v1'
+            )) = 3",
+        [],
+        |row| row.get(0),
+    )?;
+    if !objects_ok {
+        return Ok(false);
+    }
+    let categories_ok: bool = connection.query_row(
+        "SELECT
+            (SELECT count(*) FROM categories WHERE id IN ('reading','planned','completed') AND builtin=1) = 3
+            AND NOT EXISTS(
+                SELECT 1 FROM books
+                WHERE category<>'' AND category NOT IN (SELECT id FROM categories)
+            )",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(categories_ok)
 }
 
 fn encode<T: Serialize>(value: &T) -> Result<String> {
@@ -2770,5 +2832,41 @@ mod tests {
             counts.values().sum::<usize>(),
             store.download_count().unwrap()
         );
+    }
+
+    #[test]
+    fn initialized_store_reopens_via_read_only_schema_fast_path_and_repairs_missing_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("library.sqlite3");
+        {
+            let store = Store::open(&db).unwrap();
+            assert!(schema_already_initialized(&store.connection).unwrap());
+        }
+        // Reopening an initialized DB must leave file mtime/data_version unchanged.
+        let before_version: i64 = {
+            let conn = Connection::open(&db).unwrap();
+            assert!(schema_already_initialized(&conn).unwrap());
+            conn.pragma_query_value(None, "data_version", |row| row.get(0))
+                .unwrap()
+        };
+        {
+            let store = Store::open(&db).unwrap();
+            assert!(schema_already_initialized(&store.connection).unwrap());
+        }
+        let after_version: i64 = {
+            let conn = Connection::open(&db).unwrap();
+            conn.pragma_query_value(None, "data_version", |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(before_version, after_version);
+
+        // Dropping an index forces the full migration path to rebuild it.
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch("DROP INDEX pages_local_path;").unwrap();
+            assert!(!schema_already_initialized(&conn).unwrap());
+        }
+        let repaired = Store::open(&db).unwrap();
+        assert!(schema_already_initialized(&repaired.connection).unwrap());
     }
 }

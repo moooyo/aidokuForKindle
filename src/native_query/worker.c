@@ -74,9 +74,9 @@ static void *load_api(struct lipc_api *api) {
 #ifdef AIDOKU_QUERY_TEST_LIBRARY
     void *library = dlopen(AIDOKU_QUERY_TEST_LIBRARY, RTLD_NOW | RTLD_LOCAL);
 #else
-    void *library = dlopen("/usr/lib/liblipc.so.1", RTLD_NOW | RTLD_LOCAL);
+    void *library = dlopen("/usr/lib/liblipc.so.1", RTLD_LAZY | RTLD_LOCAL);
     if (library == NULL)
-        library = dlopen("/usr/lib/liblipc.so.1.0", RTLD_NOW | RTLD_LOCAL);
+        library = dlopen("/usr/lib/liblipc.so.1.0", RTLD_LAZY | RTLD_LOCAL);
 #endif
     if (library == NULL) return NULL;
     api->open = (LipcHandle *(*)(void))dlsym(library, "LipcOpenNoName");

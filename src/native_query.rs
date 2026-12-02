@@ -109,7 +109,7 @@ impl Session {
         let helper = helper_path()?;
         Self::open_at(
             &helper,
-            deadline.min(Instant::now() + Duration::from_millis(250)),
+            deadline.min(Instant::now() + Duration::from_millis(400)),
             cancelled,
         )
         .ok()
