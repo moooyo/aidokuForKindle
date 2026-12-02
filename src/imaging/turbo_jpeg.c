@@ -284,7 +284,12 @@ int aidoku_turbo_jpeg_decode_gray(
     }
 
     cinfo.dct_method = JDCT_ISLOW;
-    const int direct_gray = (cinfo.jpeg_color_space == JCS_GRAYSCALE);
+    /* For reader pages (reader_luma != 0), decode YCbCr JPEGs straight to
+     * JCS_GRAYSCALE so libjpeg-turbo skips Cb/Cr IDCT, chroma upsampling,
+     * YCbCr->RGB conversion, and RGB->luma conversion. Cover decoding keeps
+     * exact BT.709 RGB->luma parity with the reference image crate path. */
+    const int direct_gray = (cinfo.jpeg_color_space == JCS_GRAYSCALE) ||
+                            (reader_luma && cinfo.jpeg_color_space == JCS_YCbCr);
     cinfo.out_color_space = direct_gray ? JCS_GRAYSCALE : JCS_RGB;
 
     jpeg_start_decompress(&cinfo);

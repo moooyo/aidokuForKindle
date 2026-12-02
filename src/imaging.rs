@@ -310,30 +310,58 @@ fn decode_raster(
     } else {
         decode_grayscale_for_algorithm(bytes, algorithm)?
     };
-    if options.crop_borders {
-        gray = crop_white_borders(gray);
-    }
-    let (width, height) =
-        fit_dimensions(gray.width(), gray.height(), options.width, options.height);
+    let bili_zero_copy_crop =
+        matches!(algorithm, RasterAlgorithm::BiliTriangle) && kernels.is_none();
+    let crop = if bili_zero_copy_crop {
+        if options.crop_borders {
+            let rect = white_border_crop(&gray);
+            reader_raster::SourceCrop {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            }
+        } else {
+            let (w, h) = gray.dimensions();
+            reader_raster::SourceCrop {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            }
+        }
+    } else {
+        if options.crop_borders {
+            gray = crop_white_borders(gray);
+        }
+        let (w, h) = gray.dimensions();
+        reader_raster::SourceCrop {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        }
+    };
+    let (width, height) = fit_dimensions(crop.width, crop.height, options.width, options.height);
     if local_cover {
         crate::reader_timing::mark("cover_cpu_gray_ready");
     }
-    let fused_bili_post = matches!(algorithm, RasterAlgorithm::BiliTriangle)
-        && kernels.is_none()
-        && !options.hardware_dither
-        && options.spatial_dither.is_none();
+    let fused_post = if bili_zero_copy_crop {
+        reader_raster::PostLuts::for_options(options)
+    } else {
+        None
+    };
     let mut output = if let Some(kernels) = kernels {
         row_resize::resize_with_kernels(&gray, width, height, Some(kernels))?
-    } else if fused_bili_post {
-        let post = reader_raster::PostLuts::compose(options.contrast, options.dither);
-        reader_raster::resize_gray_with_post(&gray, width, height, Some(&post))?
+    } else if bili_zero_copy_crop {
+        reader_raster::resize_cropped_gray_with_post(&gray, crop, width, height, fused_post.as_ref())?
     } else {
         resize_raster(&gray, width, height, algorithm)?
     };
     if local_cover {
         crate::reader_timing::mark("cover_cpu_resize_finished");
     }
-    if !fused_bili_post {
+    if fused_post.is_none() {
         apply_contrast(&mut output, options.contrast);
         quantize_raster(&mut output, options, algorithm)?;
     }
@@ -1093,16 +1121,28 @@ fn white_border_crop(image: &GrayImage) -> CropRect {
     if width == 0 || height == 0 {
         return whole;
     }
+    let kernels = cover_kernels::available();
+    let find_first = |row: &[u8]| -> Option<usize> {
+        if let Some(k) = kernels {
+            k.find_first_below(row, 247)
+        } else {
+            row.iter().position(|value| *value < 247)
+        }
+    };
+    let find_last = |row: &[u8]| -> Option<usize> {
+        if let Some(k) = kernels {
+            k.find_last_below(row, 247)
+        } else {
+            row.iter().rposition(|value| *value < 247)
+        }
+    };
     let rows = image.as_raw()[..width as usize * height as usize].chunks_exact(width as usize);
-    let Some(top) = rows
-        .clone()
-        .position(|row| row.iter().any(|value| *value < 247))
-    else {
+    let Some(top) = rows.clone().position(|row| find_first(row).is_some()) else {
         return whole;
     };
     let bottom = rows
         .clone()
-        .rposition(|row| row.iter().any(|value| *value < 247))
+        .rposition(|row| find_first(row).is_some())
         .expect("The first content row proves that a final content row exists");
 
     // The crop retains two paper pixels and discards at most one fifth of an
@@ -1114,17 +1154,14 @@ fn white_border_crop(image: &GrayImage) -> CropRect {
     let (mut left, mut right_margin) = (search, search);
     for row in rows.skip(top).take(bottom - top + 1) {
         if left > 2 {
-            if let Some(position) = row[..left].iter().position(|value| *value < 247) {
+            if let Some(position) = find_first(&row[..left]) {
                 left = position;
             }
         }
         if right_margin > 2 {
-            if let Some(position) = row[row.len() - right_margin..]
-                .iter()
-                .rev()
-                .position(|value| *value < 247)
-            {
-                right_margin = position;
+            let tail = &row[row.len() - right_margin..];
+            if let Some(last_idx) = find_last(tail) {
+                right_margin = tail.len() - 1 - last_idx;
             }
         }
         if left <= 2 && right_margin <= 2 {

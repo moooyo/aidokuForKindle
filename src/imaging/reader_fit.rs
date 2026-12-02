@@ -104,36 +104,44 @@ pub fn decode(bytes: &[u8], options: &ImageOptions, fit: ReaderFit) -> Result<Gr
         None
     };
     check_decode_cancelled()?;
-    let fuse_post = !options.hardware_dither && options.spatial_dither.is_none();
+    let fused_post = reader_raster::PostLuts::for_options(options);
     let (mut image, geometry, post_applied) = if let Some((result, g)) = accelerated {
         (result, g, false)
     } else if needs_png_streaming(bytes)? {
         let (result, g) = streaming(bytes, options, fit)?;
         (result, g, false)
     } else {
-        let mut source =
-            decode_reader_grayscale_with_acceleration(bytes, options.media_acceleration)?;
-        if options.crop_borders {
-            source = crop_white_borders(source);
-        }
-        let geometry = geometry(
-            source.width(),
-            source.height(),
-            (options.width, options.height),
-            fit,
-        );
-        let post = fuse_post.then(|| reader_raster::PostLuts::compose(options.contrast, options.dither));
-        let image = reader_raster::resize_region_gray_with_post(
+        let source = decode_reader_grayscale_with_acceleration(bytes, options.media_acceleration)?;
+        let crop = if options.crop_borders {
+            let rect = white_border_crop(&source);
+            reader_raster::SourceCrop {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+            }
+        } else {
+            let (w, h) = source.dimensions();
+            reader_raster::SourceCrop {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            }
+        };
+        let geometry = geometry(crop.width, crop.height, (options.width, options.height), fit);
+        let image = reader_raster::resize_cropped_region_gray_with_post(
             &source,
+            crop,
             geometry.draw_width,
             geometry.draw_height,
             geometry.left,
             geometry.top,
             geometry.width,
             geometry.height,
-            post.as_ref(),
+            fused_post.as_ref(),
         )?;
-        (image, geometry, fuse_post)
+        (image, geometry, fused_post.is_some())
     };
     if !post_applied {
         apply_contrast(&mut image, options.contrast);

@@ -133,21 +133,54 @@ mod tests {
             .unwrap();
         let bytes = encoded.into_inner();
 
-        let expected_reader =
-            super::super::grayscale::into_reader_grayscale(image::load_from_memory(&bytes).unwrap())
-                .unwrap();
+        // Reader YCbCr JPEG decodes straight to the JPEG BT.601 Y channel.
+        let decoded_rgb = image::load_from_memory(&bytes).unwrap().to_rgb8();
         let actual_reader = try_decode_grayscale(&bytes, true).unwrap().unwrap();
-        assert_eq!(actual_reader.dimensions(), expected_reader.dimensions());
+        assert_eq!(actual_reader.dimensions(), decoded_rgb.dimensions());
         let max_diff = actual_reader
             .as_raw()
             .iter()
-            .zip(expected_reader.as_raw())
-            .map(|(a, b)| a.abs_diff(*b))
+            .zip(decoded_rgb.pixels())
+            .map(|(&actual, px)| {
+                let y601 = ((77 * u32::from(px[0])
+                    + 150 * u32::from(px[1])
+                    + 29 * u32::from(px[2])
+                    + 128)
+                    >> 8) as u8;
+                actual.abs_diff(y601)
+            })
             .max()
             .unwrap_or(0);
         assert!(
             max_diff <= 2,
-            "reader JPEG max luma diff {max_diff} exceeded 2"
+            "reader Y-channel JPEG max luma diff {max_diff} exceeded 2"
+        );
+
+        // Neutral/B&W YCbCr JPEG matches BT.709 reader luma within +/-1 LSB.
+        let neutral = RgbImage::from_fn(64, 48, |x, y| {
+            let v = ((x * 3 + y * 5) & 255) as u8;
+            Rgb([v, v, v])
+        });
+        let mut neutral_enc = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(neutral)
+            .write_to(&mut neutral_enc, ImageFormat::Jpeg)
+            .unwrap();
+        let neutral_bytes = neutral_enc.into_inner();
+        let expected_neutral = super::super::grayscale::into_reader_grayscale(
+            image::load_from_memory(&neutral_bytes).unwrap(),
+        )
+        .unwrap();
+        let actual_neutral = try_decode_grayscale(&neutral_bytes, true).unwrap().unwrap();
+        let max_neutral_diff = actual_neutral
+            .as_raw()
+            .iter()
+            .zip(expected_neutral.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_neutral_diff <= 1,
+            "neutral reader JPEG max luma diff {max_neutral_diff} exceeded 1"
         );
 
         let expected_cover =

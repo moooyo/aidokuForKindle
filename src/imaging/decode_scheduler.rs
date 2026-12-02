@@ -62,9 +62,23 @@ pub fn is_decode_cancelled(error: &anyhow::Error) -> bool {
 }
 
 #[derive(Clone, Default)]
-struct WorkContext {
-    background: bool,
-    cancellation: Option<DecodeCancellation>,
+pub(super) struct WorkContext {
+    pub(super) background: bool,
+    pub(super) cancellation: Option<DecodeCancellation>,
+}
+
+pub(super) fn current_work_context() -> WorkContext {
+    WORK_CONTEXT.with(|context| context.borrow().clone())
+}
+
+pub(super) fn with_work_context<T>(
+    work: WorkContext,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let previous = WORK_CONTEXT.with(|context| context.replace(work));
+    let _context = ContextGuard(Some(previous));
+    check_decode_cancelled()?;
+    operation()
 }
 
 thread_local! {

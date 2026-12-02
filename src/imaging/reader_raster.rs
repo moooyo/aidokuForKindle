@@ -21,89 +21,167 @@ const HORIZONTAL_PLAN_BYTES: usize = 256 * 1024;
 
 /// Optional contrast + Bayer/uniform tone LUTs fused directly into each L1-hot
 /// output row during Triangle resampling.
-pub(super) struct PostLuts {
-    tables: [[u8; 256]; 16],
-    dither: bool,
+pub(super) enum PostLuts {
+    Uniform([u8; 256]),
+    Bayer4(Box<[[u8; 256]; 16]>),
+    Bayer8(Box<[[u8; 256]; 64]>),
 }
 
 impl PostLuts {
-    /// Pre-compose contrast and BiliComics Bayer/uniform quantization into 16
-    /// phase tables (4 KB total) so resize + contrast + quantize share one RAM write.
-    pub(super) fn compose(contrast: i32, dither: bool) -> Self {
-        let contrast_lut = super::contrast_table(contrast);
-        let mut tables = [[0_u8; 256]; 16];
+    /// Build fused contrast + quantization LUTs for every supported non-error-diffusion
+    /// reader option set (legacy 4x4 Bayer, Bayer8, and uniform quantization).
+    pub(super) fn for_options(options: &super::ImageOptions) -> Option<Self> {
+        if options.hardware_dither {
+            return None;
+        }
+        let contrast_lut = super::contrast_table(options.contrast);
+        match options.spatial_dither {
+            None => Some(Self::compose_legacy(&contrast_lut, options.dither)),
+            Some(super::SpatialDither::Off) => {
+                let mut table = [0_u8; 256];
+                for v in 0..256 {
+                    let c = u16::from(contrast_lut[v]);
+                    table[v] = (((c + 8) / 17) * 17) as u8;
+                }
+                Some(Self::Uniform(table))
+            }
+            Some(super::SpatialDither::Bayer8) => {
+                let mut tables = Box::new([[0_u8; 256]; 64]);
+                for phase in 0..64 {
+                    for v in 0..256 {
+                        tables[phase][v] =
+                            super::spatial_dither::BAYER8_TABLES[phase][usize::from(contrast_lut[v])];
+                    }
+                }
+                Some(Self::Bayer8(tables))
+            }
+            Some(super::SpatialDither::FloydSteinberg) => None,
+        }
+    }
+
+    fn compose_legacy(contrast_lut: &[u8; 256], dither: bool) -> Self {
         if dither {
+            let mut tables = Box::new([[0_u8; 256]; 16]);
             for phase in 0..16 {
                 for v in 0..256 {
                     tables[phase][v] = TONE_TABLES[phase][usize::from(contrast_lut[v])];
                 }
             }
+            Self::Bayer4(tables)
         } else {
             let mut uniform = [0_u8; 256];
             for v in 0..256 {
                 uniform[v] = TONE_TABLES[16][usize::from(contrast_lut[v])];
             }
-            tables[0] = uniform;
+            Self::Uniform(uniform)
         }
-        Self { tables, dither }
     }
 
     #[inline]
-    fn row_tables(&self, y: usize) -> [&[u8; 256]; 4] {
-        if self.dither {
-            let base = (y & 3) * 4;
-            [
-                &self.tables[base],
-                &self.tables[base + 1],
-                &self.tables[base + 2],
-                &self.tables[base + 3],
-            ]
-        } else {
-            [
-                &self.tables[0],
-                &self.tables[0],
-                &self.tables[0],
-                &self.tables[0],
-            ]
+    fn row_tables_8(&self, y: usize) -> [&[u8; 256]; 8] {
+        match self {
+            Self::Uniform(t) => [t, t, t, t, t, t, t, t],
+            Self::Bayer4(tables) => {
+                let b = (y & 3) * 4;
+                [
+                    &tables[b],
+                    &tables[b + 1],
+                    &tables[b + 2],
+                    &tables[b + 3],
+                    &tables[b],
+                    &tables[b + 1],
+                    &tables[b + 2],
+                    &tables[b + 3],
+                ]
+            }
+            Self::Bayer8(tables) => {
+                let b = (y & 7) * 8;
+                [
+                    &tables[b],
+                    &tables[b + 1],
+                    &tables[b + 2],
+                    &tables[b + 3],
+                    &tables[b + 4],
+                    &tables[b + 5],
+                    &tables[b + 6],
+                    &tables[b + 7],
+                ]
+            }
         }
     }
 
     fn apply_row(&self, y: usize, row: &mut [u8]) {
-        const _: () = assert!(PIXEL_BLOCK % 4 == 0);
-        if self.dither {
-            let [t0, t1, t2, t3] = self.row_tables(y);
-            let mut chunks = row.chunks_exact_mut(4);
-            for quad in chunks.by_ref() {
-                quad[0] = t0[usize::from(quad[0])];
-                quad[1] = t1[usize::from(quad[1])];
-                quad[2] = t2[usize::from(quad[2])];
-                quad[3] = t3[usize::from(quad[3])];
+        const _: () = assert!(PIXEL_BLOCK % 8 == 0);
+        match self {
+            Self::Uniform(t) => {
+                for v in row {
+                    *v = t[usize::from(*v)];
+                }
             }
-            let rem_tables = [t0, t1, t2, t3];
-            for (i, v) in chunks.into_remainder().iter_mut().enumerate() {
-                *v = rem_tables[i][usize::from(*v)];
+            Self::Bayer4(_) | Self::Bayer8(_) => {
+                let [t0, t1, t2, t3, t4, t5, t6, t7] = self.row_tables_8(y);
+                let mut chunks = row.chunks_exact_mut(8);
+                for oct in chunks.by_ref() {
+                    oct[0] = t0[usize::from(oct[0])];
+                    oct[1] = t1[usize::from(oct[1])];
+                    oct[2] = t2[usize::from(oct[2])];
+                    oct[3] = t3[usize::from(oct[3])];
+                    oct[4] = t4[usize::from(oct[4])];
+                    oct[5] = t5[usize::from(oct[5])];
+                    oct[6] = t6[usize::from(oct[6])];
+                    oct[7] = t7[usize::from(oct[7])];
+                }
+                let rem_tables = [t0, t1, t2, t3, t4, t5, t6, t7];
+                for (i, v) in chunks.into_remainder().iter_mut().enumerate() {
+                    *v = rem_tables[i][usize::from(*v)];
+                }
             }
-        } else {
-            let t = &self.tables[0];
-            for v in row {
-                *v = t[usize::from(*v)];
-            }
+        }
+    }
+}
+
+/// Zero-copy crop window within a source `GrayImage`, matching `crop_imm` clamping bit-for-bit.
+#[derive(Clone, Copy)]
+pub(super) struct SourceCrop {
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) width: u32,
+    pub(super) height: u32,
+}
+
+impl SourceCrop {
+    fn full(source: &GrayImage) -> Self {
+        let (width, height) = source.dimensions();
+        Self {
+            x: 0,
+            y: 0,
+            width,
+            height,
         }
     }
 }
 
 /// Resize the already selected immutable grayscale crop inside its decode scope.
 pub(super) fn resize_gray(source: &GrayImage, width: u32, height: u32) -> Result<GrayImage> {
-    resize_region_with_plan_budget(source, width, height, HORIZONTAL_PLAN_BYTES, None, None)
+    resize_region_with_plan_budget(
+        source,
+        SourceCrop::full(source),
+        width,
+        height,
+        HORIZONTAL_PLAN_BYTES,
+        None,
+        None,
+    )
 }
 
-pub(super) fn resize_gray_with_post(
+pub(super) fn resize_cropped_gray_with_post(
     source: &GrayImage,
+    crop: SourceCrop,
     width: u32,
     height: u32,
     post: Option<&PostLuts>,
 ) -> Result<GrayImage> {
-    resize_region_with_plan_budget(source, width, height, HORIZONTAL_PLAN_BYTES, None, post)
+    resize_region_with_plan_budget(source, crop, width, height, HORIZONTAL_PLAN_BYTES, None, post)
 }
 
 #[cfg(test)]
@@ -113,7 +191,15 @@ fn resize_with_plan_budget(
     height: u32,
     plan_budget: usize,
 ) -> Result<GrayImage> {
-    resize_region_with_plan_budget(source, width, height, plan_budget, None, None)
+    resize_region_with_plan_budget(
+        source,
+        SourceCrop::full(source),
+        width,
+        height,
+        plan_budget,
+        None,
+        None,
+    )
 }
 
 #[allow(dead_code)]
@@ -128,6 +214,7 @@ pub(super) fn resize_region_gray(
 ) -> Result<GrayImage> {
     resize_region_with_plan_budget(
         source,
+        SourceCrop::full(source),
         width,
         height,
         HORIZONTAL_PLAN_BYTES,
@@ -137,8 +224,9 @@ pub(super) fn resize_region_gray(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn resize_region_gray_with_post(
+pub(super) fn resize_cropped_region_gray_with_post(
     source: &GrayImage,
+    crop: SourceCrop,
     width: u32,
     height: u32,
     left: f64,
@@ -149,6 +237,7 @@ pub(super) fn resize_region_gray_with_post(
 ) -> Result<GrayImage> {
     resize_region_with_plan_budget(
         source,
+        crop,
         width,
         height,
         HORIZONTAL_PLAN_BYTES,
@@ -157,36 +246,60 @@ pub(super) fn resize_region_gray_with_post(
     )
 }
 
-struct HorizontalTri3 {
-    first: Vec<u32>,
-    w0: Vec<f32>,
-    w1: Vec<f32>,
-    w2: Vec<f32>,
+enum HorizontalTri {
+    Tri2 {
+        first: Vec<u32>,
+        w0: Vec<f32>,
+        w1: Vec<f32>,
+    },
+    Tri3 {
+        first: Vec<u32>,
+        w0: Vec<f32>,
+        w1: Vec<f32>,
+        w2: Vec<f32>,
+    },
 }
 
-impl HorizontalTri3 {
+impl HorizontalTri {
     fn from_plan(plan: &HorizontalPlan) -> Option<Self> {
         let count = plan.columns.len();
-        if count == 0 || plan.columns.iter().any(|c| c.length == 0 || c.length > 3) {
+        if count == 0 {
+            return None;
+        }
+        let max_taps = plan.columns.iter().map(|c| c.length).max().unwrap_or(0);
+        if max_taps == 0 || max_taps > 3 || plan.columns.iter().any(|c| c.length == 0) {
             return None;
         }
         let mut first = Vec::with_capacity(count);
         let mut w0 = Vec::with_capacity(count);
         let mut w1 = Vec::with_capacity(count);
-        let mut w2 = Vec::with_capacity(count);
-        for column in &plan.columns {
-            let weights = plan.weights(column);
-            first.push(column.first as u32);
-            w0.push(weights[0]);
-            w1.push(weights.get(1).copied().unwrap_or(0.0));
-            w2.push(weights.get(2).copied().unwrap_or(0.0));
+        if max_taps <= 2 {
+            for column in &plan.columns {
+                let weights = plan.weights(column);
+                first.push(column.first as u32);
+                w0.push(weights[0]);
+                w1.push(weights.get(1).copied().unwrap_or(0.0));
+            }
+            Some(Self::Tri2 { first, w0, w1 })
+        } else {
+            let mut w2 = Vec::with_capacity(count);
+            for column in &plan.columns {
+                let weights = plan.weights(column);
+                first.push(column.first as u32);
+                w0.push(weights[0]);
+                w1.push(weights.get(1).copied().unwrap_or(0.0));
+                w2.push(weights.get(2).copied().unwrap_or(0.0));
+            }
+            Some(Self::Tri3 { first, w0, w1, w2 })
         }
-        Some(Self { first, w0, w1, w2 })
     }
 }
 
+const PARALLEL_RESIZE_MIN_PIXELS: usize = 512 * 1024;
+
 fn resize_region_with_plan_budget(
     source: &GrayImage,
+    crop: SourceCrop,
     width: u32,
     height: u32,
     plan_budget: usize,
@@ -194,132 +307,221 @@ fn resize_region_with_plan_budget(
     post: Option<&PostLuts>,
 ) -> Result<GrayImage> {
     check_decode_cancelled()?;
-    let (source_width, source_height) = source.dimensions();
-    if source_width == 0 || source_height == 0 || width == 0 || height == 0 {
+    let (full_width, full_height) = source.dimensions();
+    let (crop_x, crop_y, crop_w, crop_h) = (crop.x, crop.y, crop.width, crop.height);
+    if full_width == 0
+        || full_height == 0
+        || crop_w == 0
+        || crop_h == 0
+        || width == 0
+        || height == 0
+        || crop_x.saturating_add(crop_w) > full_width
+        || crop_y.saturating_add(crop_h) > full_height
+    {
         return Ok(source.buffer_with_dimensions(width, height));
     }
-    if source.dimensions() == (width, height)
-        && region.is_none_or(|r| r == (0.0, 0.0, f64::from(source_width), f64::from(source_height)))
+    let full_stride = full_width as usize;
+    let crop_x_usize = crop_x as usize;
+    let crop_y_usize = crop_y as usize;
+    if (crop_w, crop_h) == (width, height)
+        && region.is_none_or(|r| r == (0.0, 0.0, f64::from(crop_w), f64::from(crop_h)))
     {
         let mut output = source.buffer_with_dimensions(width, height);
-        let length = width as usize * height as usize;
+        let row_w = width as usize;
+        let length = row_w * height as usize;
         let output_pixels: &mut [u8] = output.as_mut();
-        if let Some(post) = post {
-            let row_w = width as usize;
-            for (y, (dst_row, src_row)) in output_pixels[..length]
-                .chunks_exact_mut(row_w)
-                .zip(source.as_raw()[..length].chunks_exact(row_w))
-                .enumerate()
-            {
-                check_decode_cancelled()?;
-                dst_row.copy_from_slice(src_row);
-                post.apply_row(y, dst_row);
-            }
-        } else {
+        let src_pixels = source.as_raw();
+        if crop_x == 0 && crop_y == 0 && crop_w == full_width && post.is_none() {
             for first in (0..length).step_by(COPY_BLOCK_BYTES) {
                 check_decode_cancelled()?;
                 let end = (first + COPY_BLOCK_BYTES).min(length);
-                output_pixels[first..end].copy_from_slice(&source.as_raw()[first..end]);
+                output_pixels[first..end].copy_from_slice(&src_pixels[first..end]);
+            }
+        } else {
+            for (y, dst_row) in output_pixels[..length].chunks_exact_mut(row_w).enumerate() {
+                check_decode_cancelled()?;
+                let src_start = (crop_y_usize + y) * full_stride + crop_x_usize;
+                dst_row.copy_from_slice(&src_pixels[src_start..src_start + row_w]);
+                if let Some(post) = post {
+                    post.apply_row(y, dst_row);
+                }
             }
         }
         check_decode_cancelled()?;
         return Ok(output);
     }
 
-    let (left, top, rw, rh) =
-        region.unwrap_or((0.0, 0.0, f64::from(source_width), f64::from(source_height)));
-    let vertical = Axis::region(source_height, height, top, rh);
-    let horizontal = Axis::region(source_width, width, left, rw);
+    let (left, top, rw, rh) = region.unwrap_or((0.0, 0.0, f64::from(crop_w), f64::from(crop_h)));
+    let vertical = Axis::region(crop_h, height, top, rh);
+    let horizontal = Axis::region(crop_w, width, left, rw);
     let plan = HorizontalPlan::build(&horizontal, width, plan_budget)?;
     let kernels = super::cover_kernels::available();
-    let tri3 = if kernels.is_some() {
-        plan.as_ref().and_then(HorizontalTri3::from_plan)
+    let tri = if kernels.is_some() {
+        plan.as_ref().and_then(HorizontalTri::from_plan)
     } else {
         None
     };
-    let stride = source_width as usize;
-    let mut row = Vec::new();
-    // Pad with 2 trailing 0.0f elements so 1..3-tap horizontal NEON reads stay in bounds.
-    row.try_reserve_exact(stride + 2)
-        .context("Reserve the reader's bounded Triangle row")?;
-    row.resize(stride + 2, 0.0_f32);
+    let crop_w_usize = crop_w as usize;
+    let out_w_usize = width as usize;
     let mut output = source.buffer_with_dimensions(width, height);
     let pixels = source.as_raw();
-    let mut vertical_weights = Vec::new();
-    let mut horizontal_weights = Vec::new();
 
-    for (y, output_row) in output.as_mut().chunks_exact_mut(width as usize).enumerate() {
-        check_decode_cancelled()?;
-        let first = vertical.weights(y as u32, &mut vertical_weights)? as usize;
-        // Accumulate contiguous source rows. Every output component still sees
-        // the same increasing-y f32 multiply/add sequence as the reference.
-        if let Some(kernels) = kernels {
-            let source_rows =
-                &pixels[first * stride..(first + vertical_weights.len()) * stride];
-            kernels.accumulate_init(&mut row[..stride], source_rows, &vertical_weights)?;
-        } else {
-            row[..stride].fill(0.0);
-            for (offset, weight) in vertical_weights.iter().enumerate() {
-                let start = (first + offset) * stride;
-                let source_row = &pixels[start..start + stride];
-                for (values, source) in row[..stride]
-                    .chunks_mut(PIXEL_BLOCK)
-                    .zip(source_row.chunks(PIXEL_BLOCK))
-                {
-                    check_decode_cancelled()?;
-                    for (value, sample) in values.iter_mut().zip(source) {
-                        *value += f32::from(*sample) * *weight;
+    let render_band = |y_start: usize, band: &mut [u8]| -> Result<()> {
+        let mut row = Vec::new();
+        // Pad with 2 trailing 0.0f elements so 1..3-tap horizontal NEON reads stay in bounds.
+        row.try_reserve_exact(crop_w_usize + 2)
+            .context("Reserve the reader's bounded Triangle row")?;
+        row.resize(crop_w_usize + 2, 0.0_f32);
+        let mut vertical_weights = Vec::new();
+        let mut horizontal_weights = Vec::new();
+
+        for (local_y, output_row) in band.chunks_exact_mut(out_w_usize).enumerate() {
+            let y = y_start + local_y;
+            check_decode_cancelled()?;
+            let first = vertical.weights(y as u32, &mut vertical_weights)? as usize;
+            // Accumulate contiguous source rows inside the crop window. Every output
+            // component sees the exact same increasing-y f32 sequence as the reference.
+            if let Some(kernels) = kernels {
+                if vertical_weights.is_empty() {
+                    row[..crop_w_usize].fill(0.0);
+                } else {
+                    let base = (crop_y_usize + first) * full_stride + crop_x_usize;
+                    let needed = (vertical_weights.len() - 1) * full_stride + crop_w_usize;
+                    kernels.accumulate_init_strided(
+                        &mut row[..crop_w_usize],
+                        &pixels[base..base + needed],
+                        full_stride,
+                        &vertical_weights,
+                    )?;
+                }
+            } else {
+                row[..crop_w_usize].fill(0.0);
+                for (offset, weight) in vertical_weights.iter().enumerate() {
+                    let start = (crop_y_usize + first + offset) * full_stride + crop_x_usize;
+                    let source_row = &pixels[start..start + crop_w_usize];
+                    for (values, source) in row[..crop_w_usize]
+                        .chunks_mut(PIXEL_BLOCK)
+                        .zip(source_row.chunks(PIXEL_BLOCK))
+                    {
+                        check_decode_cancelled()?;
+                        for (value, sample) in values.iter_mut().zip(source) {
+                            *value += f32::from(*sample) * *weight;
+                        }
                     }
                 }
             }
-        }
-        if let (Some(kernels), Some(tri3)) = (kernels, &tri3) {
-            let row_luts = post.map(|p| p.row_tables(y));
-            for first_x in (0..output_row.len()).step_by(PIXEL_BLOCK) {
-                check_decode_cancelled()?;
-                let end_x = (first_x + PIXEL_BLOCK).min(output_row.len());
-                kernels.horiz_triangle3_lut(
-                    &mut output_row[first_x..end_x],
-                    &row,
-                    &tri3.first[first_x..end_x],
-                    &tri3.w0[first_x..end_x],
-                    &tri3.w1[first_x..end_x],
-                    &tri3.w2[first_x..end_x],
-                    row_luts,
-                );
-            }
-        } else if let Some(plan) = &plan {
-            for first_x in (0..output_row.len()).step_by(PIXEL_BLOCK) {
-                check_decode_cancelled()?;
-                let end_x = (first_x + PIXEL_BLOCK).min(output_row.len());
-                for x in first_x..end_x {
-                    let column = &plan.columns[x];
-                    let weights = plan.weights(column);
-                    let samples = &row[column.first..column.first + column.length];
-                    let value = accumulate_slice(weights, samples)?;
-                    output_row[x] = nearest_u8(value);
-                }
-            }
-            if let Some(post) = post {
-                post.apply_row(y, output_row);
-            }
-        } else {
-            // BiliComics' full-matrix fallback is deliberately not retained:
-            // recomputing one column's coefficients bounds pixel scratch space
-            // to this single source-width row even for extreme aspect ratios.
-            for (x, pixel) in output_row.iter_mut().enumerate() {
-                if x % PIXEL_BLOCK == 0 {
+            if let (Some(kernels), Some(tri)) = (kernels, &tri) {
+                let row_luts = post.map(|p| p.row_tables_8(y));
+                for first_x in (0..output_row.len()).step_by(PIXEL_BLOCK) {
                     check_decode_cancelled()?;
+                    let end_x = (first_x + PIXEL_BLOCK).min(output_row.len());
+                    match tri {
+                        HorizontalTri::Tri2 { first, w0, w1 } => {
+                            kernels.horiz_triangle2_lut8(
+                                &mut output_row[first_x..end_x],
+                                &row,
+                                &first[first_x..end_x],
+                                &w0[first_x..end_x],
+                                &w1[first_x..end_x],
+                                row_luts,
+                            );
+                        }
+                        HorizontalTri::Tri3 { first, w0, w1, w2 } => {
+                            kernels.horiz_triangle3_lut8(
+                                &mut output_row[first_x..end_x],
+                                &row,
+                                &first[first_x..end_x],
+                                &w0[first_x..end_x],
+                                &w1[first_x..end_x],
+                                &w2[first_x..end_x],
+                                row_luts,
+                            );
+                        }
+                    }
                 }
-                let first = horizontal.weights(x as u32, &mut horizontal_weights)? as usize;
-                let samples = &row[first..first + horizontal_weights.len()];
-                let value = accumulate_slice(&horizontal_weights, samples)?;
-                *pixel = nearest_u8(value);
-            }
-            if let Some(post) = post {
-                post.apply_row(y, output_row);
+            } else if let Some(plan) = &plan {
+                for first_x in (0..output_row.len()).step_by(PIXEL_BLOCK) {
+                    check_decode_cancelled()?;
+                    let end_x = (first_x + PIXEL_BLOCK).min(output_row.len());
+                    for x in first_x..end_x {
+                        let column = &plan.columns[x];
+                        let weights = plan.weights(column);
+                        let samples = &row[column.first..column.first + column.length];
+                        let value = accumulate_slice(weights, samples)?;
+                        output_row[x] = nearest_u8(value);
+                    }
+                }
+                if let Some(post) = post {
+                    post.apply_row(y, output_row);
+                }
+            } else {
+                // BiliComics' full-matrix fallback is deliberately not retained:
+                // recomputing one column's coefficients bounds pixel scratch space
+                // to this single source-width row even for extreme aspect ratios.
+                for (x, pixel) in output_row.iter_mut().enumerate() {
+                    if x % PIXEL_BLOCK == 0 {
+                        check_decode_cancelled()?;
+                    }
+                    let first = horizontal.weights(x as u32, &mut horizontal_weights)? as usize;
+                    let samples = &row[first..first + horizontal_weights.len()];
+                    let value = accumulate_slice(&horizontal_weights, samples)?;
+                    *pixel = nearest_u8(value);
+                }
+                if let Some(post) = post {
+                    post.apply_row(y, output_row);
+                }
             }
         }
+        Ok(())
+    };
+
+    let total_pixels = out_w_usize.saturating_mul(height as usize);
+    let work_ctx = super::decode_scheduler::current_work_context();
+    let max_threads = if work_ctx.background { 2 } else { 4 };
+    let threads = if total_pixels >= PARALLEL_RESIZE_MIN_PIXELS && height >= 64 {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .clamp(1, max_threads)
+    } else {
+        1
+    };
+
+    if threads <= 1 {
+        render_band(0, &mut output.as_mut()[..total_pixels])?;
+    } else {
+        let rows_per_band = (height as usize).div_ceil(threads);
+        let band_bytes = rows_per_band * out_w_usize;
+        let out_slice = &mut output.as_mut()[..total_pixels];
+        let mut bands = out_slice.chunks_mut(band_bytes);
+        let first_band = bands.next().expect("non-empty output has first band");
+        let rest: Vec<(usize, &mut [u8])> = bands
+            .enumerate()
+            .map(|(i, slice)| ((i + 1) * rows_per_band, slice))
+            .collect();
+        std::thread::scope(|scope| -> Result<()> {
+            let mut handles = Vec::with_capacity(rest.len());
+            for (y_start, band_slice) in rest {
+                let ctx = work_ctx.clone();
+                let render_band = &render_band;
+                handles.push(scope.spawn(move || {
+                    super::decode_scheduler::with_work_context(ctx, || {
+                        render_band(y_start, band_slice)
+                    })
+                }));
+            }
+            let first_result = render_band(0, first_band);
+            let mut final_result = first_result;
+            for handle in handles {
+                let joined = handle
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Reader resize worker panicked"))?;
+                if final_result.is_ok() {
+                    final_result = joined;
+                }
+            }
+            final_result
+        })?;
     }
     check_decode_cancelled()?;
     Ok(output)
@@ -778,5 +980,80 @@ mod tests {
         })
         .unwrap_err();
         assert!(crate::imaging::is_decode_cancelled(&error));
+    }
+
+    #[test]
+    fn zero_copy_crop_fused_bayer8_and_parallel_stripes_match_reference_bit_for_bit() {
+        let source = GrayImage::from_fn(210, 290, |x, y| {
+            Luma([((x * 13 + y * 29 + (x ^ y) * 3) & 255) as u8])
+        });
+        let crop = SourceCrop {
+            x: 17,
+            y: 23,
+            width: 171,
+            height: 243,
+        };
+        let cropped = image::imageops::crop_imm(&source, crop.x, crop.y, crop.width, crop.height)
+            .to_image();
+        for (spatial, dither, contrast) in [
+            (Some(super::super::SpatialDither::Bayer8), true, 0),
+            (Some(super::super::SpatialDither::Bayer8), true, 25),
+            (Some(super::super::SpatialDither::Off), false, -20),
+            (None, true, 15),
+            (None, false, 0),
+        ] {
+            let options = super::super::ImageOptions {
+                dither,
+                spatial_dither: spatial,
+                contrast,
+                ..Default::default()
+            };
+            let post = PostLuts::for_options(&options).expect("fused LUT expected");
+            for (tw, th) in [(257, 365), (121, 173)] {
+                let actual =
+                    resize_cropped_gray_with_post(&source, crop, tw, th, Some(&post)).unwrap();
+                let mut expected = resize_gray(&cropped, tw, th).unwrap();
+                super::super::apply_contrast(&mut expected, contrast);
+                super::super::quantize_raster(
+                    &mut expected,
+                    &options,
+                    super::super::RasterAlgorithm::BiliTriangle,
+                )
+                .unwrap();
+                assert_eq!(actual, expected, "mismatch for {spatial:?} c={contrast} {tw}x{th}");
+            }
+        }
+
+        // Exercise the parallel stripe path (>= 512K output pixels) against cropped single-band logic.
+        let big_src = GrayImage::from_fn(640, 820, |x, y| {
+            Luma([((x * 7 + y * 11) & 255) as u8])
+        });
+        let big_crop = SourceCrop {
+            x: 12,
+            y: 18,
+            width: 616,
+            height: 784,
+        };
+        let options = super::super::ImageOptions {
+            dither: true,
+            spatial_dither: Some(super::super::SpatialDither::Bayer8),
+            contrast: 10,
+            ..Default::default()
+        };
+        let post = PostLuts::for_options(&options).unwrap();
+        let actual_big =
+            resize_cropped_gray_with_post(&big_src, big_crop, 720, 920, Some(&post)).unwrap();
+        let cropped_big =
+            image::imageops::crop_imm(&big_src, big_crop.x, big_crop.y, big_crop.width, big_crop.height)
+                .to_image();
+        let mut expected_big = resize_gray(&cropped_big, 720, 920).unwrap();
+        super::super::apply_contrast(&mut expected_big, 10);
+        super::super::quantize_raster(
+            &mut expected_big,
+            &options,
+            super::super::RasterAlgorithm::BiliTriangle,
+        )
+        .unwrap();
+        assert_eq!(actual_big, expected_big);
     }
 }

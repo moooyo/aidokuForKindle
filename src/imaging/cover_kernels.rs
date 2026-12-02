@@ -6,11 +6,22 @@ use image::{GrayImage, RgbImage};
 
 #[derive(Clone, Copy)]
 pub(super) struct Kernels {
-    weighted_rows: unsafe extern "C" fn(*mut f32, *const u8, usize, *const f32, usize),
-    weighted_rows_init: unsafe extern "C" fn(*mut f32, *const u8, usize, *const f32, usize),
+    weighted_rows_strided:
+        unsafe extern "C" fn(*mut f32, *const u8, usize, usize, *const f32, usize),
+    weighted_rows_init_strided:
+        unsafe extern "C" fn(*mut f32, *const u8, usize, usize, *const f32, usize),
     rgb8_luma: unsafe extern "C" fn(*mut u8, *const u8, usize),
     reader_rgb8_luma: unsafe extern "C" fn(*mut u8, *const u8, usize),
-    horiz_triangle3_lut: unsafe extern "C" fn(
+    horiz_triangle2_lut8: unsafe extern "C" fn(
+        *mut u8,
+        *const f32,
+        *const u32,
+        *const f32,
+        *const f32,
+        usize,
+        *const *const u8,
+    ),
+    horiz_triangle3_lut8: unsafe extern "C" fn(
         *mut u8,
         *const f32,
         *const u32,
@@ -18,11 +29,10 @@ pub(super) struct Kernels {
         *const f32,
         *const f32,
         usize,
-        *const u8,
-        *const u8,
-        *const u8,
-        *const u8,
+        *const *const u8,
     ),
+    find_first_below: unsafe extern "C" fn(*const u8, usize, u8) -> usize,
+    find_last_below: unsafe extern "C" fn(*const u8, usize, u8) -> usize,
     gray8_to_rgb8: unsafe extern "C" fn(*mut u8, *const u8, usize),
 }
 
@@ -31,23 +41,34 @@ pub(super) fn available() -> Option<Kernels> {
     use std::sync::OnceLock;
 
     unsafe extern "C" {
-        fn aidoku_cover_weighted_rows(
+        fn aidoku_cover_weighted_rows_strided(
             out: *mut f32,
             source: *const u8,
             width: usize,
+            stride: usize,
             weights: *const f32,
             taps: usize,
         );
-        fn aidoku_cover_weighted_rows_init(
+        fn aidoku_cover_weighted_rows_init_strided(
             out: *mut f32,
             source: *const u8,
             width: usize,
+            stride: usize,
             weights: *const f32,
             taps: usize,
         );
         fn aidoku_cover_rgb8_luma(out: *mut u8, source: *const u8, count: usize);
         fn aidoku_reader_rgb8_luma(out: *mut u8, source: *const u8, count: usize);
-        fn aidoku_reader_horiz_triangle3_lut(
+        fn aidoku_reader_horiz_triangle2_lut8(
+            out: *mut u8,
+            row: *const f32,
+            first: *const u32,
+            w0: *const f32,
+            w1: *const f32,
+            count: usize,
+            luts: *const *const u8,
+        );
+        fn aidoku_reader_horiz_triangle3_lut8(
             out: *mut u8,
             row: *const f32,
             first: *const u32,
@@ -55,11 +76,10 @@ pub(super) fn available() -> Option<Kernels> {
             w1: *const f32,
             w2: *const f32,
             count: usize,
-            t0: *const u8,
-            t1: *const u8,
-            t2: *const u8,
-            t3: *const u8,
+            luts: *const *const u8,
         );
+        fn aidoku_find_first_below(row: *const u8, len: usize, threshold: u8) -> usize;
+        fn aidoku_find_last_below(row: *const u8, len: usize, threshold: u8) -> usize;
         fn aidoku_gray8_to_rgb8(dst: *mut u8, src: *const u8, count: usize);
     }
     const HWCAP_NEON: libc::c_ulong = 1 << 12;
@@ -68,11 +88,14 @@ pub(super) fn available() -> Option<Kernels> {
         // SAFETY: this reads the calling process's Linux auxiliary vector only.
         let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
         (hwcap & HWCAP_NEON != 0).then_some(Kernels {
-            weighted_rows: aidoku_cover_weighted_rows,
-            weighted_rows_init: aidoku_cover_weighted_rows_init,
+            weighted_rows_strided: aidoku_cover_weighted_rows_strided,
+            weighted_rows_init_strided: aidoku_cover_weighted_rows_init_strided,
             rgb8_luma: aidoku_cover_rgb8_luma,
             reader_rgb8_luma: aidoku_reader_rgb8_luma,
-            horiz_triangle3_lut: aidoku_reader_horiz_triangle3_lut,
+            horiz_triangle2_lut8: aidoku_reader_horiz_triangle2_lut8,
+            horiz_triangle3_lut8: aidoku_reader_horiz_triangle3_lut8,
+            find_first_below: aidoku_find_first_below,
+            find_last_below: aidoku_find_last_below,
             gray8_to_rgb8: aidoku_gray8_to_rgb8,
         })
     })
@@ -113,44 +136,56 @@ impl Kernels {
     }
 
     pub(super) fn accumulate(self, out: &mut [f32], source: &[u8], weights: &[f32]) -> Result<()> {
-        self.accumulate_inner(out, source, weights, false)
+        self.accumulate_inner(out, source, out.len(), weights, false)
     }
 
-    pub(super) fn accumulate_init(
+    pub(super) fn accumulate_init_strided(
         self,
         out: &mut [f32],
         source: &[u8],
+        stride: usize,
         weights: &[f32],
     ) -> Result<()> {
-        self.accumulate_inner(out, source, weights, true)
+        self.accumulate_inner(out, source, stride, weights, true)
     }
 
     fn accumulate_inner(
         self,
         out: &mut [f32],
         source: &[u8],
+        stride: usize,
         weights: &[f32],
         init_first: bool,
     ) -> Result<()> {
         let width = out.len();
-        assert!(width > 0 && source.len() / width >= weights.len());
+        assert!(width > 0 && stride >= width);
+        if weights.is_empty() {
+            if init_first {
+                out.fill(0.0);
+            }
+            return Ok(());
+        }
+        assert!(source.len() >= (weights.len() - 1) * stride + width);
         // Bound time between cancellation checks on very tall or wide images.
         let batch = (32768 / width).clamp(1, 32);
         for (n, taps) in weights.chunks(batch).enumerate() {
             super::check_decode_cancelled()?;
-            let rows = &source[n * batch * width..][..taps.len() * width];
+            let start = n * batch * stride;
+            let needed = (taps.len() - 1) * stride + width;
+            let rows = &source[start..start + needed];
             let kernel = if init_first && n == 0 {
-                self.weighted_rows_init
+                self.weighted_rows_init_strided
             } else {
-                self.weighted_rows
+                self.weighted_rows_strided
             };
-            // SAFETY: the source has exactly `taps.len()` complete `width`-
-            // pixel rows and does not alias `out`. Accumulate in source-y order.
+            // SAFETY: `rows` covers `taps.len()` rows of `width` bytes spaced by
+            // `stride` bytes and does not alias `out`. Accumulate in source-y order.
             unsafe {
                 kernel(
                     out.as_mut_ptr(),
                     rows.as_ptr(),
                     width,
+                    stride,
                     taps.as_ptr(),
                     taps.len(),
                 )
@@ -159,8 +194,55 @@ impl Kernels {
         Ok(())
     }
 
+    pub(super) fn find_first_below(self, row: &[u8], threshold: u8) -> Option<usize> {
+        // SAFETY: `row` is valid for `row.len()` bytes and NEON is verified.
+        let pos = unsafe { (self.find_first_below)(row.as_ptr(), row.len(), threshold) };
+        (pos < row.len()).then_some(pos)
+    }
+
+    pub(super) fn find_last_below(self, row: &[u8], threshold: u8) -> Option<usize> {
+        // SAFETY: `row` is valid for `row.len()` bytes and NEON is verified.
+        let pos = unsafe { (self.find_last_below)(row.as_ptr(), row.len(), threshold) };
+        (pos < row.len()).then_some(pos)
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn horiz_triangle3_lut(
+    pub(super) fn horiz_triangle2_lut8(
+        self,
+        out: &mut [u8],
+        padded_row: &[f32],
+        first: &[u32],
+        w0: &[f32],
+        w1: &[f32],
+        luts: Option<[&[u8; 256]; 8]>,
+    ) {
+        let count = out.len();
+        debug_assert!(first.len() >= count && w0.len() >= count && w1.len() >= count);
+        let ptrs: [*const u8; 8];
+        let lut_ptr = match luts {
+            Some(tables) => {
+                ptrs = tables.map(|t| t.as_ptr());
+                ptrs.as_ptr()
+            }
+            None => std::ptr::null(),
+        };
+        // SAFETY: `padded_row` has 2 trailing zero elements beyond max `first[i]`,
+        // all slices cover `count` elements, and `available` verified NEON.
+        unsafe {
+            (self.horiz_triangle2_lut8)(
+                out.as_mut_ptr(),
+                padded_row.as_ptr(),
+                first.as_ptr(),
+                w0.as_ptr(),
+                w1.as_ptr(),
+                count,
+                lut_ptr,
+            )
+        };
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn horiz_triangle3_lut8(
         self,
         out: &mut [u8],
         padded_row: &[f32],
@@ -168,25 +250,24 @@ impl Kernels {
         w0: &[f32],
         w1: &[f32],
         w2: &[f32],
-        luts: Option<[&[u8; 256]; 4]>,
+        luts: Option<[&[u8; 256]; 8]>,
     ) {
         let count = out.len();
         debug_assert!(
             first.len() >= count && w0.len() >= count && w1.len() >= count && w2.len() >= count
         );
-        let (t0, t1, t2, t3) = match luts {
-            Some([a, b, c, d]) => (a.as_ptr(), b.as_ptr(), c.as_ptr(), d.as_ptr()),
-            None => (
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-                std::ptr::null(),
-            ),
+        let ptrs: [*const u8; 8];
+        let lut_ptr = match luts {
+            Some(tables) => {
+                ptrs = tables.map(|t| t.as_ptr());
+                ptrs.as_ptr()
+            }
+            None => std::ptr::null(),
         };
         // SAFETY: `padded_row` has 2 trailing zero elements beyond max `first[i]`,
         // all slices cover `count` elements, and `available` verified NEON.
         unsafe {
-            (self.horiz_triangle3_lut)(
+            (self.horiz_triangle3_lut8)(
                 out.as_mut_ptr(),
                 padded_row.as_ptr(),
                 first.as_ptr(),
@@ -194,10 +275,7 @@ impl Kernels {
                 w1.as_ptr(),
                 w2.as_ptr(),
                 count,
-                t0,
-                t1,
-                t2,
-                t3,
+                lut_ptr,
             )
         };
     }

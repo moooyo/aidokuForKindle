@@ -51,6 +51,8 @@ const fn tone_tables() -> [[u8; 256]; 64] {
     tables
 }
 
+pub(super) const BAYER8_TABLES: [[u8; 256]; 64] = tone_tables();
+
 pub fn apply(image: &mut GrayImage, algorithm: SpatialDither) -> Result<()> {
     apply_with_cancel(image, algorithm, super::check_decode_cancelled)
 }
