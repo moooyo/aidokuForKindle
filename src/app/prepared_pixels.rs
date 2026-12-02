@@ -151,13 +151,8 @@ impl PreparedPixels {
 
     fn from_grayscale(image: &GrayImage) -> Self {
         let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(image.width(), image.height());
-        for (rgb, gray) in pixels
-            .make_mut_bytes()
-            .chunks_exact_mut(3)
-            .zip(image.as_raw())
-        {
-            rgb.fill(*gray);
-        }
+        let length = image.width() as usize * image.height() as usize;
+        crate::imaging::expand_gray8_to_rgb8(pixels.make_mut_bytes(), &image.as_raw()[..length]);
         Self { pixels, fast_ready: false }
     }
 
@@ -308,15 +303,10 @@ pub(super) fn prepare_cancellable(image: Arc<GrayImage>) -> anyhow::Result<Prepa
     let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(image.width(), image.height());
     let length = image.width() as usize * image.height() as usize;
     let output = pixels.make_mut_bytes();
-    for (block, values) in image.as_raw()[..length].chunks(256).enumerate() {
+    for (block, values) in image.as_raw()[..length].chunks(16384).enumerate() {
         crate::imaging::check_decode_cancelled()?;
-        let first = block * 256 * 3;
-        for (rgb, gray) in output[first..first + values.len() * 3]
-            .chunks_exact_mut(3)
-            .zip(values)
-        {
-            rgb.fill(*gray);
-        }
+        let first = block * 16384 * 3;
+        crate::imaging::expand_gray8_to_rgb8(&mut output[first..first + values.len() * 3], values);
     }
     crate::imaging::check_decode_cancelled()?;
     let prepared = PreparedPixels { pixels, fast_ready: false };

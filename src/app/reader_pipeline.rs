@@ -2624,13 +2624,8 @@ mod tests {
             assert_eq!(after.external_validations - before.external_validations, 0);
             assert_eq!(
                 after.checksum_bytes - before.checksum_bytes,
-                bytes.len() as u64
-                    * if matches!(kind, ReaderSourceKind::External) {
-                        2
-                    } else {
-                        1
-                    },
-                "A cold Raster verifies canonical source bytes without reading the legacy PNG: {kind:?}"
+                bytes.len() as u64,
+                "A cold Raster verifies canonical source bytes once without reading the legacy PNG: {kind:?}"
             );
             assert_eq!(after.commits, before.commits);
             assert_eq!(fs::read(&fixture.processed).unwrap(), processed_bytes);

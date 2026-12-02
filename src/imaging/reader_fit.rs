@@ -104,10 +104,12 @@ pub fn decode(bytes: &[u8], options: &ImageOptions, fit: ReaderFit) -> Result<Gr
         None
     };
     check_decode_cancelled()?;
-    let (mut image, geometry) = if let Some(result) = accelerated {
-        result
+    let fuse_post = !options.hardware_dither && options.spatial_dither.is_none();
+    let (mut image, geometry, post_applied) = if let Some((result, g)) = accelerated {
+        (result, g, false)
     } else if needs_png_streaming(bytes)? {
-        streaming(bytes, options, fit)?
+        let (result, g) = streaming(bytes, options, fit)?;
+        (result, g, false)
     } else {
         let mut source =
             decode_reader_grayscale_with_acceleration(bytes, options.media_acceleration)?;
@@ -120,7 +122,8 @@ pub fn decode(bytes: &[u8], options: &ImageOptions, fit: ReaderFit) -> Result<Gr
             (options.width, options.height),
             fit,
         );
-        let image = reader_raster::resize_region_gray(
+        let post = fuse_post.then(|| reader_raster::PostLuts::compose(options.contrast, options.dither));
+        let image = reader_raster::resize_region_gray_with_post(
             &source,
             geometry.draw_width,
             geometry.draw_height,
@@ -128,18 +131,36 @@ pub fn decode(bytes: &[u8], options: &ImageOptions, fit: ReaderFit) -> Result<Gr
             geometry.top,
             geometry.width,
             geometry.height,
+            post.as_ref(),
         )?;
-        (image, geometry)
+        (image, geometry, fuse_post)
     };
-    apply_contrast(&mut image, options.contrast);
-    quantize_raster(&mut image, options, RasterAlgorithm::BiliTriangle)?;
+    if !post_applied {
+        apply_contrast(&mut image, options.contrast);
+        quantize_raster(&mut image, options, RasterAlgorithm::BiliTriangle)?;
+    }
+    if geometry.x == 0
+        && geometry.y == 0
+        && image.width() == options.width
+        && image.height() == options.height
+    {
+        check_decode_cancelled()?;
+        return Ok(image);
+    }
     let mut canvas = GrayImage::from_pixel(options.width, options.height, Luma([255]));
-    imageops::replace(
-        &mut canvas,
-        &image,
-        i64::from(geometry.x),
-        i64::from(geometry.y),
-    );
+    let dst_w = options.width as usize;
+    let src_w = image.width() as usize;
+    let src_h = image.height() as usize;
+    let x0 = geometry.x as usize;
+    let y0 = geometry.y as usize;
+    let dst_raw = canvas.as_mut();
+    let src_raw = image.as_raw();
+    for row in 0..src_h {
+        let dst_start = (y0 + row) * dst_w + x0;
+        let src_start = row * src_w;
+        dst_raw[dst_start..dst_start + src_w]
+            .copy_from_slice(&src_raw[src_start..src_start + src_w]);
+    }
     check_decode_cancelled()?;
     Ok(canvas)
 }

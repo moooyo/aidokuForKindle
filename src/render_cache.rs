@@ -370,7 +370,7 @@ pub fn render_fitted_reader(
     next: bool,
 ) -> Result<RenderedPage> {
     let render = || {
-        render_for_purpose(
+        render_for_purpose_inner(
             cache,
             page,
             raw,
@@ -384,6 +384,7 @@ pub fn render_fitted_reader(
                 RenderPurpose::Foreground
             },
             RenderMode::FittedReader(fit, next),
+            true,
             read_source,
         )
     };
@@ -1003,7 +1004,7 @@ pub fn render_raster(
     offset: u32,
     zoom: f32,
 ) -> Result<RenderedPage> {
-    render_for_purpose(
+    render_for_purpose_inner(
         cache,
         page,
         raw,
@@ -1013,6 +1014,7 @@ pub fn render_raster(
         zoom,
         RenderPurpose::Foreground,
         RenderMode::ReaderRaster,
+        true,
         read_source,
     )
 }
@@ -1027,7 +1029,7 @@ pub fn prefetch_raster(
     zoom: f32,
 ) -> Result<RenderedPage> {
     imaging::with_background_decode(None, || {
-        render_for_purpose(
+        render_for_purpose_inner(
             cache,
             page,
             raw,
@@ -1037,6 +1039,7 @@ pub fn prefetch_raster(
             zoom,
             RenderPurpose::Prefetch,
             RenderMode::ReaderRaster,
+            true,
             read_source,
         )
     })
@@ -1053,7 +1056,7 @@ pub fn prefetch_raster_cancellable(
     cancellation: &imaging::DecodeCancellation,
 ) -> Result<RenderedPage> {
     imaging::with_background_decode(Some(cancellation), || {
-        render_for_purpose(
+        render_for_purpose_inner(
             cache,
             page,
             raw,
@@ -1063,6 +1066,7 @@ pub fn prefetch_raster_cancellable(
             zoom,
             RenderPurpose::Prefetch,
             RenderMode::ReaderRaster,
+            true,
             read_source,
         )
     })
@@ -1082,7 +1086,7 @@ pub fn prefetch_next_raster_cancellable(
     cancellation: &imaging::DecodeCancellation,
 ) -> Result<RenderedPage> {
     imaging::with_background_decode(Some(cancellation), || {
-        render_for_purpose(
+        render_for_purpose_inner(
             cache,
             page,
             raw,
@@ -1092,6 +1096,7 @@ pub fn prefetch_next_raster_cancellable(
             zoom,
             RenderPurpose::Prefetch,
             RenderMode::ReaderNextFrame,
+            true,
             read_source,
         )
     })
@@ -1189,6 +1194,25 @@ fn render_for_purpose(
     mode: RenderMode,
     source: impl FnOnce(&Path) -> Result<Vec<u8>>,
 ) -> Result<RenderedPage> {
+    render_for_purpose_inner(
+        cache, page, raw, options, vertical, offset, zoom, purpose, mode, false, source,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_for_purpose_inner(
+    cache: &CacheManager,
+    page: &Page,
+    raw: &Path,
+    options: &ImageOptions,
+    vertical: bool,
+    offset: u32,
+    zoom: f32,
+    purpose: RenderPurpose,
+    mode: RenderMode,
+    capture_external: bool,
+    source: impl FnOnce(&Path) -> Result<Vec<u8>>,
+) -> Result<RenderedPage> {
     imaging::check_decode_cancelled()?;
     decoded(|state| match purpose {
         RenderPurpose::Foreground | RenderPurpose::LocalCover => {
@@ -1209,7 +1233,11 @@ fn render_for_purpose(
         metadata.is_file() && metadata.len() > 0 && metadata.len() <= MAX_PAGE_BYTES,
         "The raw comic is empty or exceeds the compressed-image limit"
     );
-    let source_checksum = cache.fingerprint(raw)?;
+    let (source_checksum, mut prefetched_bytes) = if capture_external {
+        cache.fingerprint_and_read(raw, MAX_PAGE_BYTES)?
+    } else {
+        (cache.fingerprint(raw)?, None)
+    };
     let source_proof = SourceProof::for_source(page, raw, &source_checksum, metadata.len())?;
     let source_key = format!("{}:{source_checksum}", CacheManager::page_key(page));
     let source_key = if let Some(fit) = mode.fit() {
@@ -1270,7 +1298,11 @@ fn render_for_purpose(
         crate::reader_timing::mark("cover_cold_validation_fallback");
         cache.validate_path(raw)?;
     }
-    let mut bytes = source(raw)?;
+    let (mut bytes, verified_single_read) = if let Some(captured) = prefetched_bytes.take() {
+        (captured, true)
+    } else {
+        (source(raw)?, false)
+    };
     if mode == RenderMode::LocalCover {
         crate::reader_timing::mark("cover_cpu_original_read");
     }
@@ -1291,16 +1323,27 @@ fn render_for_purpose(
         !bytes.is_empty() && bytes.len() as u64 <= MAX_PAGE_BYTES,
         "The raw comic changed beyond the compressed-image limit"
     );
-    ensure!(
-        format!("{:x}", Sha256::digest(&bytes)) == source_checksum,
-        "The decoded source bytes do not match the prepared image identity"
-    );
-    // A combined local cover decodes the hash-checked owned bytes above and
-    // must recheck the *named* file, metadata and digest after decoding, before
-    // publishing. Other paths have no equivalent post-decode proof.
-    if !combined {
+    if !verified_single_read {
         ensure!(
-            cache.fingerprint(raw)? == source_checksum,
+            format!("{:x}", Sha256::digest(&bytes)) == source_checksum,
+            "The decoded source bytes do not match the prepared image identity"
+        );
+        // A combined local cover decodes the hash-checked owned bytes above and
+        // must recheck the *named* file, metadata and digest after decoding, before
+        // publishing. Other paths have no equivalent post-decode proof.
+        if !combined {
+            ensure!(
+                cache.fingerprint(raw)? == source_checksum,
+                "The source image changed while preparing the rendered page"
+            );
+        }
+    } else {
+        let after = fs::metadata(raw).context("Recheck the raw comic metadata")?;
+        ensure!(
+            after.is_file()
+                && after.len() == metadata.len()
+                && after.modified().ok() == metadata.modified().ok()
+                && fs::canonicalize(raw).ok().as_deref() == Some(source_proof.source_path.as_path()),
             "The source image changed while preparing the rendered page"
         );
     }

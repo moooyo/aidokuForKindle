@@ -1239,10 +1239,25 @@ impl CacheManager {
     }
 
     pub fn fingerprint(&self, path: &Path) -> Result<String> {
+        Ok(self.fingerprint_inner(path, 0)?.0)
+    }
+
+    /// Fingerprint a source path and, when an external file is freshly hashed
+    /// within `max_capture`, return those exact hash-verified bytes so cold
+    /// reader renders avoid redundant file reads and repeated SHA-256 passes.
+    pub(crate) fn fingerprint_and_read(
+        &self,
+        path: &Path,
+        max_capture: u64,
+    ) -> Result<(String, Option<Vec<u8>>)> {
+        self.fingerprint_inner(path, max_capture)
+    }
+
+    fn fingerprint_inner(&self, path: &Path, max_capture: u64) -> Result<(String, Option<Vec<u8>>)> {
         if let Some((kind, key)) = self.managed_id(path) {
             if self.lookup(kind, &key)?.is_some() {
                 if let Some(entry) = self.lock()?.load_entry(&cache_id(kind, &key))? {
-                    return Ok(entry.checksum);
+                    return Ok((entry.checksum, None));
                 }
             }
             bail!("The cached source is missing or invalid");
@@ -1259,10 +1274,10 @@ impl CacheManager {
                 .get(&canonical)
                 .filter(|value| value.fingerprint == fingerprint)
             {
-                return Ok(value.checksum.clone());
+                return Ok((value.checksum.clone(), None));
             }
         }
-        let (checksum, size) = checksum_file(&canonical)?;
+        let (checksum, size, bytes) = checksum_and_read_file(&canonical, max_capture)?;
         ensure!(
             metadata_fingerprint(&fs::metadata(&canonical)?) == fingerprint,
             "The source changed during fingerprinting"
@@ -1281,7 +1296,7 @@ impl CacheManager {
                 image_validated,
             },
         );
-        Ok(checksum)
+        Ok((checksum, bytes))
     }
 
     pub fn stats(&self) -> CacheStats {

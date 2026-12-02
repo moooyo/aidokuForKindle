@@ -16,6 +16,7 @@ pub(crate) mod fixture_profile;
 pub use decode_scheduler::{
     DecodeCancellation, check_decode_cancelled, is_decode_cancelled, with_background_decode,
 };
+pub(crate) use cover_kernels::expand_gray8_to_rgb8;
 pub(crate) use decode_scheduler::{
     decode_permit, try_spare_decode_permit, with_decode_cancellation, without_decode_cancellation,
 };
@@ -317,16 +318,25 @@ fn decode_raster(
     if local_cover {
         crate::reader_timing::mark("cover_cpu_gray_ready");
     }
+    let fused_bili_post = matches!(algorithm, RasterAlgorithm::BiliTriangle)
+        && kernels.is_none()
+        && !options.hardware_dither
+        && options.spatial_dither.is_none();
     let mut output = if let Some(kernels) = kernels {
         row_resize::resize_with_kernels(&gray, width, height, Some(kernels))?
+    } else if fused_bili_post {
+        let post = reader_raster::PostLuts::compose(options.contrast, options.dither);
+        reader_raster::resize_gray_with_post(&gray, width, height, Some(&post))?
     } else {
         resize_raster(&gray, width, height, algorithm)?
     };
     if local_cover {
         crate::reader_timing::mark("cover_cpu_resize_finished");
     }
-    apply_contrast(&mut output, options.contrast);
-    quantize_raster(&mut output, options, algorithm)?;
+    if !fused_bili_post {
+        apply_contrast(&mut output, options.contrast);
+        quantize_raster(&mut output, options, algorithm)?;
+    }
     if local_cover {
         crate::reader_timing::mark("cover_cpu_quantized");
     }
@@ -1178,17 +1188,25 @@ fn place_page(output: &mut GrayImage, page: &GrayImage, x: u32, width: u32, heig
     imageops::replace(output, &resized, i64::from(offset_x), i64::from(offset_y));
 }
 
+pub(super) fn contrast_table(contrast: i32) -> [u8; 256] {
+    let contrast = contrast.clamp(-100, 100);
+    if contrast == 0 {
+        return std::array::from_fn(|value| value as u8);
+    }
+    let factor = (259.0 * (f64::from(contrast) + 255.0)) / (255.0 * (259.0 - f64::from(contrast)));
+    std::array::from_fn(|value| {
+        (factor * (value as f64 - 128.0) + 128.0)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    })
+}
+
 fn apply_contrast(image: &mut GrayImage, contrast: i32) {
     let contrast = contrast.clamp(-100, 100);
     if contrast == 0 {
         return;
     }
-    let factor = (259.0 * (f64::from(contrast) + 255.0)) / (255.0 * (259.0 - f64::from(contrast)));
-    let values = std::array::from_fn::<_, 256, _>(|value| {
-        (factor * (value as f64 - 128.0) + 128.0)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    });
+    let values = contrast_table(contrast);
     let length = image.width() as usize * image.height() as usize;
     for value in &mut image.as_mut()[..length] {
         *value = values[*value as usize];

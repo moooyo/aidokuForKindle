@@ -19,20 +19,104 @@ const PIXEL_BLOCK: usize = 256;
 const COPY_BLOCK_BYTES: usize = 64 * 1024;
 const HORIZONTAL_PLAN_BYTES: usize = 256 * 1024;
 
-/// Resize the already selected immutable grayscale crop inside its decode scope.
-pub(super) fn resize_gray(source: &GrayImage, width: u32, height: u32) -> Result<GrayImage> {
-    resize_with_plan_budget(source, width, height, HORIZONTAL_PLAN_BYTES)
+/// Optional contrast + Bayer/uniform tone LUTs fused directly into each L1-hot
+/// output row during Triangle resampling.
+pub(super) struct PostLuts {
+    tables: [[u8; 256]; 16],
+    dither: bool,
 }
 
+impl PostLuts {
+    /// Pre-compose contrast and BiliComics Bayer/uniform quantization into 16
+    /// phase tables (4 KB total) so resize + contrast + quantize share one RAM write.
+    pub(super) fn compose(contrast: i32, dither: bool) -> Self {
+        let contrast_lut = super::contrast_table(contrast);
+        let mut tables = [[0_u8; 256]; 16];
+        if dither {
+            for phase in 0..16 {
+                for v in 0..256 {
+                    tables[phase][v] = TONE_TABLES[phase][usize::from(contrast_lut[v])];
+                }
+            }
+        } else {
+            let mut uniform = [0_u8; 256];
+            for v in 0..256 {
+                uniform[v] = TONE_TABLES[16][usize::from(contrast_lut[v])];
+            }
+            tables[0] = uniform;
+        }
+        Self { tables, dither }
+    }
+
+    #[inline]
+    fn row_tables(&self, y: usize) -> [&[u8; 256]; 4] {
+        if self.dither {
+            let base = (y & 3) * 4;
+            [
+                &self.tables[base],
+                &self.tables[base + 1],
+                &self.tables[base + 2],
+                &self.tables[base + 3],
+            ]
+        } else {
+            [
+                &self.tables[0],
+                &self.tables[0],
+                &self.tables[0],
+                &self.tables[0],
+            ]
+        }
+    }
+
+    fn apply_row(&self, y: usize, row: &mut [u8]) {
+        const _: () = assert!(PIXEL_BLOCK % 4 == 0);
+        if self.dither {
+            let [t0, t1, t2, t3] = self.row_tables(y);
+            let mut chunks = row.chunks_exact_mut(4);
+            for quad in chunks.by_ref() {
+                quad[0] = t0[usize::from(quad[0])];
+                quad[1] = t1[usize::from(quad[1])];
+                quad[2] = t2[usize::from(quad[2])];
+                quad[3] = t3[usize::from(quad[3])];
+            }
+            let rem_tables = [t0, t1, t2, t3];
+            for (i, v) in chunks.into_remainder().iter_mut().enumerate() {
+                *v = rem_tables[i][usize::from(*v)];
+            }
+        } else {
+            let t = &self.tables[0];
+            for v in row {
+                *v = t[usize::from(*v)];
+            }
+        }
+    }
+}
+
+/// Resize the already selected immutable grayscale crop inside its decode scope.
+pub(super) fn resize_gray(source: &GrayImage, width: u32, height: u32) -> Result<GrayImage> {
+    resize_region_with_plan_budget(source, width, height, HORIZONTAL_PLAN_BYTES, None, None)
+}
+
+pub(super) fn resize_gray_with_post(
+    source: &GrayImage,
+    width: u32,
+    height: u32,
+    post: Option<&PostLuts>,
+) -> Result<GrayImage> {
+    resize_region_with_plan_budget(source, width, height, HORIZONTAL_PLAN_BYTES, None, post)
+}
+
+#[cfg(test)]
 fn resize_with_plan_budget(
     source: &GrayImage,
     width: u32,
     height: u32,
     plan_budget: usize,
 ) -> Result<GrayImage> {
-    resize_region_with_plan_budget(source, width, height, plan_budget, None)
+    resize_region_with_plan_budget(source, width, height, plan_budget, None, None)
 }
 
+#[allow(dead_code)]
 pub(super) fn resize_region_gray(
     source: &GrayImage,
     width: u32,
@@ -48,7 +132,57 @@ pub(super) fn resize_region_gray(
         height,
         HORIZONTAL_PLAN_BYTES,
         Some((left, top, region_width, region_height)),
+        None,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resize_region_gray_with_post(
+    source: &GrayImage,
+    width: u32,
+    height: u32,
+    left: f64,
+    top: f64,
+    region_width: f64,
+    region_height: f64,
+    post: Option<&PostLuts>,
+) -> Result<GrayImage> {
+    resize_region_with_plan_budget(
+        source,
+        width,
+        height,
+        HORIZONTAL_PLAN_BYTES,
+        Some((left, top, region_width, region_height)),
+        post,
+    )
+}
+
+struct HorizontalTri3 {
+    first: Vec<u32>,
+    w0: Vec<f32>,
+    w1: Vec<f32>,
+    w2: Vec<f32>,
+}
+
+impl HorizontalTri3 {
+    fn from_plan(plan: &HorizontalPlan) -> Option<Self> {
+        let count = plan.columns.len();
+        if count == 0 || plan.columns.iter().any(|c| c.length == 0 || c.length > 3) {
+            return None;
+        }
+        let mut first = Vec::with_capacity(count);
+        let mut w0 = Vec::with_capacity(count);
+        let mut w1 = Vec::with_capacity(count);
+        let mut w2 = Vec::with_capacity(count);
+        for column in &plan.columns {
+            let weights = plan.weights(column);
+            first.push(column.first as u32);
+            w0.push(weights[0]);
+            w1.push(weights.get(1).copied().unwrap_or(0.0));
+            w2.push(weights.get(2).copied().unwrap_or(0.0));
+        }
+        Some(Self { first, w0, w1, w2 })
+    }
 }
 
 fn resize_region_with_plan_budget(
@@ -57,6 +191,7 @@ fn resize_region_with_plan_budget(
     height: u32,
     plan_budget: usize,
     region: Option<(f64, f64, f64, f64)>,
+    post: Option<&PostLuts>,
 ) -> Result<GrayImage> {
     check_decode_cancelled()?;
     let (source_width, source_height) = source.dimensions();
@@ -69,10 +204,23 @@ fn resize_region_with_plan_budget(
         let mut output = source.buffer_with_dimensions(width, height);
         let length = width as usize * height as usize;
         let output_pixels: &mut [u8] = output.as_mut();
-        for first in (0..length).step_by(COPY_BLOCK_BYTES) {
-            check_decode_cancelled()?;
-            let end = (first + COPY_BLOCK_BYTES).min(length);
-            output_pixels[first..end].copy_from_slice(&source.as_raw()[first..end]);
+        if let Some(post) = post {
+            let row_w = width as usize;
+            for (y, (dst_row, src_row)) in output_pixels[..length]
+                .chunks_exact_mut(row_w)
+                .zip(source.as_raw()[..length].chunks_exact(row_w))
+                .enumerate()
+            {
+                check_decode_cancelled()?;
+                dst_row.copy_from_slice(src_row);
+                post.apply_row(y, dst_row);
+            }
+        } else {
+            for first in (0..length).step_by(COPY_BLOCK_BYTES) {
+                check_decode_cancelled()?;
+                let end = (first + COPY_BLOCK_BYTES).min(length);
+                output_pixels[first..end].copy_from_slice(&source.as_raw()[first..end]);
+            }
         }
         check_decode_cancelled()?;
         return Ok(output);
@@ -83,33 +231,40 @@ fn resize_region_with_plan_budget(
     let vertical = Axis::region(source_height, height, top, rh);
     let horizontal = Axis::region(source_width, width, left, rw);
     let plan = HorizontalPlan::build(&horizontal, width, plan_budget)?;
+    let kernels = super::cover_kernels::available();
+    let tri3 = if kernels.is_some() {
+        plan.as_ref().and_then(HorizontalTri3::from_plan)
+    } else {
+        None
+    };
+    let stride = source_width as usize;
     let mut row = Vec::new();
-    row.try_reserve_exact(source_width as usize)
+    // Pad with 2 trailing 0.0f elements so 1..3-tap horizontal NEON reads stay in bounds.
+    row.try_reserve_exact(stride + 2)
         .context("Reserve the reader's bounded Triangle row")?;
-    row.resize(source_width as usize, 0.0_f32);
+    row.resize(stride + 2, 0.0_f32);
     let mut output = source.buffer_with_dimensions(width, height);
     let pixels = source.as_raw();
-    let stride = source_width as usize;
     let mut vertical_weights = Vec::new();
     let mut horizontal_weights = Vec::new();
 
-    let kernels = super::cover_kernels::available();
     for (y, output_row) in output.as_mut().chunks_exact_mut(width as usize).enumerate() {
         check_decode_cancelled()?;
         let first = vertical.weights(y as u32, &mut vertical_weights)? as usize;
-        row.fill(0.0);
         // Accumulate contiguous source rows. Every output component still sees
         // the same increasing-y f32 multiply/add sequence as the reference.
         if let Some(kernels) = kernels {
             let source_rows =
                 &pixels[first * stride..(first + vertical_weights.len()) * stride];
-            kernels.accumulate(&mut row, source_rows, &vertical_weights)?;
+            kernels.accumulate_init(&mut row[..stride], source_rows, &vertical_weights)?;
         } else {
+            row[..stride].fill(0.0);
             for (offset, weight) in vertical_weights.iter().enumerate() {
                 let start = (first + offset) * stride;
                 let source_row = &pixels[start..start + stride];
-                for (values, source) in
-                    row.chunks_mut(PIXEL_BLOCK).zip(source_row.chunks(PIXEL_BLOCK))
+                for (values, source) in row[..stride]
+                    .chunks_mut(PIXEL_BLOCK)
+                    .zip(source_row.chunks(PIXEL_BLOCK))
                 {
                     check_decode_cancelled()?;
                     for (value, sample) in values.iter_mut().zip(source) {
@@ -118,7 +273,22 @@ fn resize_region_with_plan_budget(
                 }
             }
         }
-        if let Some(plan) = &plan {
+        if let (Some(kernels), Some(tri3)) = (kernels, &tri3) {
+            let row_luts = post.map(|p| p.row_tables(y));
+            for first_x in (0..output_row.len()).step_by(PIXEL_BLOCK) {
+                check_decode_cancelled()?;
+                let end_x = (first_x + PIXEL_BLOCK).min(output_row.len());
+                kernels.horiz_triangle3_lut(
+                    &mut output_row[first_x..end_x],
+                    &row,
+                    &tri3.first[first_x..end_x],
+                    &tri3.w0[first_x..end_x],
+                    &tri3.w1[first_x..end_x],
+                    &tri3.w2[first_x..end_x],
+                    row_luts,
+                );
+            }
+        } else if let Some(plan) = &plan {
             for first_x in (0..output_row.len()).step_by(PIXEL_BLOCK) {
                 check_decode_cancelled()?;
                 let end_x = (first_x + PIXEL_BLOCK).min(output_row.len());
@@ -129,6 +299,9 @@ fn resize_region_with_plan_budget(
                     let value = accumulate_slice(weights, samples)?;
                     output_row[x] = nearest_u8(value);
                 }
+            }
+            if let Some(post) = post {
+                post.apply_row(y, output_row);
             }
         } else {
             // BiliComics' full-matrix fallback is deliberately not retained:
@@ -142,6 +315,9 @@ fn resize_region_with_plan_budget(
                 let samples = &row[first..first + horizontal_weights.len()];
                 let value = accumulate_slice(&horizontal_weights, samples)?;
                 *pixel = nearest_u8(value);
+            }
+            if let Some(post) = post {
+                post.apply_row(y, output_row);
             }
         }
     }
