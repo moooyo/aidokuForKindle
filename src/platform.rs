@@ -482,6 +482,39 @@ impl Platform {
         self.reader_animation_left.set(left);
     }
 
+    /// Arm or clear a direct Gray8 reader frame in the native Kindle backend,
+    /// bypassing RGB8 expansion and Slint software rendering during closed-menu
+    /// full-screen portrait reading.
+    pub(crate) fn set_direct_reader_gray(
+        &self,
+        frame: Option<(std::sync::Arc<image::GrayImage>, u8, u64)>,
+    ) {
+        #[cfg(all(feature = "kindle", target_os = "linux"))]
+        if self.kindle
+            && let Some(backend) = self.backend.borrow().as_ref()
+        {
+            struct GrayImageBytes(std::sync::Arc<image::GrayImage>);
+            impl AsRef<[u8]> for GrayImageBytes {
+                fn as_ref(&self) -> &[u8] {
+                    self.0.as_raw()
+                }
+            }
+            let direct = frame.map(|(image, paper, generation)| {
+                let (width, height) = image.dimensions();
+                slint_backend_kindle::DirectGrayFrame {
+                    pixels: std::sync::Arc::new(GrayImageBytes(image)),
+                    width,
+                    height,
+                    paper,
+                    generation,
+                }
+            });
+            let _ = backend.render_handle().set_direct_gray_frame(direct);
+            return;
+        }
+        let _ = frame;
+    }
+
     #[cfg(test)]
     pub(crate) fn set_test_hardware_y4_available(&self, available: bool) {
         self.hardware_y4_available_override.set(Some(available));

@@ -1055,6 +1055,9 @@ fn capture_window(
     platform: &Platform,
     app: Option<&App>,
 ) -> Result<()> {
+    if let Some(app) = app {
+        app.ensure_slint_reader_image(ui);
+    }
     let landscape = ui.global::<State>().get_landscape();
     let (design_width, design_height) = platform.profile().logical_size(landscape);
     let (width, height) = platform.runtime_logical_size(landscape);

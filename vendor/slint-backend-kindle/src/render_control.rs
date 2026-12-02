@@ -3,13 +3,24 @@
 use std::fmt;
 use std::ops::Range;
 use std::os::fd::OwnedFd;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use slint::Rgb8Pixel;
 
-use crate::gray_target::ScenePixels;
+use crate::gray_target::{Gray8Pixel, ScenePixels};
 use crate::refresh::PhysicalRect;
+
+/// An immutable full-screen Gray8 reader frame presented directly into the
+/// retained scene buffer without expanding to RGB8 or running Slint's renderer.
+#[derive(Clone)]
+pub struct DirectGrayFrame {
+    pub pixels: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    pub width: u32,
+    pub height: u32,
+    pub paper: u8,
+    pub generation: u64,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RenderError {
@@ -29,6 +40,7 @@ impl std::error::Error for RenderError {}
 #[derive(Clone)]
 pub struct RenderHandle {
     pub(crate) dark_mode: Arc<AtomicBool>,
+    pub(crate) direct_gray: Arc<Mutex<Option<DirectGrayFrame>>>,
     pub(crate) wake: Arc<OwnedFd>,
     pub(crate) quit: Arc<AtomicBool>,
 }
@@ -41,6 +53,29 @@ impl RenderHandle {
             return Err(RenderError::EventLoopTerminated);
         }
         if self.dark_mode.swap(enabled, Ordering::AcqRel) != enabled {
+            crate::wakeup::poke(&self.wake);
+        }
+        Ok(())
+    }
+
+    /// Arm or clear a direct Gray8 reader frame. Clearing hands rendering back
+    /// to Slint with a full repaint on the next turn.
+    pub fn set_direct_gray_frame(
+        &self,
+        frame: Option<DirectGrayFrame>,
+    ) -> Result<(), RenderError> {
+        if self.quit.load(Ordering::SeqCst) {
+            return Err(RenderError::EventLoopTerminated);
+        }
+        let mut slot = self.direct_gray.lock().expect("direct gray lock poisoned");
+        let changed = match (&*slot, &frame) {
+            (None, None) => false,
+            (Some(prev), Some(next)) => prev.generation != next.generation,
+            _ => true,
+        };
+        *slot = frame;
+        drop(slot);
+        if changed {
             crate::wakeup::poke(&self.wake);
         }
         Ok(())
@@ -133,27 +168,39 @@ impl GrayRenderer {
             let x = region.x as usize;
             let y = region.y as usize;
             let span = region.width as usize;
-            self.line.resize(width, 0);
+            let passthrough_gray = !mode.dark_mode && !mode.black_and_white;
+            if !passthrough_gray || matches!(scene, ScenePixels::Rgb(_)) {
+                self.line.resize(width, 0);
+            }
             for row in y..y + region.height as usize {
                 let start = row * width + x;
-                let output = &mut self.line[..span];
                 match scene {
+                    ScenePixels::Gray(gray) if passthrough_gray => {
+                        write_line(
+                            row,
+                            x..x + span,
+                            Gray8Pixel::as_u8_slice(&gray[start..start + span]),
+                        );
+                    }
                     ScenePixels::Gray(gray) => {
+                        let output = &mut self.line[..span];
                         for (destination, source) in
                             output.iter_mut().zip(&gray[start..start + span])
                         {
                             *destination = mode.grayscale(source.value());
                         }
+                        write_line(row, x..x + span, output);
                     }
                     ScenePixels::Rgb(rgb) => {
+                        let output = &mut self.line[..span];
                         for (destination, source) in
                             output.iter_mut().zip(&rgb[start..start + span])
                         {
                             *destination = mode.pixel(*source);
                         }
+                        write_line(row, x..x + span, output);
                     }
                 }
-                write_line(row, x..x + span, output);
             }
         }
         // The entire output is written before this mode can be treated as applied.
@@ -440,6 +487,7 @@ mod tests {
         let wakeup = crate::wakeup::make_wakeup().unwrap();
         let handle = RenderHandle {
             dark_mode: Arc::new(AtomicBool::new(false)),
+            direct_gray: Arc::new(Mutex::new(None)),
             wake: wakeup.write.clone(),
             quit: Arc::new(AtomicBool::new(false)),
         };

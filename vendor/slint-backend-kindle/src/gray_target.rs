@@ -55,6 +55,16 @@ impl Gray8Pixel {
     pub(crate) fn value(self) -> u8 {
         self.0
     }
+
+    pub(crate) fn as_u8_slice(pixels: &[Self]) -> &[u8] {
+        // SAFETY: `Gray8Pixel` is `#[repr(transparent)]` over `u8`.
+        unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), pixels.len()) }
+    }
+
+    fn as_u8_slice_mut(pixels: &mut [Self]) -> &mut [u8] {
+        // SAFETY: `Gray8Pixel` is `#[repr(transparent)]` over `u8`.
+        unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), pixels.len()) }
+    }
 }
 
 impl TargetPixel for Gray8Pixel {
@@ -101,6 +111,24 @@ pub(crate) struct RetainedScene {
     storage: SceneStorage,
 }
 
+fn copy_reverse(dst: &mut [u8], src: &[u8]) {
+    debug_assert_eq!(dst.len(), src.len());
+    let n = src.len();
+    let chunks = n / 16;
+    for i in 0..chunks {
+        let s_start = n - (i + 1) * 16;
+        let d_start = i * 16;
+        let mut block = [0u8; 16];
+        block.copy_from_slice(&src[s_start..s_start + 16]);
+        block.reverse();
+        dst[d_start..d_start + 16].copy_from_slice(&block);
+    }
+    let rem = n - chunks * 16;
+    for i in 0..rem {
+        dst[chunks * 16 + i] = src[rem - 1 - i];
+    }
+}
+
 impl RetainedScene {
     /// Only monochrome 8-bpp scanout may opt into the grayscale target. Other
     /// framebuffer formats must keep the original RGB rendering path.
@@ -119,6 +147,80 @@ impl RetainedScene {
             SceneStorage::Gray(pixels) => ScenePixels::Gray(pixels),
             SceneStorage::Rgb(pixels) => ScenePixels::Rgb(pixels),
         }
+    }
+
+    /// Blit a canonical 8-bit grayscale frame directly into the retained Gray8
+    /// scene buffer, centered on `paper` and optionally rotated 180 degrees.
+    /// Returns `false` if the scene is not Gray8 or the source exceeds panel bounds.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_direct_gray(
+        &mut self,
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        panel_w: u32,
+        panel_h: u32,
+        paper: u8,
+        rotate_180: bool,
+    ) -> bool {
+        let SceneStorage::Gray(pixels) = &mut self.storage else {
+            return false;
+        };
+        let (sw, sh, pw, ph) = (
+            src_w as usize,
+            src_h as usize,
+            panel_w as usize,
+            panel_h as usize,
+        );
+        if sw == 0 || sh == 0 || sw > pw || sh > ph || src.len() < sw * sh || pixels.len() < pw * ph
+        {
+            return false;
+        }
+        let dst = Gray8Pixel::as_u8_slice_mut(&mut pixels[..pw * ph]);
+        if sw == pw && sh == ph {
+            if !rotate_180 {
+                dst.copy_from_slice(&src[..pw * ph]);
+            } else {
+                copy_reverse(dst, &src[..pw * ph]);
+            }
+            return true;
+        }
+        let x0 = (pw - sw) / 2;
+        let y0 = (ph - sh) / 2;
+        if y0 > 0 {
+            dst[..y0 * pw].fill(paper);
+        }
+        if y0 + sh < ph {
+            dst[(y0 + sh) * pw..].fill(paper);
+        }
+        let right_margin = pw - x0 - sw;
+        for row in 0..sh {
+            let dst_row = if !rotate_180 {
+                &mut dst[(y0 + row) * pw..(y0 + row + 1) * pw]
+            } else {
+                let ry = ph - 1 - (y0 + row);
+                &mut dst[ry * pw..(ry + 1) * pw]
+            };
+            let src_row = &src[row * sw..(row + 1) * sw];
+            if !rotate_180 {
+                if x0 > 0 {
+                    dst_row[..x0].fill(paper);
+                }
+                dst_row[x0..x0 + sw].copy_from_slice(src_row);
+                if right_margin > 0 {
+                    dst_row[x0 + sw..].fill(paper);
+                }
+            } else {
+                if right_margin > 0 {
+                    dst_row[..right_margin].fill(paper);
+                }
+                copy_reverse(&mut dst_row[right_margin..right_margin + sw], src_row);
+                if x0 > 0 {
+                    dst_row[right_margin + sw..].fill(paper);
+                }
+            }
+        }
+        true
     }
 
     /// Render once into the retained format. The first non-neutral write makes
@@ -268,6 +370,50 @@ mod tests {
         match RetainedScene::new(7, false).pixels() {
             ScenePixels::Rgb(pixels) => assert_eq!(pixels.len(), 7),
             ScenePixels::Gray(_) => panic!("the RGB target should be selected"),
+        }
+    }
+
+    #[test]
+    fn write_direct_gray_centers_letterbox_and_rotates_180() {
+        let mut scene = RetainedScene::new(4 * 4, true);
+        let src = [10u8, 20, 30, 40];
+        assert!(scene.write_direct_gray(&src, 2, 2, 4, 4, 0xff, false));
+        let ScenePixels::Gray(pixels) = scene.pixels() else {
+            panic!("expected gray storage");
+        };
+        assert_eq!(
+            Gray8Pixel::as_u8_slice(pixels),
+            &[
+                255, 255, 255, 255,
+                255, 10, 20, 255,
+                255, 30, 40, 255,
+                255, 255, 255, 255,
+            ]
+        );
+        assert!(scene.write_direct_gray(&src, 2, 2, 4, 4, 0x11, true));
+        let ScenePixels::Gray(pixels) = scene.pixels() else {
+            panic!("expected gray storage");
+        };
+        assert_eq!(
+            Gray8Pixel::as_u8_slice(pixels),
+            &[
+                17, 17, 17, 17,
+                17, 40, 30, 17,
+                17, 20, 10, 17,
+                17, 17, 17, 17,
+            ]
+        );
+        assert!(!scene.write_direct_gray(&src, 5, 2, 4, 4, 0xff, false));
+        let mut rgb_scene = RetainedScene::new(4 * 4, false);
+        assert!(!rgb_scene.write_direct_gray(&src, 2, 2, 4, 4, 0xff, false));
+
+        for len in [0usize, 1, 15, 16, 17, 31, 32, 37] {
+            let input: Vec<u8> = (0..len).map(|i| (i * 7 + 3) as u8).collect();
+            let mut out = vec![0u8; len];
+            copy_reverse(&mut out, &input);
+            let mut expected = input;
+            expected.reverse();
+            assert_eq!(out, expected);
         }
     }
 }

@@ -31,8 +31,18 @@ impl App {
         self.cancel_sensitive_keyboard();
         self.clear_reader_recovery();
         if let Some(ui) = self.ui.upgrade() {
+            if let Some((gray, _)) = self.displayed_direct_gray.take() {
+                self.platform.set_direct_reader_gray(None);
+                if self.route == "reader" {
+                    let image = prepared_pixels::PreparedPixels::from_grayscale(&gray).into_image();
+                    ui.global::<State>().set_reader_image(image);
+                }
+            }
             let state = ui.global::<State>();
             state.set_reader_input_epoch(state.get_reader_input_epoch().wrapping_add(1));
+        } else {
+            self.displayed_direct_gray = None;
+            self.platform.set_direct_reader_gray(None);
         }
         self.resume_reader_repair = self.route == "reader"
             && self.displayed_reader.as_ref().is_none_or(|frame| {

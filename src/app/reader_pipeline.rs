@@ -398,6 +398,10 @@ impl App {
             bail!("The chapter contains no pages");
         }
         let spread = frame_page_count(&effective, index, window.total) == 2;
+        let direct_gray_eligible = self.platform.is_kindle()
+            && !spread
+            && !effective.landscape
+            && (zoom - 1.0).abs() < 0.001;
         let viewport = self.platform.runtime_logical_size(effective.landscape);
         let hardware_dither = effective.uses_hardware_dither(self.platform.hardware_y4_available());
         let options = reader_image_options_for_mode(
@@ -500,14 +504,21 @@ impl App {
             worker_cancellation.check()?;
             let prepare_timing = crate::reader_timing::Stage::new(timing, "prepare_finished");
             let fast = effective.display_mode == crate::display::DisplayMode::Fast;
-            let (first, second) = imaging::with_decode_cancellation(&worker_cancellation, || {
-                Ok((
-                    super::prepared_pixels::prepare_reader_cancellable(first, fast)?,
-                    second
-                        .map(|image| super::prepared_pixels::prepare_reader_cancellable(image, fast))
-                        .transpose()?,
-                ))
-            })?;
+            let direct_gray = direct_gray_eligible && second.is_none() && !fast;
+            let (first, second) = if direct_gray {
+                (super::prepared_pixels::PreparedPixels::from_direct_gray(first), None)
+            } else {
+                imaging::with_decode_cancellation(&worker_cancellation, || {
+                    Ok((
+                        super::prepared_pixels::prepare_reader_cancellable(first, fast)?,
+                        second
+                            .map(|image| {
+                                super::prepared_pixels::prepare_reader_cancellable(image, fast)
+                            })
+                            .transpose()?,
+                    ))
+                })?
+            };
             drop(prepare_timing);
             Ok(JobResult::ReaderImage {
                 chapter_id,
@@ -785,6 +796,11 @@ impl App {
         };
         let next_key = next_frame.as_ref().map(|builder| builder.key.clone());
         let generation = self.reader_generation;
+        let direct_gray_prefetch = self.platform.is_kindle()
+            && !effective.spread
+            && !effective.landscape
+            && effective.display_mode != crate::display::DisplayMode::Fast
+            && (zoom - 1.0).abs() < 0.001;
         let cancellation = imaging::DecodeCancellation::new();
         let worker_cancellation = cancellation.clone();
         let id = self.spawn_job_kind(false, JobKind::Prefetch, move |manager| {
@@ -806,6 +822,7 @@ impl App {
                         viewport,
                         token,
                         next_frame.as_mut(),
+                        direct_gray_prefetch,
                     )?);
                 }
                 if let Some(next) = next_chapter {
@@ -1036,6 +1053,7 @@ fn prefetch_next_chapter(
         viewport,
         cancellation,
         None,
+        false,
     )
 }
 
@@ -1112,6 +1130,7 @@ fn prefetch_chapter_frames(
     viewport: (u32, u32),
     cancellation: &imaging::DecodeCancellation,
     mut next_frame: Option<&mut NextFrameBuilder>,
+    direct_gray_prefetch: bool,
 ) -> Result<PrefetchedChapter> {
     let mut paths = Vec::with_capacity(frames.len());
     let mut fetched = HashMap::<usize, CachedPage>::new();
@@ -1163,12 +1182,18 @@ fn prefetch_chapter_frames(
         ) {
             Ok(prepared) => {
                 cancellation.check()?;
-                let pixels = imaging::with_decode_cancellation(cancellation, || {
-                    super::prepared_pixels::prepare_reader_cancellable(
+                let pixels = if direct_gray_prefetch {
+                    super::prepared_pixels::PreparedPixels::from_direct_gray(
                         prepared.rendered.image.clone(),
-                        preferences.display_mode == crate::display::DisplayMode::Fast,
                     )
-                })?;
+                } else {
+                    imaging::with_decode_cancellation(cancellation, || {
+                        super::prepared_pixels::prepare_reader_cancellable(
+                            prepared.rendered.image.clone(),
+                            preferences.display_mode == crate::display::DisplayMode::Fast,
+                        )
+                    })?
+                };
                 if let Some(next_frame) = next_frame.as_deref_mut() {
                     if let Err(error) =
                         next_frame.retain(&chapter, &frame, &cached, &prepared, pixels)
@@ -2558,6 +2583,7 @@ mod tests {
                 self.viewport,
                 &imaging::DecodeCancellation::new(),
                 None,
+                false,
             )
             .unwrap()
         }

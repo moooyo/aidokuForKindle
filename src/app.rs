@@ -266,6 +266,8 @@ pub struct App {
     search_navigation: search_scope::SearchNavigation,
     pub(crate) reader: Option<ReaderState>,
     pub(crate) displayed_reader: Option<DisplayedReader>,
+    displayed_direct_gray: Option<(Arc<image::GrayImage>, u8)>,
+    direct_gray_generation: u64,
     dither_preview_key: Option<(u32, u32, imaging::SpatialDither)>,
     reader_recovery: Option<ReaderRecovery>,
     displayed_image_leases: Vec<crate::cache::CacheLease>,
@@ -459,6 +461,8 @@ impl App {
             search_navigation: search_scope::SearchNavigation::default(),
             reader: None,
             displayed_reader: None,
+            displayed_direct_gray: None,
+            direct_gray_generation: 0,
             dither_preview_key: None,
             reader_recovery: None,
             displayed_image_leases: Vec::new(),
@@ -1200,7 +1204,8 @@ impl App {
                             reader.set_wide_page(wide, wide_half);
                         }
                         let animation = self.page_animation_direction(&preferences);
-                        let fast = self.publish_display_pixels(&ui, first, second, &preferences);
+                        let fast =
+                            self.publish_display_pixels_or_direct(&ui, first, second, &preferences);
                         self.platform.arm_reader_animation(animation);
                         if let Some(reader) = self.reader.as_ref() {
                             self.displayed_reader = Some(DisplayedReader {
@@ -1789,6 +1794,8 @@ impl App {
         self.platform.restore_device_policies();
         self.cancel_reader_image();
         self.cancel_reader_prefetch();
+        self.displayed_direct_gray = None;
+        self.platform.set_direct_reader_gray(None);
         self.invalidate_automatic_updates();
         self.cancel_tracking_work();
         let _ = self
@@ -2028,6 +2035,8 @@ mod tests {
                 search_navigation: search_scope::SearchNavigation::default(),
                 reader: None,
                 displayed_reader: None,
+                displayed_direct_gray: None,
+                direct_gray_generation: 0,
                 dither_preview_key: None,
                 reader_recovery: None,
                 displayed_image_leases: Vec::new(),

@@ -99,30 +99,70 @@ pub(super) fn next_frame_stats() -> NextFrameStats {
     }
 }
 
-/// Ready-to-publish, immutable RGB pixels. Cloning shares the pixel allocation.
+/// Ready-to-publish, immutable reader/cover pixels. Cloning shares the allocation.
 #[derive(Clone, Debug)]
 pub(super) struct PreparedPixels {
-    pixels: SharedPixelBuffer<Rgb8Pixel>,
+    payload: PreparedPayload,
     fast_ready: bool,
 }
 
+#[derive(Clone, Debug)]
+enum PreparedPayload {
+    Rgb(SharedPixelBuffer<Rgb8Pixel>),
+    /// Unexpanded Gray8 frame for the direct `/dev/fb0` reader fast path.
+    /// Lazily converts to RGB8 only if Slint renders a menu, modal, or snapshot.
+    Gray(Arc<GrayImage>),
+}
+
 impl PreparedPixels {
+    pub(super) fn from_direct_gray(image: Arc<GrayImage>) -> Self {
+        Self {
+            payload: PreparedPayload::Gray(image),
+            fast_ready: false,
+        }
+    }
+
+    pub(super) fn direct_gray(&self) -> Option<&Arc<GrayImage>> {
+        match &self.payload {
+            PreparedPayload::Gray(gray) => Some(gray),
+            PreparedPayload::Rgb(_) => None,
+        }
+    }
+
     pub(super) fn width(&self) -> u32 {
-        self.pixels.width()
+        match &self.payload {
+            PreparedPayload::Rgb(pixels) => pixels.width(),
+            PreparedPayload::Gray(gray) => gray.width(),
+        }
     }
 
     pub(super) fn height(&self) -> u32 {
-        self.pixels.height()
+        match &self.payload {
+            PreparedPayload::Rgb(pixels) => pixels.height(),
+            PreparedPayload::Gray(gray) => gray.height(),
+        }
     }
 
     #[cfg(test)]
     pub(super) fn as_bytes(&self) -> &[u8] {
-        self.pixels.as_bytes()
+        match &self.payload {
+            PreparedPayload::Rgb(pixels) => pixels.as_bytes(),
+            PreparedPayload::Gray(gray) => gray.as_raw(),
+        }
     }
 
     /// Call on the UI thread. Slint takes ownership of the already shared pixels.
     pub(super) fn into_image(self) -> Image {
-        Image::from_rgb8(self.pixels)
+        match self.payload {
+            PreparedPayload::Rgb(pixels) => Image::from_rgb8(pixels),
+            PreparedPayload::Gray(gray) => {
+                let expanded = Self::from_grayscale(&gray);
+                let PreparedPayload::Rgb(pixels) = expanded.payload else {
+                    unreachable!();
+                };
+                Image::from_rgb8(pixels)
+            }
+        }
     }
 
     /// Publish a binary fast-mode frame without altering shared source pixels.
@@ -132,32 +172,55 @@ impl PreparedPixels {
         }
         const BAYER: [[u16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
         let width = self.width() as usize;
-        let mut preview = SharedPixelBuffer::<Rgb8Pixel>::new(self.width(), self.height());
-        for (index, (output, input)) in preview
-            .make_mut_bytes()
-            .chunks_exact_mut(3)
-            .zip(self.pixels.as_bytes().chunks_exact(3))
-            .enumerate()
-        {
-            let threshold = (BAYER[(index / width) % 4][index % 4] * 256 + 128) / 16;
-            output.fill(if u16::from(input[0]) > threshold {
-                255
-            } else {
-                0
-            });
+        let height = self.height();
+        let mut preview = SharedPixelBuffer::<Rgb8Pixel>::new(self.width(), height);
+        match self.payload {
+            PreparedPayload::Rgb(pixels) => {
+                for (index, (output, input)) in preview
+                    .make_mut_bytes()
+                    .chunks_exact_mut(3)
+                    .zip(pixels.as_bytes().chunks_exact(3))
+                    .enumerate()
+                {
+                    let threshold = (BAYER[(index / width) % 4][index % 4] * 256 + 128) / 16;
+                    output.fill(if u16::from(input[0]) > threshold {
+                        255
+                    } else {
+                        0
+                    });
+                }
+            }
+            PreparedPayload::Gray(gray) => {
+                let length = width * height as usize;
+                for (index, (output, &value)) in preview
+                    .make_mut_bytes()
+                    .chunks_exact_mut(3)
+                    .zip(&gray.as_raw()[..length])
+                    .enumerate()
+                {
+                    let threshold = (BAYER[(index / width) % 4][index % 4] * 256 + 128) / 16;
+                    output.fill(if u16::from(value) > threshold { 255 } else { 0 });
+                }
+            }
         }
         Image::from_rgb8(preview)
     }
 
-    fn from_grayscale(image: &GrayImage) -> Self {
+    pub(super) fn from_grayscale(image: &GrayImage) -> Self {
         let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(image.width(), image.height());
         let length = image.width() as usize * image.height() as usize;
         crate::imaging::expand_gray8_to_rgb8(pixels.make_mut_bytes(), &image.as_raw()[..length]);
-        Self { pixels, fast_ready: false }
+        Self {
+            payload: PreparedPayload::Rgb(pixels),
+            fast_ready: false,
+        }
     }
 
     pub(super) fn byte_len(&self) -> usize {
-        self.pixels.as_bytes().len()
+        match &self.payload {
+            PreparedPayload::Rgb(pixels) => pixels.as_bytes().len(),
+            PreparedPayload::Gray(gray) => gray.as_raw().len(),
+        }
     }
 
     /// Compare the immutable shared payload, rather than equal pixel contents.
@@ -166,8 +229,16 @@ impl PreparedPixels {
     }
 
     fn allocation_key(&self) -> (usize, usize) {
-        let bytes = self.pixels.as_bytes();
-        (bytes.as_ptr() as usize, bytes.len())
+        match &self.payload {
+            PreparedPayload::Rgb(pixels) => {
+                let bytes = pixels.as_bytes();
+                (bytes.as_ptr() as usize, bytes.len())
+            }
+            PreparedPayload::Gray(gray) => {
+                let bytes = gray.as_raw();
+                (bytes.as_ptr() as usize, bytes.len())
+            }
+        }
     }
 }
 
@@ -309,7 +380,10 @@ pub(super) fn prepare_cancellable(image: Arc<GrayImage>) -> anyhow::Result<Prepa
         crate::imaging::expand_gray8_to_rgb8(&mut output[first..first + values.len() * 3], values);
     }
     crate::imaging::check_decode_cancelled()?;
-    let prepared = PreparedPixels { pixels, fast_ready: false };
+    let prepared = PreparedPixels {
+        payload: PreparedPayload::Rgb(pixels),
+        fast_ready: false,
+    };
     let mut state = cache.lock().expect("Prepared pixel cache lock");
     if let Some(existing) = state.lookup(&image) {
         return Ok(existing);
@@ -351,7 +425,10 @@ pub(super) fn prepare_reader_cancellable(
         }
     }
     crate::imaging::check_decode_cancelled()?;
-    Ok(PreparedPixels { pixels, fast_ready: true })
+    Ok(PreparedPixels {
+        payload: PreparedPayload::Rgb(pixels),
+        fast_ready: true,
+    })
 }
 
 fn prepare_with_cache(cache: &Mutex<PreparedCache>, image: Arc<GrayImage>) -> PreparedPixels {
@@ -382,7 +459,10 @@ mod tests {
     }
 
     fn address(pixels: &PreparedPixels) -> *const Rgb8Pixel {
-        pixels.pixels.as_slice().as_ptr()
+        match &pixels.payload {
+            PreparedPayload::Rgb(pixels) => pixels.as_slice().as_ptr(),
+            PreparedPayload::Gray(gray) => gray.as_raw().as_ptr().cast(),
+        }
     }
 
     #[test]
@@ -523,8 +603,24 @@ mod tests {
         );
         assert_eq!((pixels.width(), pixels.height()), (2, 2));
         assert_eq!(
-            pixels.pixels.as_bytes(),
+            pixels.as_bytes(),
             [0, 0, 0, 68, 68, 68, 127, 127, 127, 255, 255, 255]
+        );
+    }
+
+    #[test]
+    fn direct_gray_retains_gray_buffer_and_materializes_rgb_lazily() {
+        let source = Arc::new(GrayImage::from_raw(2, 2, vec![0, 68, 127, 255]).unwrap());
+        let direct = PreparedPixels::from_direct_gray(source.clone());
+        assert!(Arc::ptr_eq(direct.direct_gray().unwrap(), &source));
+        assert_eq!((direct.width(), direct.height()), (2, 2));
+        assert_eq!(direct.as_bytes(), &[0, 68, 127, 255]);
+        let expected = PreparedPixels::from_grayscale(&source).into_image();
+        let actual = direct.into_image();
+        assert_eq!(actual.size(), expected.size());
+        assert_eq!(
+            actual.to_rgb8().unwrap().as_bytes(),
+            expected.to_rgb8().unwrap().as_bytes()
         );
     }
 
@@ -544,8 +640,8 @@ mod tests {
         let first = prepare_with_cache(&cache, input(&[17, 200]));
         let second = prepare_with_cache(&cache, input(&[200, 17]));
         assert_ne!(address(&first), address(&second));
-        assert_eq!(first.pixels.as_bytes(), [17, 17, 17, 200, 200, 200]);
-        assert_eq!(second.pixels.as_bytes(), [200, 200, 200, 17, 17, 17]);
+        assert_eq!(first.as_bytes(), [17, 17, 17, 200, 200, 200]);
+        assert_eq!(second.as_bytes(), [200, 200, 200, 17, 17, 17]);
     }
 
     #[test]
@@ -565,7 +661,7 @@ mod tests {
         assert_eq!(cache.entries.len(), 2);
         assert_eq!(cache.bytes, 12);
         assert_eq!(address(&a_pixels), address(&a_hit));
-        assert_eq!(b_pixels.pixels.as_bytes(), [3, 3, 3, 4, 4, 4]);
+        assert_eq!(b_pixels.as_bytes(), [3, 3, 3, 4, 4, 4]);
     }
 
     #[test]
@@ -590,7 +686,7 @@ mod tests {
         let cache = Mutex::new(PreparedCache::new(3, 16));
         let image = input(&[17, 200]);
         let prepared = prepare_with_cache(&cache, image);
-        assert_eq!(prepared.pixels.as_bytes(), [17, 17, 17, 200, 200, 200]);
+        assert_eq!(prepared.as_bytes(), [17, 17, 17, 200, 200, 200]);
         let cache = cache.lock().unwrap();
         assert_eq!(cache.bytes, 0);
         assert!(cache.entries.is_empty());
@@ -608,7 +704,7 @@ mod tests {
         let cache = cache.lock().unwrap();
         assert_eq!(cache.bytes, 6);
         assert_eq!(cache.entries.len(), 1);
-        assert_eq!(pixels.pixels.as_bytes(), [17, 17, 17, 200, 200, 200]);
+        assert_eq!(pixels.as_bytes(), [17, 17, 17, 200, 200, 200]);
     }
 
     #[test]
@@ -619,8 +715,8 @@ mod tests {
         Arc::make_mut(&mut source).put_pixel(0, 0, image::Luma([33]));
         let new_pixels = prepare_with_cache(&cache, source);
         assert_ne!(address(&old_pixels), address(&new_pixels));
-        assert_eq!(new_pixels.pixels.as_bytes(), [33, 33, 33, 200, 200, 200]);
-        assert_eq!(old_pixels.pixels.as_bytes(), [17, 17, 17, 200, 200, 200]);
+        assert_eq!(new_pixels.as_bytes(), [33, 33, 33, 200, 200, 200]);
+        assert_eq!(old_pixels.as_bytes(), [17, 17, 17, 200, 200, 200]);
     }
 
     #[test]

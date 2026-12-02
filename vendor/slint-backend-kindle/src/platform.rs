@@ -26,7 +26,7 @@ use crate::portrait::{InputEpoch, NativePortraitBinding};
 use crate::portrait_runtime::LivePortrait;
 use crate::power::{arm_wakealarm, find_wakealarm, suspend_to_mem};
 use crate::refresh::{PendingRefresh, PhysicalRect, RefreshHandle};
-use crate::render_control::{GrayMode, GrayRenderer, RenderHandle};
+use crate::render_control::{DirectGrayFrame, GrayMode, GrayRenderer, RenderHandle};
 use crate::touch::{TouchInput, has_accelerometer, synchronization_retryable};
 use crate::wakeup::{self, KindleEventLoopProxy, Queue, Wakeup};
 use crate::{ControlCallback, InputObserver, OnWakeCallback, WakeSchedule};
@@ -103,6 +103,7 @@ pub(crate) struct KindlePlatform {
     lifecycle: Arc<LifecycleState>,
     black_and_white: Arc<AtomicBool>,
     dark_mode: Arc<AtomicBool>,
+    direct_gray: Arc<Mutex<Option<DirectGrayFrame>>>,
     dithering: DitheringHandle,
     rotation: Arc<AtomicU32>,
     refresh_pending: Arc<Mutex<PendingRefresh>>,
@@ -277,6 +278,7 @@ impl KindlePlatform {
             lifecycle: Arc::new(LifecycleState::default()),
             black_and_white,
             dark_mode: Arc::new(AtomicBool::new(false)),
+            direct_gray: Arc::new(Mutex::new(None)),
             dithering,
             rotation,
             refresh_pending: Arc::new(Mutex::new(PendingRefresh::default())),
@@ -296,6 +298,7 @@ impl KindlePlatform {
     pub(crate) fn render_handle(&self) -> RenderHandle {
         RenderHandle {
             dark_mode: self.dark_mode.clone(),
+            direct_gray: self.direct_gray.clone(),
             wake: self.wakeup.write.clone(),
             quit: self.quit_flag.clone(),
         }
@@ -659,6 +662,8 @@ impl Platform for KindlePlatform {
         let mut drawn_rotation = applied_rotation;
         let mut drawn_render_rotation =
             (applied_rotation + portrait.render_offset(compatibility_offset)) % 360;
+        let mut direct_gray_active = false;
+        let mut direct_gray_drawn_gen: Option<u64> = None;
         self.window.set_size(window_size(applied_rotation));
         let wakeup_read_fd = self.wakeup.read.as_raw_fd();
         let wakealarm = find_wakealarm().ok();
@@ -981,35 +986,96 @@ impl Platform for KindlePlatform {
             let render_started = measure_frame.then(Instant::now);
             let mut dirty_region = None;
             let mut did_draw = false;
-            self.window.draw_if_needed(|renderer| {
-                did_draw = true;
-                let _scanout_rotation = ScanoutRotation::new(
-                    renderer,
-                    match render_rotation {
-                        90 => RenderingRotation::Rotate90,
-                        180 => RenderingRotation::Rotate180,
-                        270 => RenderingRotation::Rotate270,
-                        _ => RenderingRotation::NoRotation,
-                    },
-                );
-                // Rotation changes require a complete retained scene; Slint
-                // does not invalidate its dirty cache for output rotation alone.
-                if initial_scene_pending || rotation_changed || sleep_token.is_some() {
-                    renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+            let direct_candidate = if sleep_token.is_none()
+                && !initial_scene_pending
+                && matches!(render_rotation, 0 | 180)
+            {
+                self.direct_gray
+                    .lock()
+                    .expect("direct gray lock poisoned")
+                    .clone()
+                    .filter(|f| f.width <= panel_width && f.height <= panel_height)
+            } else {
+                None
+            };
+            let mut handled_direct = false;
+            if let Some(frame) = direct_candidate {
+                let needs_direct_blit = direct_gray_drawn_gen != Some(frame.generation)
+                    || rotation_changed
+                    || output_mode != gray_renderer.mode()
+                    || force_full
+                    || pending.requests_full_or_rect();
+                if needs_direct_blit {
+                    if scene.write_direct_gray(
+                        frame.pixels.as_ref().as_ref(),
+                        frame.width,
+                        frame.height,
+                        panel_width,
+                        panel_height,
+                        frame.paper,
+                        render_rotation == 180,
+                    ) {
+                        did_draw = true;
+                        dirty_region = Some(PhysicalRect {
+                            x: 0,
+                            y: 0,
+                            width: panel_width,
+                            height: panel_height,
+                        });
+                        direct_gray_active = true;
+                        direct_gray_drawn_gen = Some(frame.generation);
+                        handled_direct = true;
+                    }
+                } else if direct_gray_active {
+                    // Direct Gray8 frame is already current on screen; avoid letting
+                    // Slint overwrite it with an unmaterialized image placeholder.
+                    handled_direct = true;
                 }
-                let dirty = scene.render(renderer, width);
-                if initial_scene_pending || rotation_changed || sleep_token.is_some() {
-                    renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+            }
+            if !handled_direct {
+                let leaving_direct = direct_gray_active;
+                if leaving_direct {
+                    direct_gray_active = false;
+                    direct_gray_drawn_gen = None;
+                    self.window.request_redraw();
                 }
-                let origin = dirty.bounding_box_origin();
-                let size = dirty.bounding_box_size();
-                dirty_region = Some(PhysicalRect {
-                    x: origin.x,
-                    y: origin.y,
-                    width: size.width,
-                    height: size.height,
+                self.window.draw_if_needed(|renderer| {
+                    did_draw = true;
+                    let _scanout_rotation = ScanoutRotation::new(
+                        renderer,
+                        match render_rotation {
+                            90 => RenderingRotation::Rotate90,
+                            180 => RenderingRotation::Rotate180,
+                            270 => RenderingRotation::Rotate270,
+                            _ => RenderingRotation::NoRotation,
+                        },
+                    );
+                    // Rotation changes and leaving direct Gray8 require a complete retained scene.
+                    if initial_scene_pending
+                        || rotation_changed
+                        || sleep_token.is_some()
+                        || leaving_direct
+                    {
+                        renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+                    }
+                    let dirty = scene.render(renderer, width);
+                    if initial_scene_pending
+                        || rotation_changed
+                        || sleep_token.is_some()
+                        || leaving_direct
+                    {
+                        renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+                    }
+                    let origin = dirty.bounding_box_origin();
+                    let size = dirty.bounding_box_size();
+                    dirty_region = Some(PhysicalRect {
+                        x: origin.x,
+                        y: origin.y,
+                        width: size.width,
+                        height: size.height,
+                    });
                 });
-            });
+            }
             if (initial_scene_pending || sleep_token.is_some()) && !did_draw {
                 // A redraw request cannot certify initialized scene pixels.
                 // Keep startup or sleep pending until a complete visible draw.

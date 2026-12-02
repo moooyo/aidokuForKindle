@@ -54,8 +54,10 @@ impl App {
             state.set_page(1);
             state.set_page_count(1);
             self.sync_overlay_view(&state);
+            self.sync_direct_reader_gray(&ui);
             return Ok(());
         }
+        self.sync_direct_reader_gray(&ui);
         self.observe_sleep_book(None);
         let large = self.platform.profile().is_scribe();
         let show_library = self.route == "library";

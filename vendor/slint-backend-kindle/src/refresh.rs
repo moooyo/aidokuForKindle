@@ -136,6 +136,12 @@ impl PendingRefresh {
         self.requests.is_empty()
     }
 
+    pub(crate) fn requests_full_or_rect(&self) -> bool {
+        self.requests
+            .iter()
+            .any(|request| !matches!(request.area, RefreshArea::Dirty))
+    }
+
     pub(crate) fn take(&mut self) -> Self {
         std::mem::take(self)
     }

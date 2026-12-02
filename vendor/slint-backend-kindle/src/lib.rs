@@ -55,7 +55,7 @@ pub use refresh::{
     PhysicalRect, RefreshArea, RefreshError, RefreshHandle, RefreshRequest, RefreshWaveform,
     SwipeDirection,
 };
-pub use render_control::{RenderError, RenderHandle};
+pub use render_control::{DirectGrayFrame, RenderError, RenderHandle};
 pub use splash::{StartupImage, StartupImages, StartupSplash};
 
 use platform::KindlePlatform;
