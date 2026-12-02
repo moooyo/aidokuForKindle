@@ -335,6 +335,7 @@ pub struct App {
     last_session_save: Instant,
     committed_progress: Option<Progress>,
     committed_progress_dirty: bool,
+    post_frame_maintenance: Option<(u64, Instant)>,
     reader_generation: u64,
     chapter_inflight: Option<u64>,
     reader_inflight: Option<u64>,
@@ -530,6 +531,7 @@ impl App {
             last_session_save: Instant::now(),
             committed_progress: None,
             committed_progress_dirty: false,
+            post_frame_maintenance: None,
             reader_generation: 0,
             chapter_inflight: None,
             reader_inflight: None,
@@ -946,6 +948,29 @@ impl App {
             eprintln!("aidoku: queue storage details accounting: {error:#}");
         }
         self.poll_import_thumbnails();
+        // Run post-frame Kindle progress persistence and read-ahead prefetch on
+        // the quiet tick after the foreground page frame submits so neither
+        // SQLite fsync nor background worker DRAM traffic delays page scanout.
+        if !publish
+            && (self.committed_progress_dirty || self.prefetch_dirty)
+            && self.post_frame_maintenance.is_some_and(|(sent, started)| {
+                self.platform.sleep_status().frame_send_count != sent
+                    || started.elapsed() >= Duration::from_millis(250)
+            })
+        {
+            self.post_frame_maintenance = None;
+            if self.committed_progress_dirty {
+                if let Err(error) = self.save_reader_progress() {
+                    eprintln!("aidoku: save reader progress: {error:#}");
+                }
+            }
+            if self.prefetch_dirty {
+                if let Err(error) = self.start_reader_prefetch() {
+                    self.prefetch_dirty = false;
+                    eprintln!("aidoku: read-ahead: {error:#}");
+                }
+            }
+        }
     }
 
     fn fail_search_group(&mut self, context: &JobContext, error: &str) {
@@ -1250,7 +1275,15 @@ impl App {
                         self.committed_progress_dirty = self.committed_progress.is_some();
                         self.frame_refresh = Some(refresh_kind(context.reader_refresh));
                         self.reader_refresh = RefreshRequest::None;
-                        self.save_reader_progress()?;
+                        let defer_post_frame = self.platform.is_kindle();
+                        if defer_post_frame {
+                            self.post_frame_maintenance = Some((
+                                self.platform.sleep_status().frame_send_count,
+                                Instant::now(),
+                            ));
+                        } else {
+                            self.save_reader_progress()?;
+                        }
                         self.queue_displayed_tracking_progress()?;
                         crate::reader_timing::prepare_publication(crate::reader_timing::token(
                             context.reader_generation,
@@ -1258,9 +1291,11 @@ impl App {
                         ));
                         if !self.replay_pending_wide_navigation()? {
                             self.prefetch_dirty = true;
-                            if let Err(error) = self.start_reader_prefetch() {
-                                self.prefetch_dirty = false;
-                                eprintln!("aidoku: read-ahead: {error:#}");
+                            if !defer_post_frame {
+                                if let Err(error) = self.start_reader_prefetch() {
+                                    self.prefetch_dirty = false;
+                                    eprintln!("aidoku: read-ahead: {error:#}");
+                                }
                             }
                         }
                     }
@@ -1589,6 +1624,9 @@ impl App {
     }
 
     fn save_reader_progress(&mut self) -> Result<()> {
+        if !self.prefetch_dirty {
+            self.post_frame_maintenance = None;
+        }
         if self.prefs.incognito || !self.committed_progress_dirty {
             return Ok(());
         }
@@ -2104,6 +2142,7 @@ mod tests {
                 last_session_save: Instant::now(),
                 committed_progress: None,
                 committed_progress_dirty: false,
+                post_frame_maintenance: None,
                 reader_generation: 0,
                 chapter_inflight: None,
                 reader_inflight: None,

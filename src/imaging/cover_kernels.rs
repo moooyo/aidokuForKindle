@@ -12,22 +12,24 @@ pub(super) struct Kernels {
         unsafe extern "C" fn(*mut f32, *const u8, usize, usize, *const f32, usize),
     rgb8_luma: unsafe extern "C" fn(*mut u8, *const u8, usize),
     reader_rgb8_luma: unsafe extern "C" fn(*mut u8, *const u8, usize),
-    horiz_triangle2_lut8: unsafe extern "C" fn(
+    vert_q8_strided:
+        unsafe extern "C" fn(*mut u16, *const u8, usize, usize, *const u16, usize),
+    horiz_q8_tri2_lut8: unsafe extern "C" fn(
         *mut u8,
-        *const f32,
+        *const u16,
         *const u32,
-        *const f32,
-        *const f32,
+        *const u16,
+        *const u16,
         usize,
         *const *const u8,
     ),
-    horiz_triangle3_lut8: unsafe extern "C" fn(
+    horiz_q8_tri3_lut8: unsafe extern "C" fn(
         *mut u8,
-        *const f32,
+        *const u16,
         *const u32,
-        *const f32,
-        *const f32,
-        *const f32,
+        *const u16,
+        *const u16,
+        *const u16,
         usize,
         *const *const u8,
     ),
@@ -59,22 +61,30 @@ pub(super) fn available() -> Option<Kernels> {
         );
         fn aidoku_cover_rgb8_luma(out: *mut u8, source: *const u8, count: usize);
         fn aidoku_reader_rgb8_luma(out: *mut u8, source: *const u8, count: usize);
-        fn aidoku_reader_horiz_triangle2_lut8(
+        fn aidoku_reader_vert_q8_strided(
+            out: *mut u16,
+            source: *const u8,
+            width: usize,
+            stride: usize,
+            weights: *const u16,
+            taps: usize,
+        );
+        fn aidoku_reader_horiz_q8_tri2_lut8(
             out: *mut u8,
-            row: *const f32,
+            row: *const u16,
             first: *const u32,
-            w0: *const f32,
-            w1: *const f32,
+            w0: *const u16,
+            w1: *const u16,
             count: usize,
             luts: *const *const u8,
         );
-        fn aidoku_reader_horiz_triangle3_lut8(
+        fn aidoku_reader_horiz_q8_tri3_lut8(
             out: *mut u8,
-            row: *const f32,
+            row: *const u16,
             first: *const u32,
-            w0: *const f32,
-            w1: *const f32,
-            w2: *const f32,
+            w0: *const u16,
+            w1: *const u16,
+            w2: *const u16,
             count: usize,
             luts: *const *const u8,
         );
@@ -92,8 +102,9 @@ pub(super) fn available() -> Option<Kernels> {
             weighted_rows_init_strided: aidoku_cover_weighted_rows_init_strided,
             rgb8_luma: aidoku_cover_rgb8_luma,
             reader_rgb8_luma: aidoku_reader_rgb8_luma,
-            horiz_triangle2_lut8: aidoku_reader_horiz_triangle2_lut8,
-            horiz_triangle3_lut8: aidoku_reader_horiz_triangle3_lut8,
+            vert_q8_strided: aidoku_reader_vert_q8_strided,
+            horiz_q8_tri2_lut8: aidoku_reader_horiz_q8_tri2_lut8,
+            horiz_q8_tri3_lut8: aidoku_reader_horiz_q8_tri3_lut8,
             find_first_below: aidoku_find_first_below,
             find_last_below: aidoku_find_last_below,
             gray8_to_rgb8: aidoku_gray8_to_rgb8,
@@ -206,14 +217,42 @@ impl Kernels {
         (pos < row.len()).then_some(pos)
     }
 
+    pub(super) fn vert_q8_strided(
+        self,
+        out: &mut [u16],
+        source: &[u8],
+        stride: usize,
+        weights: &[u16],
+    ) {
+        let width = out.len();
+        debug_assert!(width > 0 && stride >= width);
+        if weights.is_empty() {
+            out.fill(0);
+            return;
+        }
+        debug_assert!(source.len() >= (weights.len() - 1) * stride + width);
+        // SAFETY: `source` covers `weights.len()` rows of `width` bytes spaced by
+        // `stride`, and `weights` sum to 256 (verified by caller).
+        unsafe {
+            (self.vert_q8_strided)(
+                out.as_mut_ptr(),
+                source.as_ptr(),
+                width,
+                stride,
+                weights.as_ptr(),
+                weights.len(),
+            )
+        };
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn horiz_triangle2_lut8(
+    pub(super) fn horiz_q8_tri2_lut8(
         self,
         out: &mut [u8],
-        padded_row: &[f32],
+        padded_row: &[u16],
         first: &[u32],
-        w0: &[f32],
-        w1: &[f32],
+        w0: &[u16],
+        w1: &[u16],
         luts: Option<[&[u8; 256]; 8]>,
     ) {
         let count = out.len();
@@ -229,7 +268,7 @@ impl Kernels {
         // SAFETY: `padded_row` has 2 trailing zero elements beyond max `first[i]`,
         // all slices cover `count` elements, and `available` verified NEON.
         unsafe {
-            (self.horiz_triangle2_lut8)(
+            (self.horiz_q8_tri2_lut8)(
                 out.as_mut_ptr(),
                 padded_row.as_ptr(),
                 first.as_ptr(),
@@ -242,14 +281,14 @@ impl Kernels {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn horiz_triangle3_lut8(
+    pub(super) fn horiz_q8_tri3_lut8(
         self,
         out: &mut [u8],
-        padded_row: &[f32],
+        padded_row: &[u16],
         first: &[u32],
-        w0: &[f32],
-        w1: &[f32],
-        w2: &[f32],
+        w0: &[u16],
+        w1: &[u16],
+        w2: &[u16],
         luts: Option<[&[u8; 256]; 8]>,
     ) {
         let count = out.len();
@@ -267,7 +306,7 @@ impl Kernels {
         // SAFETY: `padded_row` has 2 trailing zero elements beyond max `first[i]`,
         // all slices cover `count` elements, and `available` verified NEON.
         unsafe {
-            (self.horiz_triangle3_lut8)(
+            (self.horiz_q8_tri3_lut8)(
                 out.as_mut_ptr(),
                 padded_row.as_ptr(),
                 first.as_ptr(),

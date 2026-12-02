@@ -123,92 +123,113 @@ void aidoku_cover_weighted_rows_init(float *restrict out, const uint8_t *restric
     aidoku_cover_weighted_rows_init_strided(out, src, width, width, weights, taps);
 }
 
-/* Bit-exact 4-wide NEON match for Rust's reader_raster::nearest_u8 across all 2^32 f32 values. */
-static inline uint32x4_t neon_nearest_u8_4(float32x4_t v) {
-    uint32x4_t bits = vreinterpretq_u32_f32(v);
-    uint32x4_t is_zero = vorrq_u32(
-        vcltq_u32(bits, vdupq_n_u32(0x3f000000u)),
-        vcgtq_u32(bits, vdupq_n_u32(0x7f800000u))
-    );
-    uint32x4_t is_max = vcgeq_u32(bits, vdupq_n_u32(0x437f0000u));
-    int32x4_t shift = vsubq_s32(vdupq_n_s32(150), vreinterpretq_s32_u32(vshrq_n_u32(bits, 23)));
-    shift = vminq_s32(vmaxq_s32(shift, vdupq_n_s32(1)), vdupq_n_s32(24));
-    uint32x4_t sig = vorrq_u32(vandq_u32(bits, vdupq_n_u32(0x007fffffu)),
-                               vdupq_n_u32(0x00800000u));
-    uint32x4_t half_ulp = vshlq_u32(vdupq_n_u32(1u), vsubq_s32(shift, vdupq_n_s32(1)));
-    uint32x4_t rounded = vshlq_u32(vaddq_u32(sig, half_ulp), vnegq_s32(shift));
-    rounded = vbslq_u32(is_max, vdupq_n_u32(255u), rounded);
-    return vbslq_u32(is_zero, vdupq_n_u32(0u), rounded);
-}
-
-static inline uint8_t scalar_nearest_u8(float value) {
-    uint32_t bits;
-    __builtin_memcpy(&bits, &value, sizeof(bits));
-    if (bits < 0x3f000000u || bits > 0x7f800000u) return 0;
-    if (bits >= 0x437f0000u) return 255;
-    uint32_t shift = 150u - (bits >> 23);
-    uint32_t sig = (bits & 0x007fffffu) | 0x00800000u;
-    return (uint8_t)((sig + (1u << (shift - 1u))) >> shift);
-}
-
-static inline uint32x4_t horiz_tri2_4(
-    const float *restrict row,
-    const uint32_t *restrict first,
-    const float *restrict w0,
-    const float *restrict w1
+/* Fixed-point Q8 (sum == 256) strided vertical accumulation:
+ * 16 pixels per iteration in u16 (max sum = 255 * 256 = 65280 <= 65535, overflow-free).
+ * Caller guarantees sum(weights[0..taps]) == 256 and each weight in 0..=256. */
+void aidoku_reader_vert_q8_strided(
+    uint16_t *restrict out,
+    const uint8_t *restrict src,
+    size_t width,
+    size_t stride,
+    const uint16_t *restrict weights,
+    size_t taps
 ) {
-    float32x2_t ab0 = vld1_f32(row + first[0]);
-    float32x2_t ab1 = vld1_f32(row + first[1]);
-    float32x2_t ab2 = vld1_f32(row + first[2]);
-    float32x2_t ab3 = vld1_f32(row + first[3]);
-    float32x2x2_t t01 = vtrn_f32(ab0, ab1);
-    float32x2x2_t t23 = vtrn_f32(ab2, ab3);
-    float32x4_t s0 = vcombine_f32(t01.val[0], t23.val[0]);
-    float32x4_t s1 = vcombine_f32(t01.val[1], t23.val[1]);
-    float32x4_t acc = vmulq_f32(s0, vld1q_f32(w0));
-    acc = vaddq_f32(acc, vmulq_f32(s1, vld1q_f32(w1)));
-    return neon_nearest_u8_4(acc);
+    if (taps == 0) {
+        for (size_t x = 0; x < width; ++x) out[x] = 0;
+        return;
+    }
+    /* Fast path when a single tap holds weight 256 (all others are 0). */
+    for (size_t t = 0; t < taps; ++t) {
+        if (weights[t] == 256u) {
+            const uint8_t *row = src + t * stride;
+            size_t x = 0;
+            for (; width - x >= 16; x += 16) {
+                uint8x16_t s = vld1q_u8(row + x);
+                vst1q_u16(out + x, vshll_n_u8(vget_low_u8(s), 8));
+                vst1q_u16(out + x + 8, vshll_n_u8(vget_high_u8(s), 8));
+            }
+            for (; x < width; ++x) out[x] = (uint16_t)row[x] << 8;
+            return;
+        }
+    }
+    /* Every weight is strictly in 0..=255 here. */
+    size_t x = 0;
+    uint8x8_t vw0 = vdup_n_u8((uint8_t)weights[0]);
+    for (; width - x >= 16; x += 16) {
+        uint8x16_t s0 = vld1q_u8(src + x);
+        uint16x8_t lo = vmull_u8(vget_low_u8(s0), vw0);
+        uint16x8_t hi = vmull_u8(vget_high_u8(s0), vw0);
+        for (size_t t = 1; t < taps; ++t) {
+            uint16_t wt = weights[t];
+            if (wt == 0) continue;
+            uint8x8_t vwt = vdup_n_u8((uint8_t)wt);
+            uint8x16_t st = vld1q_u8(src + t * stride + x);
+            lo = vmlal_u8(lo, vget_low_u8(st), vwt);
+            hi = vmlal_u8(hi, vget_high_u8(st), vwt);
+        }
+        vst1q_u16(out + x, lo);
+        vst1q_u16(out + x + 8, hi);
+    }
+    for (; x < width; ++x) {
+        uint32_t sum = 0;
+        for (size_t t = 0; t < taps; ++t) sum += (uint32_t)src[t * stride + x] * (uint32_t)weights[t];
+        out[x] = (uint16_t)sum;
+    }
 }
 
-static inline uint32x4_t horiz_tri3_4(
-    const float *restrict row,
+static inline uint16x4_t horiz_q8_tri2_4(
+    const uint16_t *restrict row,
     const uint32_t *restrict first,
-    const float *restrict w0,
-    const float *restrict w1,
-    const float *restrict w2
+    const uint16_t *restrict w0,
+    const uint16_t *restrict w1
 ) {
-    const float *p0 = row + first[0];
-    const float *p1 = row + first[1];
-    const float *p2 = row + first[2];
-    const float *p3 = row + first[3];
-    float32x2_t ab0 = vld1_f32(p0);
-    float32x2_t ab1 = vld1_f32(p1);
-    float32x2_t ab2 = vld1_f32(p2);
-    float32x2_t ab3 = vld1_f32(p3);
-    float32x2x2_t t01 = vtrn_f32(ab0, ab1);
-    float32x2x2_t t23 = vtrn_f32(ab2, ab3);
-    float32x4_t s0 = vcombine_f32(t01.val[0], t23.val[0]);
-    float32x4_t s1 = vcombine_f32(t01.val[1], t23.val[1]);
-    float32x4_t s2 = vdupq_n_f32(0.0f);
-    s2 = vld1q_lane_f32(p0 + 2, s2, 0);
-    s2 = vld1q_lane_f32(p1 + 2, s2, 1);
-    s2 = vld1q_lane_f32(p2 + 2, s2, 2);
-    s2 = vld1q_lane_f32(p3 + 2, s2, 3);
-    float32x4_t acc = vmulq_f32(s0, vld1q_f32(w0));
-    acc = vaddq_f32(acc, vmulq_f32(s1, vld1q_f32(w1)));
-    acc = vaddq_f32(acc, vmulq_f32(s2, vld1q_f32(w2)));
-    return neon_nearest_u8_4(acc);
+    uint32_t p0, p1, p2, p3;
+    __builtin_memcpy(&p0, row + first[0], 4);
+    __builtin_memcpy(&p1, row + first[1], 4);
+    __builtin_memcpy(&p2, row + first[2], 4);
+    __builtin_memcpy(&p3, row + first[3], 4);
+    uint16x4_t lo = vreinterpret_u16_u32(vset_lane_u32(p1, vdup_n_u32(p0), 1));
+    uint16x4_t hi = vreinterpret_u16_u32(vset_lane_u32(p3, vdup_n_u32(p2), 1));
+    uint16x4x2_t deint = vuzp_u16(lo, hi);
+    uint32x4_t acc = vmull_u16(deint.val[0], vld1_u16(w0));
+    acc = vmlal_u16(acc, deint.val[1], vld1_u16(w1));
+    return vrshrn_n_u32(acc, 16);
 }
 
-/* 8-wide NEON horizontal 1..2-tap triangle pass + bit-exact nearest_u8 + optional
- * L1-hot fused 8-phase contrast/Bayer LUT. Chunk start `x_offset` must be a
- * multiple of 8 so luts[0..8] match x & 7. */
-void aidoku_reader_horiz_triangle2_lut8(
+static inline uint16x4_t horiz_q8_tri3_4(
+    const uint16_t *restrict row,
+    const uint32_t *restrict first,
+    const uint16_t *restrict w0,
+    const uint16_t *restrict w1,
+    const uint16_t *restrict w2
+) {
+    uint32_t f0 = first[0], f1 = first[1], f2 = first[2], f3 = first[3];
+    uint32_t p0, p1, p2, p3;
+    __builtin_memcpy(&p0, row + f0, 4);
+    __builtin_memcpy(&p1, row + f1, 4);
+    __builtin_memcpy(&p2, row + f2, 4);
+    __builtin_memcpy(&p3, row + f3, 4);
+    uint16x4_t lo = vreinterpret_u16_u32(vset_lane_u32(p1, vdup_n_u32(p0), 1));
+    uint16x4_t hi = vreinterpret_u16_u32(vset_lane_u32(p3, vdup_n_u32(p2), 1));
+    uint16x4x2_t deint = vuzp_u16(lo, hi);
+    uint16x4_t s2 = vdup_n_u16(0);
+    s2 = vset_lane_u16(row[f0 + 2], s2, 0);
+    s2 = vset_lane_u16(row[f1 + 2], s2, 1);
+    s2 = vset_lane_u16(row[f2 + 2], s2, 2);
+    s2 = vset_lane_u16(row[f3 + 2], s2, 3);
+    uint32x4_t acc = vmull_u16(deint.val[0], vld1_u16(w0));
+    acc = vmlal_u16(acc, deint.val[1], vld1_u16(w1));
+    acc = vmlal_u16(acc, s2, vld1_u16(w2));
+    return vrshrn_n_u32(acc, 16);
+}
+
+/* 8-wide fixed-point Q8 horizontal 1..2-tap Triangle + optional 8-phase Bayer/contrast LUT. */
+void aidoku_reader_horiz_q8_tri2_lut8(
     uint8_t *restrict out,
-    const float *restrict row,
+    const uint16_t *restrict row,
     const uint32_t *restrict first,
-    const float *restrict w0,
-    const float *restrict w1,
+    const uint16_t *restrict w0,
+    const uint16_t *restrict w1,
     size_t count,
     const uint8_t *const *luts
 ) {
@@ -217,47 +238,44 @@ void aidoku_reader_horiz_triangle2_lut8(
         const uint8_t *t0 = luts[0], *t1 = luts[1], *t2 = luts[2], *t3 = luts[3];
         const uint8_t *t4 = luts[4], *t5 = luts[5], *t6 = luts[6], *t7 = luts[7];
         for (; count - x >= 8; x += 8) {
-            uint32x4_t q0 = horiz_tri2_4(row, first + x, w0 + x, w1 + x);
-            uint32x4_t q1 = horiz_tri2_4(row, first + x + 4, w0 + x + 4, w1 + x + 4);
-            out[x + 0] = t0[vgetq_lane_u32(q0, 0)];
-            out[x + 1] = t1[vgetq_lane_u32(q0, 1)];
-            out[x + 2] = t2[vgetq_lane_u32(q0, 2)];
-            out[x + 3] = t3[vgetq_lane_u32(q0, 3)];
-            out[x + 4] = t4[vgetq_lane_u32(q1, 0)];
-            out[x + 5] = t5[vgetq_lane_u32(q1, 1)];
-            out[x + 6] = t6[vgetq_lane_u32(q1, 2)];
-            out[x + 7] = t7[vgetq_lane_u32(q1, 3)];
+            uint16x4_t q0 = horiz_q8_tri2_4(row, first + x, w0 + x, w1 + x);
+            uint16x4_t q1 = horiz_q8_tri2_4(row, first + x + 4, w0 + x + 4, w1 + x + 4);
+            out[x + 0] = t0[vget_lane_u16(q0, 0)];
+            out[x + 1] = t1[vget_lane_u16(q0, 1)];
+            out[x + 2] = t2[vget_lane_u16(q0, 2)];
+            out[x + 3] = t3[vget_lane_u16(q0, 3)];
+            out[x + 4] = t4[vget_lane_u16(q1, 0)];
+            out[x + 5] = t5[vget_lane_u16(q1, 1)];
+            out[x + 6] = t6[vget_lane_u16(q1, 2)];
+            out[x + 7] = t7[vget_lane_u16(q1, 3)];
         }
         for (; x < count; ++x) {
-            const float *p = row + first[x];
-            float acc = (0.0f + p[0] * w0[x]) + p[1] * w1[x];
-            out[x] = luts[x & 7u][scalar_nearest_u8(acc)];
+            const uint16_t *p = row + first[x];
+            uint32_t acc = (uint32_t)p[0] * (uint32_t)w0[x] + (uint32_t)p[1] * (uint32_t)w1[x];
+            out[x] = luts[x & 7u][(acc + 32768u) >> 16];
         }
     } else {
         for (; count - x >= 8; x += 8) {
-            uint32x4_t q0 = horiz_tri2_4(row, first + x, w0 + x, w1 + x);
-            uint32x4_t q1 = horiz_tri2_4(row, first + x + 4, w0 + x + 4, w1 + x + 4);
-            uint16x8_t n16 = vcombine_u16(vmovn_u32(q0), vmovn_u32(q1));
-            vst1_u8(out + x, vmovn_u16(n16));
+            uint16x4_t q0 = horiz_q8_tri2_4(row, first + x, w0 + x, w1 + x);
+            uint16x4_t q1 = horiz_q8_tri2_4(row, first + x + 4, w0 + x + 4, w1 + x + 4);
+            vst1_u8(out + x, vmovn_u16(vcombine_u16(q0, q1)));
         }
         for (; x < count; ++x) {
-            const float *p = row + first[x];
-            float acc = (0.0f + p[0] * w0[x]) + p[1] * w1[x];
-            out[x] = scalar_nearest_u8(acc);
+            const uint16_t *p = row + first[x];
+            uint32_t acc = (uint32_t)p[0] * (uint32_t)w0[x] + (uint32_t)p[1] * (uint32_t)w1[x];
+            out[x] = (uint8_t)((acc + 32768u) >> 16);
         }
     }
 }
 
-/* 8-wide NEON horizontal 1..3-tap triangle pass + bit-exact nearest_u8 + optional
- * L1-hot fused 8-phase contrast/Bayer LUT. Caller pads `row` with 2 trailing 0.0f
- * elements and sets unused weights w1/w2 to 0.0f. */
-void aidoku_reader_horiz_triangle3_lut8(
+/* 8-wide fixed-point Q8 horizontal 1..3-tap Triangle + optional 8-phase Bayer/contrast LUT. */
+void aidoku_reader_horiz_q8_tri3_lut8(
     uint8_t *restrict out,
-    const float *restrict row,
+    const uint16_t *restrict row,
     const uint32_t *restrict first,
-    const float *restrict w0,
-    const float *restrict w1,
-    const float *restrict w2,
+    const uint16_t *restrict w0,
+    const uint16_t *restrict w1,
+    const uint16_t *restrict w2,
     size_t count,
     const uint8_t *const *luts
 ) {
@@ -266,35 +284,36 @@ void aidoku_reader_horiz_triangle3_lut8(
         const uint8_t *t0 = luts[0], *t1 = luts[1], *t2 = luts[2], *t3 = luts[3];
         const uint8_t *t4 = luts[4], *t5 = luts[5], *t6 = luts[6], *t7 = luts[7];
         for (; count - x >= 8; x += 8) {
-            uint32x4_t q0 = horiz_tri3_4(row, first + x, w0 + x, w1 + x, w2 + x);
-            uint32x4_t q1 = horiz_tri3_4(row, first + x + 4, w0 + x + 4, w1 + x + 4, w2 + x + 4);
-            out[x + 0] = t0[vgetq_lane_u32(q0, 0)];
-            out[x + 1] = t1[vgetq_lane_u32(q0, 1)];
-            out[x + 2] = t2[vgetq_lane_u32(q0, 2)];
-            out[x + 3] = t3[vgetq_lane_u32(q0, 3)];
-            out[x + 4] = t4[vgetq_lane_u32(q1, 0)];
-            out[x + 5] = t5[vgetq_lane_u32(q1, 1)];
-            out[x + 6] = t6[vgetq_lane_u32(q1, 2)];
-            out[x + 7] = t7[vgetq_lane_u32(q1, 3)];
+            uint16x4_t q0 = horiz_q8_tri3_4(row, first + x, w0 + x, w1 + x, w2 + x);
+            uint16x4_t q1 = horiz_q8_tri3_4(row, first + x + 4, w0 + x + 4, w1 + x + 4, w2 + x + 4);
+            out[x + 0] = t0[vget_lane_u16(q0, 0)];
+            out[x + 1] = t1[vget_lane_u16(q0, 1)];
+            out[x + 2] = t2[vget_lane_u16(q0, 2)];
+            out[x + 3] = t3[vget_lane_u16(q0, 3)];
+            out[x + 4] = t4[vget_lane_u16(q1, 0)];
+            out[x + 5] = t5[vget_lane_u16(q1, 1)];
+            out[x + 6] = t6[vget_lane_u16(q1, 2)];
+            out[x + 7] = t7[vget_lane_u16(q1, 3)];
         }
         for (; x < count; ++x) {
-            const float *p = row + first[x];
-            float acc = (0.0f + p[0] * w0[x]) + p[1] * w1[x];
-            acc = acc + p[2] * w2[x];
-            out[x] = luts[x & 7u][scalar_nearest_u8(acc)];
+            const uint16_t *p = row + first[x];
+            uint32_t acc = (uint32_t)p[0] * (uint32_t)w0[x]
+                         + (uint32_t)p[1] * (uint32_t)w1[x]
+                         + (uint32_t)p[2] * (uint32_t)w2[x];
+            out[x] = luts[x & 7u][(acc + 32768u) >> 16];
         }
     } else {
         for (; count - x >= 8; x += 8) {
-            uint32x4_t q0 = horiz_tri3_4(row, first + x, w0 + x, w1 + x, w2 + x);
-            uint32x4_t q1 = horiz_tri3_4(row, first + x + 4, w0 + x + 4, w1 + x + 4, w2 + x + 4);
-            uint16x8_t n16 = vcombine_u16(vmovn_u32(q0), vmovn_u32(q1));
-            vst1_u8(out + x, vmovn_u16(n16));
+            uint16x4_t q0 = horiz_q8_tri3_4(row, first + x, w0 + x, w1 + x, w2 + x);
+            uint16x4_t q1 = horiz_q8_tri3_4(row, first + x + 4, w0 + x + 4, w1 + x + 4, w2 + x + 4);
+            vst1_u8(out + x, vmovn_u16(vcombine_u16(q0, q1)));
         }
         for (; x < count; ++x) {
-            const float *p = row + first[x];
-            float acc = (0.0f + p[0] * w0[x]) + p[1] * w1[x];
-            acc = acc + p[2] * w2[x];
-            out[x] = scalar_nearest_u8(acc);
+            const uint16_t *p = row + first[x];
+            uint32_t acc = (uint32_t)p[0] * (uint32_t)w0[x]
+                         + (uint32_t)p[1] * (uint32_t)w1[x]
+                         + (uint32_t)p[2] * (uint32_t)w2[x];
+            out[x] = (uint8_t)((acc + 32768u) >> 16);
         }
     }
 }
