@@ -70,6 +70,7 @@ impl Store {
             }
         }
         let connection = Connection::open(path).context("Open application database")?;
+        crate::reader_timing::mark("store_sqlite_connected");
         connection.busy_timeout(Duration::from_secs(5))?;
         // The Kindle userstore is fuse.fsp. Avoid WAL's shared-memory index
         // and the WAL-reset race in the bundled SQLite 3.50.2. Short rollback
@@ -85,6 +86,7 @@ impl Store {
         if !journal_mode.eq_ignore_ascii_case("delete") {
             connection.pragma_update(None, "journal_mode", "DELETE")?;
         }
+        crate::reader_timing::mark("store_pragmas_done");
         if !schema_already_initialized(&connection)? {
             connection.execute_batch(
                 "BEGIN IMMEDIATE;
@@ -1445,20 +1447,21 @@ fn schema_already_initialized(connection: &Connection) -> Result<bool> {
     }
     let objects_ok: bool = connection.query_row(
         "SELECT
-            (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN (
+            COALESCE(SUM(CASE WHEN type='table' AND name IN (
                 'books','chapters','pages','progress','bookmarks','preferences','sources',
                 'downloads','download_sleep_ownership','book_ui_metadata',
                 'chapter_page_stats','categories'
-            )) = 12
-            AND (SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN (
+            ) THEN 1 ELSE 0 END), 0) = 12
+            AND COALESCE(SUM(CASE WHEN type='index' AND name IN (
                 'chapters_book','chapters_book_identity','progress_recent','progress_book_recent',
                 'downloads_state','downloads_book','books_library','books_source_library',
                 'book_ui_added','book_ui_opened','chapters_downloaded_book',
                 'chapters_unread_book','chapters_unread_date','pages_local_path'
-            )) = 14
-            AND (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND tbl_name='pages' AND name IN (
+            ) THEN 1 ELSE 0 END), 0) = 14
+            AND COALESCE(SUM(CASE WHEN type='trigger' AND tbl_name='pages' AND name IN (
                 'chapter_page_stats_insert_v1','chapter_page_stats_delete_v1','chapter_page_stats_update_v1'
-            )) = 3",
+            ) THEN 1 ELSE 0 END), 0) = 3
+        FROM sqlite_schema",
         [],
         |row| row.get(0),
     )?;
@@ -1475,6 +1478,7 @@ fn schema_already_initialized(connection: &Connection) -> Result<bool> {
         [],
         |row| row.get(0),
     )?;
+    crate::reader_timing::mark("store_schema_checked");
     Ok(categories_ok)
 }
 

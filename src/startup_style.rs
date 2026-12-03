@@ -64,11 +64,17 @@ fn has_active_sidecar(database: &Path, suffix: &str) -> bool {
 }
 
 fn database_stamp(database: &Path) -> Option<DatabaseStamp> {
-    if has_active_sidecar(database, "-wal") || has_active_sidecar(database, "-journal") {
-        return None;
-    }
     let meta = fs::metadata(database).ok()?;
     if !meta.is_file() {
+        return None;
+    }
+    if has_active_sidecar(database, "-journal") {
+        return None;
+    }
+    // Kindle forces journal_mode=DELETE on fuse.fsp; avoid an extra FUSE stat
+    // for a -wal file on Kindle while still checking it on non-Kindle hosts.
+    #[cfg(not(all(target_os = "linux", feature = "kindle")))]
+    if has_active_sidecar(database, "-wal") {
         return None;
     }
     let mtime = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;

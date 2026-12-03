@@ -821,8 +821,33 @@ impl Platform {
         }
     }
 
+    /// Stage the native fallback font and `SLINT_DEFAULT_FONT` while still
+    /// single-threaded, allowing background startup workers to overlap the rest
+    /// of [`Self::install_backend_with_staged_font`].
+    pub fn stage_default_font(&self, font: &[u8]) -> Result<()> {
+        if self.kindle {
+            #[cfg(all(feature = "kindle", target_os = "linux"))]
+            {
+                slint_backend_kindle::stage_default_font(font)
+                    .context("Stage the native Kindle fallback font")?;
+            }
+            #[cfg(not(all(feature = "kindle", target_os = "linux")))]
+            {
+                let _ = font;
+                anyhow::bail!("Kindle backend requires Linux and --features kindle");
+            }
+        }
+        Ok(())
+    }
+
     /// Install before creating a window or starting background threads.
     pub fn install_backend(&self, font: &[u8]) -> Result<()> {
+        self.stage_default_font(font)?;
+        self.install_backend_with_staged_font()
+    }
+
+    /// Finish native backend installation after [`Self::stage_default_font`].
+    pub fn install_backend_with_staged_font(&self) -> Result<()> {
         if self.kindle {
             #[cfg(all(feature = "kindle", target_os = "linux"))]
             {
@@ -836,7 +861,7 @@ impl Platform {
                     .map(|context| context.observe_startup())
                     .transpose()
                     .context("Match the startup portrait calibration before native I/O")?;
-                let backend = slint_backend_kindle::install(font)
+                let backend = slint_backend_kindle::install_with_staged_font()
                     .context("Install the native Kindle display and input backend")?;
                 if let Some(observed) = observed
                     && observed.automatic
@@ -908,7 +933,6 @@ impl Platform {
             #[cfg(not(all(feature = "kindle", target_os = "linux")))]
             bail!("The native Kindle backend is unavailable in this build");
         }
-        let _ = font;
         #[cfg(feature = "desktop")]
         {
             slint::BackendSelector::new()

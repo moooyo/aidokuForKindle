@@ -299,17 +299,32 @@ impl KindleBackend<Scheduled> {
 ///
 /// Fails if the temp file can't be written, or if Slint already has a
 /// platform set up.
-pub fn install(font_data: &[u8]) -> Result<KindleBackend, slint::PlatformError> {
+/// Stage the fallback default font file and configure `SLINT_DEFAULT_FONT`
+/// while the process is still single-threaded. Call [`install_with_staged_font`]
+/// afterward once any background startup workers have been launched.
+pub fn stage_default_font(font_data: &[u8]) -> Result<(), slint::PlatformError> {
     let path = std::env::temp_dir().join("slint-kindle-default.ttf");
-    std::fs::write(&path, font_data)
-        .map_err(|e| slint::PlatformError::Other(format!("failed to stage default font: {e}")))?;
+    let already_staged = std::fs::metadata(&path)
+        .ok()
+        .is_some_and(|meta| meta.len() == font_data.len() as u64)
+        && std::fs::read(&path).ok().as_deref() == Some(font_data);
+    if !already_staged {
+        std::fs::write(&path, font_data).map_err(|e| {
+            slint::PlatformError::Other(format!("failed to stage default font: {e}"))
+        })?;
+    }
 
-    // SAFETY: install() runs once at startup while no other threads are alive,
-    // so nothing else can read this environment variable at the same time.
+    // SAFETY: stage_default_font() runs once at startup while no other threads
+    // are alive, so nothing else can read this environment variable concurrently.
     unsafe {
         std::env::set_var("SLINT_DEFAULT_FONT", &path);
     }
+    Ok(())
+}
 
+/// Install the Kindle Slint backend after [`stage_default_font`] has already
+/// configured `SLINT_DEFAULT_FONT`.
+pub fn install_with_staged_font() -> Result<KindleBackend, slint::PlatformError> {
     let wake_schedule = Arc::new(Mutex::new(None));
     let on_wake: OnWakeCallback = Rc::new(RefCell::new(None));
     let input_observer: InputObserver = Rc::new(RefCell::new(None));
@@ -349,4 +364,9 @@ pub fn install(font_data: &[u8]) -> Result<KindleBackend, slint::PlatformError> 
         lifecycle_handle,
         _state: PhantomData,
     })
+}
+
+pub fn install(font_data: &[u8]) -> Result<KindleBackend, slint::PlatformError> {
+    stage_default_font(font_data)?;
+    install_with_staged_font()
 }

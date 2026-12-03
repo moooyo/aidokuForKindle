@@ -208,19 +208,31 @@ impl Fonts {
             }
             let page_size = page_size as usize;
             // Priority order: Literata (6..=8) + LocaleFallback (9) (~0.75 MB),
-            // NotoSansSC Regular (0) + Bold (2) (~3.27 MB), NotoSerifSC Bold (4) (~4.23 MB).
-            const ORDER: &[usize] = &[6, 7, 8, 9, 0, 2, 4];
-            for &index in ORDER {
+            // NotoSansSC Regular (0) + Bold (2) (~3.27 MB), and only the first
+            // 256 KiB table header of NotoSerifSC Bold (4, 4.23 MB) so single-queue
+            // eMMC readahead does not contend with Store::open().
+            const SERIF_HEADER_CAP: usize = 256 * 1024;
+            const ORDER: &[(usize, usize)] = &[
+                (6, usize::MAX),
+                (7, usize::MAX),
+                (8, usize::MAX),
+                (9, usize::MAX),
+                (0, usize::MAX),
+                (2, usize::MAX),
+                (4, SERIF_HEADER_CAP),
+            ];
+            for &(index, max_bytes) in ORDER {
                 let (_, _, library_first_frame, bytes) = BUNDLED_FONTS[index];
                 if !library_first_frame || bytes.is_empty() {
                     continue;
                 }
+                let limit = bytes.len().min(max_bytes);
                 let mut offset = 0usize;
-                while offset < bytes.len() {
+                while offset < limit {
                     if should_stop() {
                         return;
                     }
-                    let end = (offset + CHUNK_BYTES).min(bytes.len());
+                    let end = (offset + CHUNK_BYTES).min(limit);
                     let slice = &bytes[offset..end];
                     let start = slice.as_ptr() as usize;
                     let aligned = start & !(page_size - 1);

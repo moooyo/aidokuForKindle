@@ -388,11 +388,9 @@ fn run(arguments: Arguments) -> Result<()> {
     if STOP_REQUESTED.load(Ordering::Relaxed) {
         return Ok(());
     }
-    // The Kindle backend changes its default-font environment variable. Install
-    // it before Tokio or any other background worker is started.
-    platform.install_backend(Fonts::bootstrap_bytes())?;
-    aidoku_kindle::reader_timing::mark("startup_backend_installed");
-    bootstrap_lifecycle::install_signal_wakeup(platform.signal_wakeup_fd())?;
+    // Stage the Kindle fallback font and SLINT_DEFAULT_FONT while single-threaded
+    // so direct-shelf SQLite/toolbar workers can overlap backend installation.
+    platform.stage_default_font(Fonts::bootstrap_bytes())?;
     let direct_shelf_eligible = ordinary_library
         && arguments.capture.is_none()
         && arguments.state_output.is_none()
@@ -418,11 +416,20 @@ fn run(arguments: Arguments) -> Result<()> {
         },
     )));
     if direct_shelf_eligible {
-        // Overlap SQLite/cache open and the LIPC toolbar probe with Slint
-        // window construction and bundled font registration on the main thread.
+        // Overlap SQLite/cache open and the LIPC toolbar probe with native
+        // backend installation, Slint window construction, and font registration.
         startup
             .borrow_mut()
             .begin_direct_shelf_workers(&platform)?;
+    }
+    if let Err(error) = platform.install_backend_with_staged_font() {
+        startup.borrow_mut().finish();
+        return Err(error);
+    }
+    aidoku_kindle::reader_timing::mark("startup_backend_installed");
+    if let Err(error) = bootstrap_lifecycle::install_signal_wakeup(platform.signal_wakeup_fd()) {
+        startup.borrow_mut().finish();
+        return Err(error);
     }
     let ui = AppWindow::new().context("Create the application window")?;
     startup.borrow().bind_window(&ui);
