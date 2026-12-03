@@ -3,7 +3,7 @@
     {
       "name": "\u6253\u5f00 Aidoku",
       "priority": 0,
-      "action": "sh /mnt/us/aidoku/launch.sh"
+      "action": "if [ -x /var/local/aidoku-app-cache/app/aidoku-launcher ]; then exec /var/local/aidoku-app-cache/app/aidoku-launcher; else exec sh /mnt/us/aidoku/launch.sh; fi"
     },
     {
       "name": "\u9009\u62e9\u8bbe\u5907",

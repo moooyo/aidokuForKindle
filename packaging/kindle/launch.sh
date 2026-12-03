@@ -6,6 +6,14 @@ set -eu
 umask 077
 AIDOKU_HOME=${AIDOKU_HOME:-/mnt/us/aidoku}
 APP_DIR=$AIDOKU_HOME/app
+if [ "${AIDOKU_LAUNCHER_MODE:-native}" != shell ]; then
+    if [ "$APP_DIR" = /mnt/us/aidoku/app ] && [ "${AIDOKU_VAR_LOCAL_CACHE:-1}" != 0 ] &&
+        [ -x /var/local/aidoku-app-cache/app/aidoku-launcher ] && [ ! -L /var/local/aidoku-app-cache/app/aidoku-launcher ]; then
+        exec /var/local/aidoku-app-cache/app/aidoku-launcher "$@"
+    elif [ -x "$APP_DIR/aidoku-launcher" ] && [ ! -L "$APP_DIR/aidoku-launcher" ]; then
+        exec "$APP_DIR/aidoku-launcher" "$@"
+    fi
+fi
 DATA_DIR=$AIDOKU_HOME/data
 LOCK_DIR=${AIDOKU_LOCK_DIR:-/tmp/aidoku-launcher.lock}
 FRAMEBUFFER=${AIDOKU_FRAMEBUFFER:-/dev/fb0}
@@ -1084,6 +1092,12 @@ prepare_var_local_app_cache() {
     # in-RAM odd timestamps match on-disk even timestamps after drop_caches/reboot.
     case "$aidoku_sz:$aidoku_mt:$port_sz:$port_mt" in *[!0-9:]*) return 0 ;; esac
     src_stamp="$aidoku_sz:$((aidoku_mt / 2))|$port_sz:$((port_mt / 2))"
+    if [ -f "$APP_DIR/aidoku-launcher" ] && [ ! -L "$APP_DIR/aidoku-launcher" ]; then
+        launch_meta=$(LC_ALL=C stat -c '%s:%Y' "$APP_DIR/aidoku-launcher" 2>/dev/null) || return 0
+        launch_sz=${launch_meta%%:*}; launch_mt=${launch_meta#*:}
+        case "$launch_sz:$launch_mt" in *[!0-9:]*) return 0 ;; esac
+        src_stamp="$src_stamp|$launch_sz:$((launch_mt / 2))"
+    fi
     [ -n "$us_dev" ] && [ -n "$vl_dev" ] && [ "$us_dev" != "$vl_dev" ] || return 0
     cache_root=/var/local/aidoku-app-cache
     [ ! -L "$cache_root" ] || return 0

@@ -19,7 +19,8 @@ import zipfile
 
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".cargo/config.toml",
                 "scripts/native-codec-probe.c", "scripts/native-codec-bench.h", "scripts/build-native-query.sh",
-                "scripts/build-native-catalog-entry.sh", "scripts/build-startup-portrait.sh")
+                "scripts/build-native-catalog-entry.sh", "scripts/build-startup-portrait.sh",
+                "scripts/build-native-launcher.sh")
 SOURCE_DIRECTORIES = ("src", "ui", "assets", "vendor", "examples")
 SOURCE_ALGORITHM = "sha256-of-canonical-sorted-relative-file-records-v1"
 
@@ -122,6 +123,7 @@ def main() -> int:
     parser.add_argument("--expected-helper-sha256", required=True)
     parser.add_argument("--expected-native-query-sha256", required=True)
     parser.add_argument("--expected-startup-portrait-sha256")
+    parser.add_argument("--expected-native-launcher-sha256")
     parser.add_argument("--expected-catalog-dir", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args()
@@ -162,6 +164,8 @@ def main() -> int:
         expected_names = set(inputs) | {"aidoku/app/aidoku", "aidoku/app/kindle-jpeg-worker", "aidoku/app/aidoku-native-query"}
         if arguments.expected_startup_portrait_sha256 is not None:
             expected_names.add("aidoku/app/aidoku-startup-portrait")
+        if arguments.expected_native_launcher_sha256 is not None:
+            expected_names.add("aidoku/app/aidoku-launcher")
         catalog_names = ("aidoku-library-dispatch", "aidoku-entry-hooks.so", "aidoku-catalog-client", "SHA256SUMS")
         if arguments.expected_catalog_dir is not None:
             expected_names.update("aidoku/native-catalog/" + name for name in catalog_names)
@@ -185,7 +189,7 @@ def main() -> int:
                         and "\\" not in name and not info.is_dir(),
                         f"The package member has a safe runtime-free path: {name}")
                 mode = info.external_attr >> 16
-                expected_mode = 0o755 if name.endswith(".sh") or name in ("aidoku/app/aidoku", "aidoku/app/kindle-jpeg-worker", "aidoku/app/aidoku-native-query", "aidoku/app/aidoku-startup-portrait", "aidoku/native-catalog/aidoku-library-dispatch", "aidoku/native-catalog/aidoku-catalog-client") else 0o644
+                expected_mode = 0o755 if name.endswith(".sh") or name in ("aidoku/app/aidoku", "aidoku/app/kindle-jpeg-worker", "aidoku/app/aidoku-native-query", "aidoku/app/aidoku-startup-portrait", "aidoku/app/aidoku-launcher", "aidoku/native-catalog/aidoku-library-dispatch", "aidoku/native-catalog/aidoku-catalog-client") else 0o644
                 require(info.create_system == 3 and stat.S_ISREG(mode) and stat.S_IMODE(mode) == expected_mode,
                         f"The member has correct Unix file permissions: {name}", oct(mode))
                 content = archive.read(info)
@@ -218,6 +222,13 @@ def main() -> int:
                 require(elf_identity(portrait, static=False)["static"] is False,
                         "The startup portrait supervisor uses the native firmware loader")
                 report["startup_portrait_sha256"] = sha256(portrait)
+            if arguments.expected_native_launcher_sha256 is not None:
+                native_launcher = archive.read("aidoku/app/aidoku-launcher")
+                require(sha256(native_launcher) == arguments.expected_native_launcher_sha256,
+                        "The native launcher matches the frozen executable", sha256(native_launcher))
+                require(elf_identity(native_launcher, static=True)["static"] is True,
+                        "The native launcher is a static ARM ELF32")
+                report["native_launcher_sha256"] = sha256(native_launcher)
             if arguments.expected_catalog_dir is not None:
                 for name in catalog_names:
                     payload = archive.read("aidoku/native-catalog/" + name)
