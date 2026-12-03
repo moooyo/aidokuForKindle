@@ -22,6 +22,7 @@ pub mod reader_timing;
 pub mod render_cache;
 pub mod resident;
 pub mod sources;
+pub mod startup_icons;
 pub mod startup_options;
 pub mod startup_style;
 pub mod store;

@@ -1,22 +1,45 @@
 import { State, Commands } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
+import { StartupIcons } from "startup-icons.slint";
 import { BodyText, Caption, InlineAction, SegmentedControl, ToggleRow } from "widgets.slint";
 
-export component NativeChevron inherits Path {
+export component NativeChevron inherits Rectangle {
     in property <bool> forward;
     in property <color> foreground: Theme.ink;
+    in property <length> stroke-width: 2.2px;
     width: 18px;
     height: self.width;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.foreground;
-    stroke-width: 2.2px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: root.forward ? "M9 6l6 6-6 6" : "M15 6l-6 6 6 6";
     accessible-role: none;
+    property <image> preraster-source:
+        root.width == (State.large-screen ? 24px : 22px) && root.height == root.width && root.stroke-width == 2px
+            ? (root.forward ? StartupIcons.pager-next : StartupIcons.pager-prev)
+            : StartupIcons.none;
+    if root.preraster-source.width > 0: Image {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        source: root.preraster-source;
+        colorize: root.foreground;
+        image-fit: fill;
+        accessible-role: none;
+    }
+    if root.preraster-source.width == 0: Path {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.foreground;
+        stroke-width: root.stroke-width;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.forward ? "M9 6l6 6-6 6" : "M15 6l-6 6 6 6";
+        accessible-role: none;
+    }
 }
 
 component PagerArrow inherits Rectangle {

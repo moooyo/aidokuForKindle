@@ -41,6 +41,7 @@ impl App {
             return Ok(());
         };
         crate::localization::apply_ui_labels(&ui);
+        crate::startup_icons::sync(&ui, self.platform.profile().is_scribe());
         let state = ui.global::<State>();
         extended_preferences::sync(&state, &self.prefs);
         self.sync_tracking_accounts_state();

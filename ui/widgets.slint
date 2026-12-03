@@ -1,6 +1,7 @@
 import { State, Commands, BookItem } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
+import { StartupIcons } from "startup-icons.slint";
 
 export component BodyText inherits Text {
     font-family: Theme.sans;
@@ -37,7 +38,14 @@ export component Icon inherits Image {
     image-fit: contain;
     accessible-role: none;
     colorize: !root.enabled ? Theme.disabled : root.inverted ? Theme.paper : root.secondary ? Theme.secondary : Theme.ink;
-    source: root.kind == "library" ? @image-url("../assets/icons/library.svg") :
+    property <image> preraster-source:
+        root.kind == "wifi" && root.width == (State.large-screen ? 19px : 17px) && root.height == root.width ? StartupIcons.wifi :
+        root.kind == "sliders" && root.width == (State.large-screen ? 27px : 24px) && root.height == root.width ? StartupIcons.sliders :
+        root.kind == "more" && root.width == (State.large-screen ? 27px : 24px) && root.height == root.width ? StartupIcons.more :
+        root.kind == "download" && root.width == (State.large-screen ? 16px : 15px) && root.height == root.width ? StartupIcons.download :
+        StartupIcons.none;
+    source: root.preraster-source.width > 0 ? root.preraster-source : (
+        root.kind == "library" ? @image-url("../assets/icons/library.svg") :
         root.kind == "compass" ? @image-url("../assets/icons/compass.svg") :
         root.kind == "search" ? @image-url("../assets/icons/search.svg") :
         root.kind == "history" ? @image-url("../assets/icons/history.svg") :
@@ -78,7 +86,8 @@ export component Icon inherits Image {
         root.kind == "screen" ? @image-url("../assets/icons/screen.svg") :
         root.kind == "eye-off" ? @image-url("../assets/icons/eye-off.svg") :
         root.kind == "sliders" ? @image-url("../assets/icons/sliders.svg") :
-        @image-url("../assets/icons/more.svg");
+        @image-url("../assets/icons/more.svg")
+    );
 }
 
 export component ActionButton inherits Rectangle {
@@ -652,25 +661,48 @@ export component StatusBar inherits Rectangle {
     }
 }
 
-component NavigationIcon inherits Path {
+component NavigationIcon inherits Rectangle {
     in property <int> index;
-    in property <color> color;
+    in property <color> foreground;
     in property <bool> active;
     accessible-role: none;
     width: State.large-screen ? 27px : 24px;
     height: self.width;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.color;
-    stroke-width: State.large-screen ? (root.active ? 2.2px : 1.6px) : (root.active ? 2.3px : 1.7px);
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: root.index == 0 ? "M4 4h4v16H4zM10 4h4v16h-4zM15.6 5.2l3.9-1 3.6 14.6-3.9 1z" :
-        root.index == 1 ? "M12 2.5a9.5 9.5 0 1 0 0 19a9.5 9.5 0 1 0 0-19zM15.8 8.2l-2.2 5.4-5.4 2.2 2.2-5.4z" :
-        root.index == 2 ? "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13zM15.5 15.5L21 21" :
-        root.index == 3 ? "M12 2.5a9.5 9.5 0 1 0 0 19a9.5 9.5 0 1 0 0-19zM12 6.5V12l3.5 2.5" :
-        "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
+    property <image> preraster-source:
+        root.index == 0 ? (root.active ? StartupIcons.nav-0-active : StartupIcons.nav-0-inactive) :
+        root.index == 1 ? (root.active ? StartupIcons.nav-1-active : StartupIcons.nav-1-inactive) :
+        root.index == 2 ? (root.active ? StartupIcons.nav-2-active : StartupIcons.nav-2-inactive) :
+        root.index == 3 ? (root.active ? StartupIcons.nav-3-active : StartupIcons.nav-3-inactive) :
+        (root.active ? StartupIcons.nav-4-active : StartupIcons.nav-4-inactive);
+    if root.preraster-source.width > 0: Image {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        source: root.preraster-source;
+        colorize: root.foreground;
+        image-fit: fill;
+        accessible-role: none;
+    }
+    if root.preraster-source.width == 0: Path {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        accessible-role: none;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.foreground;
+        stroke-width: State.large-screen ? (root.active ? 2.2px : 1.6px) : (root.active ? 2.3px : 1.7px);
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.index == 0 ? "M4 4h4v16H4zM10 4h4v16h-4zM15.6 5.2l3.9-1 3.6 14.6-3.9 1z" :
+            root.index == 1 ? "M12 2.5a9.5 9.5 0 1 0 0 19a9.5 9.5 0 1 0 0-19zM15.8 8.2l-2.2 5.4-5.4 2.2 2.2-5.4z" :
+            root.index == 2 ? "M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13zM15.5 15.5L21 21" :
+            root.index == 3 ? "M12 2.5a9.5 9.5 0 1 0 0 19a9.5 9.5 0 1 0 0-19zM12 6.5V12l3.5 2.5" :
+            "M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z";
+    }
 }
 
 export component Navigation inherits Rectangle {
@@ -687,7 +719,7 @@ export component Navigation inherits Rectangle {
             accessible-label: label;
             accessible-checkable: true;
             accessible-checked: State.active-tab == index;
-            NavigationIcon { x: (parent.width - self.width) / 2; y: State.large-screen ? 10.75px : 10.25px; index: index; color: State.active-tab == index ? Theme.ink : Theme.secondary; active: State.active-tab == index; }
+            NavigationIcon { x: (parent.width - self.width) / 2; y: State.large-screen ? 10.75px : 10.25px; index: index; foreground: State.active-tab == index ? Theme.ink : Theme.secondary; active: State.active-tab == index; }
             BodyText { x: 0px; y: State.large-screen ? 43.75px : 39.25px; width: parent.width; height: State.large-screen ? 24px : 21px; text: label; font-size: State.large-screen ? 16px : 14px; letter-spacing: State.large-screen ? 2px : 1px; font-weight: State.active-tab == index ? 700 : 400; color: State.active-tab == index ? Theme.ink : Theme.secondary; horizontal-alignment: TextHorizontalAlignment.center; }
             touch := TouchArea {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;

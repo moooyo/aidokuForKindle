@@ -440,6 +440,7 @@ fn run(arguments: Arguments) -> Result<()> {
     ui.set_canvas_width(width as f32);
     ui.set_canvas_height(height as f32);
     platform.configure_window(ui.window(), arguments.landscape)?;
+    aidoku_kindle::startup_icons::sync(&ui, arguments.device.is_scribe());
     if !direct_shelf_eligible {
         bootstrap_presentation::configure_startup(&ui, &startup_data_dir, arguments.demo)?;
     }
