@@ -35,13 +35,23 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
+/// Pre-allocated retained framebuffer scene carried from startup setup into the
+/// event loop. When `prewarmed_render_rotation` is `Some((w, h, rot))`, Slint
+/// has already rendered a complete off-screen baseline into `scene` at that
+/// exact physical geometry and scanout rotation, allowing Frame #1 to reuse
+/// unchanged static chrome via `RepaintBufferType::ReusedBuffer`.
+pub(crate) struct PreallocatedScene {
+    pub(crate) scene: RetainedScene,
+    pub(crate) prewarmed_render_rotation: Option<(u32, u32, u32)>,
+}
+
 /// A producer for process-local rendering preferences, with no system writes.
 /// Success acknowledges a request, not completion of a physical panel update.
 #[derive(Clone)]
 pub struct RenderHandle {
     pub(crate) dark_mode: Arc<AtomicBool>,
     pub(crate) direct_gray: Arc<Mutex<Option<DirectGrayFrame>>>,
-    pub(crate) preallocated_scene: Arc<Mutex<Option<RetainedScene>>>,
+    pub(crate) preallocated_scene: Arc<Mutex<Option<PreallocatedScene>>>,
     pub(crate) wake: Arc<OwnedFd>,
     pub(crate) quit: Arc<AtomicBool>,
 }
@@ -59,11 +69,26 @@ impl RenderHandle {
             .expect("preallocated scene lock poisoned");
         if slot
             .as_ref()
-            .is_some_and(|scene| scene.matches(pixel_count, allow_gray8))
+            .is_some_and(|entry| entry.scene.matches(pixel_count, allow_gray8))
         {
             return;
         }
-        *slot = Some(RetainedScene::new_prefaulted(pixel_count, allow_gray8));
+        *slot = Some(PreallocatedScene {
+            scene: RetainedScene::new_prefaulted(pixel_count, allow_gray8),
+            prewarmed_render_rotation: None,
+        });
+    }
+
+    /// Clear any pre-rendered baseline marker while retaining the allocated
+    /// pixel buffer (used if direct-shelf startup falls back to a loading scene).
+    pub fn invalidate_prewarmed_scene(&self) {
+        let mut slot = self
+            .preallocated_scene
+            .lock()
+            .expect("preallocated scene lock poisoned");
+        if let Some(entry) = slot.as_mut() {
+            entry.prewarmed_render_rotation = None;
+        }
     }
     /// Invert the rendered grayscale output without changing canonical RGB pixels.
     /// The event loop rewrites and fully refreshes the panel on a mode transition.

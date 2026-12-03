@@ -325,9 +325,40 @@ impl<T> Drop for FairMutexGuard<'_, T> {
     }
 }
 
+enum CacheSlot {
+    Deferred {
+        data_dir: PathBuf,
+        config: Option<CacheConfig>,
+    },
+    Ready(CacheState),
+}
+
+struct CacheStateGuard<'a>(FairMutexGuard<'a, CacheSlot>);
+
+impl Deref for CacheStateGuard<'_> {
+    type Target = CacheState;
+
+    fn deref(&self) -> &Self::Target {
+        match &*self.0 {
+            CacheSlot::Ready(state) => state,
+            CacheSlot::Deferred { .. } => unreachable!("CacheManager::lock initializes CacheSlot"),
+        }
+    }
+}
+
+impl DerefMut for CacheStateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut *self.0 {
+            CacheSlot::Ready(state) => state,
+            CacheSlot::Deferred { .. } => unreachable!("CacheManager::lock initializes CacheSlot"),
+        }
+    }
+}
+
 struct CacheInner {
+    data_dir: PathBuf,
     root: PathBuf,
-    state: FairMutex<CacheState>,
+    state: FairMutex<CacheSlot>,
 }
 
 #[derive(Clone)]
@@ -388,7 +419,7 @@ impl CacheManager {
     /// Query filesystem capacity only from a worker, never from UI projection.
     /// No cache state lock is held during the platform filesystem call.
     pub fn available_bytes(&self) -> Result<u64> {
-        available_bytes(&self.inner.root)
+        available_bytes(&self.inner.root).or_else(|_| available_bytes(&self.inner.data_dir))
     }
 
     /// Optional work must not start by reclaiming room used by ordinary books.
@@ -532,7 +563,9 @@ impl CacheManager {
         config: Option<CacheConfig>,
         defer_maintenance: bool,
     ) -> Result<Self> {
-        fs::create_dir_all(data_dir).context("Create the application cache parent")?;
+        if !data_dir.is_dir() {
+            fs::create_dir_all(data_dir).context("Create the application cache parent")?;
+        }
         let data_dir =
             fs::canonicalize(data_dir).context("Resolve the application cache parent")?;
         let registry = REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
@@ -550,127 +583,23 @@ impl CacheManager {
             return Ok(manager);
         }
         let requested_root = data_dir.join("cache/shared-v1");
-        fs::create_dir_all(&requested_root).context("Create the shared artifact cache")?;
-        let root =
-            fs::canonicalize(&requested_root).context("Resolve the shared artifact cache")?;
-        ensure!(
-            root.starts_with(&data_dir),
-            "The cache root escapes its application directory"
-        );
-        for directory in ["raw", "processed", "temp"] {
-            let path = root.join(directory);
-            fs::create_dir_all(&path).context("Create an artifact cache directory")?;
-            ensure!(
-                fs::canonicalize(&path)? == path,
-                "An artifact cache directory is a symbolic link"
-            );
+        if defer_maintenance {
+            let inner = Arc::new(CacheInner {
+                data_dir: data_dir.clone(),
+                root: requested_root,
+                state: FairMutex::new(CacheSlot::Deferred {
+                    data_dir: data_dir.clone(),
+                    config,
+                }),
+            });
+            registry.insert(data_dir, Arc::downgrade(&inner));
+            return Ok(Self { inner });
         }
-        let index = root.join("index.sqlite3");
-        if let Ok(metadata) = fs::symlink_metadata(&index) {
-            ensure!(
-                metadata.is_file() && !metadata.file_type().is_symlink(),
-                "The cache index must be a regular file"
-            );
-        }
-        let mut database = Connection::open(&index).context("Open the shared cache index")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let needs_chmod = fs::metadata(&index)
-                .map(|meta| (meta.permissions().mode() & 0o777) != 0o600)
-                .unwrap_or(true);
-            if needs_chmod {
-                fs::set_permissions(&index, fs::Permissions::from_mode(0o600))
-                    .context("Restrict the cache index permissions")?;
-            }
-        }
-        database.busy_timeout(Duration::from_secs(5))?;
-        let journal_mode: String =
-            database.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        if !journal_mode.eq_ignore_ascii_case("delete") {
-            database.pragma_update(None, "journal_mode", "DELETE")?;
-        }
-        database.execute_batch(
-            "PRAGMA synchronous=FULL;
-             PRAGMA foreign_keys=ON;
-             PRAGMA mmap_size=0;",
-        )?;
-        let cache_schema_ready: bool = database.query_row(
-            "SELECT
-                (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('artifacts','aliases','pins')) = 3
-                AND (SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN (
-                    'artifact_lru','alias_artifact','pin_owner','alias_artifact_cover'
-                )) = 4
-                AND EXISTS(SELECT 1 FROM pragma_table_info('aliases') WHERE name='cover')
-                AND EXISTS(SELECT 1 FROM pragma_table_info('pins') WHERE name='process_id')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !cache_schema_ready {
-            database
-                .execute_batch(
-                    "CREATE TABLE IF NOT EXISTS artifacts (
-                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, cache_key TEXT NOT NULL,
-                     size INTEGER NOT NULL CHECK(size >= 0), checksum TEXT NOT NULL,
-                     fingerprint TEXT NOT NULL, last_access INTEGER NOT NULL,
-                     valid INTEGER NOT NULL DEFAULT 1
-                 );
-                 CREATE INDEX IF NOT EXISTS artifact_lru ON artifacts(last_access);
-                 CREATE TABLE IF NOT EXISTS aliases (
-                     alias_key TEXT PRIMARY KEY,
-                     artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-                     cover INTEGER CHECK(cover IN (0,1))
-                 );
-                 CREATE INDEX IF NOT EXISTS alias_artifact ON aliases(artifact_id);
-                 CREATE TABLE IF NOT EXISTS pins (
-                     raw_key TEXT NOT NULL, owner TEXT NOT NULL,
-                     process_id INTEGER NOT NULL DEFAULT 0,
-                     PRIMARY KEY(raw_key, owner)
-                 );
-                 CREATE INDEX IF NOT EXISTS pin_owner ON pins(owner);",
-                )
-                .context("Initialize the shared cache index")?;
-            initialize_alias_classification(&mut database)?;
-            let pin_columns = {
-                let mut statement = database.prepare("PRAGMA table_info(pins)")?;
-                statement
-                    .query_map([], |row| row.get::<_, String>(1))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            if !pin_columns.iter().any(|name| name == "process_id") {
-                database.execute(
-                    "ALTER TABLE pins ADD COLUMN process_id INTEGER NOT NULL DEFAULT 0",
-                    [],
-                )?;
-            }
-        }
-        let access_clock = database.query_row(
-            "SELECT COALESCE(MAX(last_access), 0) FROM artifacts",
-            [],
-            |row| row.get::<_, u64>(0),
-        )?;
-        let mut state = CacheState {
-            database,
-            config: config.unwrap_or_default(),
-            entries: HashMap::new(),
-            external: HashMap::new(),
-            metadata_order: VecDeque::new(),
-            access_dirty: HashMap::new(),
-            access_clock,
-            last_access_flush: Instant::now(),
-            reservations: HashMap::new(),
-            leases: HashMap::new(),
-            stats: CacheStats::default(),
-            maintenance_pending: defer_maintenance,
-        };
-        if !defer_maintenance {
-            reconcile(&root, &mut state)?;
-            state.refresh_totals()?;
-            prune_budget(&root, &mut state)?;
-        }
+        let (root, state) = initialize_cache_state(&data_dir, &requested_root, config, false)?;
         let inner = Arc::new(CacheInner {
+            data_dir: data_dir.clone(),
             root,
-            state: FairMutex::new(state),
+            state: FairMutex::new(CacheSlot::Ready(state)),
         });
         registry.insert(data_dir, Arc::downgrade(&inner));
         Ok(Self { inner })
@@ -1347,11 +1276,14 @@ impl CacheManager {
     }
 
     pub fn stats(&self) -> CacheStats {
-        let state = self
+        let slot = self
             .inner
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let CacheSlot::Ready(state) = &*slot else {
+            return CacheStats::default();
+        };
         let mut stats = state.stats.clone();
         stats.reserved_bytes = state.reservations.values().map(|value| value.target).sum();
         stats.writes_inflight = state.reservations.len() as u64;
@@ -1526,20 +1458,155 @@ impl CacheManager {
         Self::page_key(page)
     }
 
-    fn lock(&self) -> Result<FairMutexGuard<'_, CacheState>> {
-        let mut state = self
+    fn lock(&self) -> Result<CacheStateGuard<'_>> {
+        let mut slot = self
             .inner
             .state
             .lock()
             .map_err(|_| anyhow!("The shared disk cache state is unavailable"))?;
-        if state.maintenance_pending {
-            reconcile(&self.inner.root, &mut state)?;
+        if let CacheSlot::Deferred { data_dir, config } = &*slot {
+            let data_dir = data_dir.clone();
+            let config = config.clone();
+            let (_, state) =
+                initialize_cache_state(&data_dir, &self.inner.root, config, false)?;
+            *slot = CacheSlot::Ready(state);
+        }
+        if let CacheSlot::Ready(state) = &mut *slot
+            && state.maintenance_pending
+        {
+            reconcile(&self.inner.root, state)?;
             state.refresh_totals()?;
-            prune_budget(&self.inner.root, &mut state)?;
+            prune_budget(&self.inner.root, state)?;
             state.maintenance_pending = false;
         }
-        Ok(state)
+        Ok(CacheStateGuard(slot))
     }
+}
+
+fn initialize_cache_state(
+    data_dir: &Path,
+    requested_root: &Path,
+    config: Option<CacheConfig>,
+    defer_maintenance: bool,
+) -> Result<(PathBuf, CacheState)> {
+    fs::create_dir_all(requested_root).context("Create the shared artifact cache")?;
+    let root = fs::canonicalize(requested_root).context("Resolve the shared artifact cache")?;
+    ensure!(
+        root.starts_with(data_dir),
+        "The cache root escapes its application directory"
+    );
+    for directory in ["raw", "processed", "temp"] {
+        let path = root.join(directory);
+        fs::create_dir_all(&path).context("Create an artifact cache directory")?;
+        ensure!(
+            fs::canonicalize(&path)? == path,
+            "An artifact cache directory is a symbolic link"
+        );
+    }
+    let index = root.join("index.sqlite3");
+    if let Ok(metadata) = fs::symlink_metadata(&index) {
+        ensure!(
+            metadata.is_file() && !metadata.file_type().is_symlink(),
+            "The cache index must be a regular file"
+        );
+    }
+    let mut database = Connection::open(&index).context("Open the shared cache index")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let needs_chmod = fs::metadata(&index)
+            .map(|meta| (meta.permissions().mode() & 0o777) != 0o600)
+            .unwrap_or(true);
+        if needs_chmod {
+            fs::set_permissions(&index, fs::Permissions::from_mode(0o600))
+                .context("Restrict the cache index permissions")?;
+        }
+    }
+    database.busy_timeout(Duration::from_secs(5))?;
+    let journal_mode: String =
+        database.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if !journal_mode.eq_ignore_ascii_case("delete") {
+        database.pragma_update(None, "journal_mode", "DELETE")?;
+    }
+    database.execute_batch(
+        "PRAGMA synchronous=FULL;
+         PRAGMA foreign_keys=ON;
+         PRAGMA mmap_size=0;",
+    )?;
+    let cache_schema_ready: bool = database.query_row(
+        "SELECT
+            (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('artifacts','aliases','pins')) = 3
+            AND (SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN (
+                'artifact_lru','alias_artifact','pin_owner','alias_artifact_cover'
+            )) = 4
+            AND EXISTS(SELECT 1 FROM pragma_table_info('aliases') WHERE name='cover')
+            AND EXISTS(SELECT 1 FROM pragma_table_info('pins') WHERE name='process_id')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !cache_schema_ready {
+        database
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS artifacts (
+                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, cache_key TEXT NOT NULL,
+                 size INTEGER NOT NULL CHECK(size >= 0), checksum TEXT NOT NULL,
+                 fingerprint TEXT NOT NULL, last_access INTEGER NOT NULL,
+                 valid INTEGER NOT NULL DEFAULT 1
+             );
+             CREATE INDEX IF NOT EXISTS artifact_lru ON artifacts(last_access);
+             CREATE TABLE IF NOT EXISTS aliases (
+                 alias_key TEXT PRIMARY KEY,
+                 artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+                 cover INTEGER CHECK(cover IN (0,1))
+             );
+             CREATE INDEX IF NOT EXISTS alias_artifact ON aliases(artifact_id);
+             CREATE TABLE IF NOT EXISTS pins (
+                 raw_key TEXT NOT NULL, owner TEXT NOT NULL,
+                 process_id INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY(raw_key, owner)
+             );
+             CREATE INDEX IF NOT EXISTS pin_owner ON pins(owner);",
+            )
+            .context("Initialize the shared cache index")?;
+        initialize_alias_classification(&mut database)?;
+        let pin_columns = {
+            let mut statement = database.prepare("PRAGMA table_info(pins)")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if !pin_columns.iter().any(|name| name == "process_id") {
+            database.execute(
+                "ALTER TABLE pins ADD COLUMN process_id INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+    }
+    let access_clock = database.query_row(
+        "SELECT COALESCE(MAX(last_access), 0) FROM artifacts",
+        [],
+        |row| row.get::<_, u64>(0),
+    )?;
+    let mut state = CacheState {
+        database,
+        config: config.unwrap_or_default(),
+        entries: HashMap::new(),
+        external: HashMap::new(),
+        metadata_order: VecDeque::new(),
+        access_dirty: HashMap::new(),
+        access_clock,
+        last_access_flush: Instant::now(),
+        reservations: HashMap::new(),
+        leases: HashMap::new(),
+        stats: CacheStats::default(),
+        maintenance_pending: defer_maintenance,
+    };
+    if !defer_maintenance {
+        reconcile(&root, &mut state)?;
+        state.refresh_totals()?;
+        prune_budget(&root, &mut state)?;
+    }
+    Ok((root, state))
 }
 
 impl CacheWrite {
@@ -1719,10 +1786,12 @@ impl Drop for CacheWrite {
         if self.finished {
             return;
         }
-        if let Ok(mut state) = self.cache.inner.state.lock() {
+        if let Ok(mut slot) = self.cache.inner.state.lock()
+            && let CacheSlot::Ready(state) = &mut *slot
+        {
             state.reservations.remove(&self.id);
             state.update_reservations();
-            if let Err(error) = prune_budget(&self.cache.inner.root, &mut state) {
+            if let Err(error) = prune_budget(&self.cache.inner.root, state) {
                 eprintln!("aidoku: release cache reservation: {error:#}");
             }
         }
@@ -1741,14 +1810,16 @@ impl Drop for CacheLease {
         let Some(id) = &self.id else {
             return;
         };
-        if let Ok(mut state) = self.cache.inner.state.lock() {
+        if let Ok(mut slot) = self.cache.inner.state.lock()
+            && let CacheSlot::Ready(state) = &mut *slot
+        {
             if let Some(count) = state.leases.get_mut(id) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
                     state.leases.remove(id);
                 }
             }
-            if let Err(error) = prune_budget(&self.cache.inner.root, &mut state) {
+            if let Err(error) = prune_budget(&self.cache.inner.root, state) {
                 eprintln!("aidoku: release cache lease: {error:#}");
             }
         }
@@ -1934,11 +2005,13 @@ fn persist_access(
 
 impl Drop for CacheInner {
     fn drop(&mut self) {
-        let state = self
+        let slot = self
             .state
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = state.flush_access(true);
+        if let CacheSlot::Ready(state) = slot {
+            let _ = state.flush_access(true);
+        }
     }
 }
 
@@ -2757,7 +2830,7 @@ mod tests {
 
     impl Drop for CommitObserver {
         fn drop(&mut self) {
-            let state = self
+            let slot = self
                 .cache
                 .inner
                 .state
@@ -2765,12 +2838,14 @@ mod tests {
                 .unwrap_or_else(PoisonError::into_inner);
             // Remove the callback before its boxed context is released, also
             // when an assertion unwinds through this observer.
-            unsafe {
-                rusqlite::ffi::sqlite3_commit_hook(
-                    state.database.handle(),
-                    None,
-                    std::ptr::null_mut(),
-                );
+            if let CacheSlot::Ready(state) = &*slot {
+                unsafe {
+                    rusqlite::ffi::sqlite3_commit_hook(
+                        state.database.handle(),
+                        None,
+                        std::ptr::null_mut(),
+                    );
+                }
             }
         }
     }
@@ -3038,7 +3113,7 @@ mod tests {
         drop(held);
         let maintenance = cache.lock().unwrap();
         if maintenance.reservations.contains_key(&write_id) {
-            wait_for_tickets(&cache.inner.state, maintenance.ticket.wrapping_add(2));
+            wait_for_tickets(&cache.inner.state, maintenance.0.ticket.wrapping_add(2));
         }
         drop(maintenance);
         let next_batch = cache.lock().unwrap();
@@ -4394,5 +4469,18 @@ mod tests {
         assert!(orphan.exists(), "open_startup must defer directory reconcile");
         deferred.finish_startup_maintenance().unwrap();
         assert!(!orphan.exists(), "finish_startup_maintenance must reconcile orphans");
+    }
+
+    #[test]
+    fn open_startup_defers_cache_directory_and_index_creation_until_needed() {
+        let directory = tempfile::tempdir().unwrap();
+        let deferred = CacheManager::open_startup(directory.path()).unwrap();
+        assert!(
+            !directory.path().join("cache").exists(),
+            "open_startup must not create cache dirs or index.sqlite3 before Frame #1"
+        );
+        assert!(deferred.available_bytes().unwrap() > 0);
+        deferred.finish_startup_maintenance().unwrap();
+        assert!(deferred.namespace().join("index.sqlite3").is_file());
     }
 }

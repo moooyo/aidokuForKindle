@@ -496,6 +496,31 @@ impl Platform {
         }
     }
 
+    /// Render one off-screen Library baseline frame into the retained scene
+    /// buffer during the idle direct-shelf wait before `App::prepare()` finishes.
+    /// Does not touch `/dev/fb0` or EPDC.
+    pub fn prewarm_startup_render(&self) -> bool {
+        #[cfg(all(feature = "kindle", target_os = "linux"))]
+        if self.kindle
+            && let Some(backend) = self.backend.borrow().as_ref()
+        {
+            let (width, height) = self.native_geometry;
+            return backend.prewarm_startup_scene(width, height, true);
+        }
+        false
+    }
+
+    /// Clear any pre-rendered startup baseline marker while keeping the
+    /// preallocated buffer (used if direct-shelf falls back to a loading scene).
+    pub fn invalidate_prewarmed_scene(&self) {
+        #[cfg(all(feature = "kindle", target_os = "linux"))]
+        if self.kindle
+            && let Some(backend) = self.backend.borrow().as_ref()
+        {
+            backend.render_handle().invalidate_prewarmed_scene();
+        }
+    }
+
     /// Arm or clear a direct Gray8 reader frame in the native Kindle backend,
     /// bypassing RGB8 expansion and Slint software rendering during closed-menu
     /// full-screen portrait reading.

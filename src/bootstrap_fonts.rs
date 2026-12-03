@@ -193,66 +193,6 @@ impl Fonts {
         Ok(())
     }
 
-    /// Hint the kernel to sequentially readahead the primary Library font slices
-    /// during the idle direct-shelf wait before `App::prepare()` finishes.
-    /// Hints are submitted in priority order (small status/pager faces, then UI
-    /// sans, then title serif) in bounded chunks and stop immediately once
-    /// `should_stop()` returns `true` so warm starts never wait on readahead.
-    pub fn prefault_library_direct(mut should_stop: impl FnMut() -> bool) {
-        #[cfg(target_os = "linux")]
-        {
-            const CHUNK_BYTES: usize = 512 * 1024;
-            let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-            if page_size <= 0 {
-                return;
-            }
-            let page_size = page_size as usize;
-            // Priority order: Literata (6..=8) + LocaleFallback (9) (~0.75 MB),
-            // NotoSansSC Regular (0) + Bold (2) (~3.27 MB), and only the first
-            // 256 KiB table header of NotoSerifSC Bold (4, 4.23 MB) so single-queue
-            // eMMC readahead does not contend with Store::open().
-            const SERIF_HEADER_CAP: usize = 256 * 1024;
-            const ORDER: &[(usize, usize)] = &[
-                (6, usize::MAX),
-                (7, usize::MAX),
-                (8, usize::MAX),
-                (9, usize::MAX),
-                (0, usize::MAX),
-                (2, usize::MAX),
-                (4, SERIF_HEADER_CAP),
-            ];
-            for &(index, max_bytes) in ORDER {
-                let (_, _, library_first_frame, bytes) = BUNDLED_FONTS[index];
-                if !library_first_frame || bytes.is_empty() {
-                    continue;
-                }
-                let limit = bytes.len().min(max_bytes);
-                let mut offset = 0usize;
-                while offset < limit {
-                    if should_stop() {
-                        return;
-                    }
-                    let end = (offset + CHUNK_BYTES).min(limit);
-                    let slice = &bytes[offset..end];
-                    let start = slice.as_ptr() as usize;
-                    let aligned = start & !(page_size - 1);
-                    let len = slice.len() + (start - aligned);
-                    // SAFETY: `bytes` points into immutable static ELF rodata mapped
-                    // for the process lifetime; MADV_WILLNEED is a read-only hint.
-                    unsafe {
-                        let _ =
-                            libc::madvise(aligned as *mut libc::c_void, len, libc::MADV_WILLNEED);
-                    }
-                    offset = end;
-                }
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = should_stop();
-        }
-    }
-
     /// Register any bundled faces deferred across Library Frame #1 without
     /// altering UI theme properties or re-counting font initialization.
     pub fn register_deferred_direct(&mut self) -> Result<()> {
@@ -407,16 +347,6 @@ mod tests {
         })
         .unwrap();
         assert_eq!(deliveries, 0);
-    }
-
-    #[test]
-    fn prefault_library_direct_stops_immediately_when_signaled() {
-        let mut checks = 0usize;
-        Fonts::prefault_library_direct(|| {
-            checks += 1;
-            true
-        });
-        assert_eq!(checks, 1);
     }
 
     #[test]

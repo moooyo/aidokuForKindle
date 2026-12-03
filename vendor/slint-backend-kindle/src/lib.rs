@@ -217,6 +217,77 @@ impl<State> KindleBackend<State> {
         crate::wakeup::poke(&self.lifecycle_handle.wake);
     }
 
+    /// Render one off-screen baseline frame into the preallocated retained scene
+    /// buffer before entering the event loop (no `/dev/fb0` or EPDC writes).
+    /// Faults in Slint's software renderer and glyph shaping pipeline while
+    /// background preparation runs, and lets Frame #1 reuse unchanged static
+    /// chrome when physical geometry and scanout rotation match.
+    pub fn prewarm_startup_scene(
+        &self,
+        panel_width: u32,
+        panel_height: u32,
+        allow_gray8: bool,
+    ) -> bool {
+        let pixel_count = (panel_width as usize).saturating_mul(panel_height as usize);
+        if pixel_count == 0 || self.render_handle.quit.load(Ordering::SeqCst) {
+            return false;
+        }
+        let app_rotation = self.rotation.load(Ordering::Relaxed);
+        let portrait_offset = self
+            .lifecycle_handle
+            .state
+            .portrait_calibration
+            .lock()
+            .expect("portrait calibration poisoned")
+            .map_or(0, |binding| {
+                (binding.calibration.holding.offset() + 360 - binding.calibration.scanout.offset())
+                    % 360
+            });
+        let render_rotation = (app_rotation + portrait_offset) % 360;
+
+        let mut scene = self
+            .render_handle
+            .preallocated_scene
+            .lock()
+            .expect("preallocated scene lock poisoned")
+            .take()
+            .map(|entry| entry.scene)
+            .filter(|scene| scene.matches(pixel_count, allow_gray8))
+            .unwrap_or_else(|| gray_target::RetainedScene::new_prefaulted(pixel_count, allow_gray8));
+
+        let mut did_draw = false;
+        self.window.request_redraw();
+        self.window.draw_if_needed(|renderer| {
+            use slint::platform::software_renderer::{RenderingRotation, RepaintBufferType};
+            did_draw = true;
+            let previous = renderer.rendering_rotation();
+            renderer.set_rendering_rotation(match render_rotation {
+                90 => RenderingRotation::Rotate90,
+                180 => RenderingRotation::Rotate180,
+                270 => RenderingRotation::Rotate270,
+                _ => RenderingRotation::NoRotation,
+            });
+            renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+            let _ = scene.render(renderer, panel_width as usize);
+            renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+            renderer.set_rendering_rotation(previous);
+        });
+
+        *self
+            .render_handle
+            .preallocated_scene
+            .lock()
+            .expect("preallocated scene lock poisoned") = Some(render_control::PreallocatedScene {
+            scene,
+            prewarmed_render_rotation: did_draw.then_some((
+                panel_width,
+                panel_height,
+                render_rotation,
+            )),
+        });
+        did_draw
+    }
+
     /// Switch state, keeping the same internals.
     fn into_state<Next>(self) -> KindleBackend<Next> {
         KindleBackend {

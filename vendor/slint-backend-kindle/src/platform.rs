@@ -104,7 +104,7 @@ pub(crate) struct KindlePlatform {
     black_and_white: Arc<AtomicBool>,
     dark_mode: Arc<AtomicBool>,
     direct_gray: Arc<Mutex<Option<DirectGrayFrame>>>,
-    preallocated_scene: Arc<Mutex<Option<RetainedScene>>>,
+    preallocated_scene: Arc<Mutex<Option<crate::render_control::PreallocatedScene>>>,
     dithering: DitheringHandle,
     rotation: Arc<AtomicU32>,
     refresh_pending: Arc<Mutex<PendingRefresh>>,
@@ -647,13 +647,17 @@ impl Platform for KindlePlatform {
         let (panel_width, panel_height) = (frame_buffer.width, frame_buffer.height);
         let pixel_count = width * panel_height as usize;
         let allow_gray8 = frame_buffer.supports_gray8_target();
-        let mut scene = self
+        let (mut scene, mut prewarmed_rotation) = match self
             .preallocated_scene
             .lock()
             .expect("preallocated scene lock poisoned")
             .take()
-            .filter(|scene| scene.matches(pixel_count, allow_gray8))
-            .unwrap_or_else(|| RetainedScene::new(pixel_count, allow_gray8));
+        {
+            Some(entry) if entry.scene.matches(pixel_count, allow_gray8) => {
+                (entry.scene, entry.prewarmed_render_rotation)
+            }
+            _ => (RetainedScene::new(pixel_count, allow_gray8), None),
+        };
         let mut gray_renderer = GrayRenderer::new(width, initial_mode);
         let mut applied_dithering = self.dithering.revision();
         // The old launch query remains only for callers without an authenticated
@@ -1058,6 +1062,15 @@ impl Platform for KindlePlatform {
                     direct_gray_drawn_gen = None;
                     self.window.request_redraw();
                 }
+                let can_reuse_prewarmed = initial_scene_pending
+                    && !rotation_changed
+                    && sleep_token.is_none()
+                    && !leaving_direct
+                    && prewarmed_rotation == Some((panel_width, panel_height, render_rotation));
+                let force_new_buffer = (initial_scene_pending && !can_reuse_prewarmed)
+                    || rotation_changed
+                    || sleep_token.is_some()
+                    || leaving_direct;
                 self.window.draw_if_needed(|renderer| {
                     did_draw = true;
                     let _scanout_rotation = ScanoutRotation::new(
@@ -1070,19 +1083,11 @@ impl Platform for KindlePlatform {
                         },
                     );
                     // Rotation changes and leaving direct Gray8 require a complete retained scene.
-                    if initial_scene_pending
-                        || rotation_changed
-                        || sleep_token.is_some()
-                        || leaving_direct
-                    {
+                    if force_new_buffer {
                         renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
                     }
                     let dirty = scene.render(renderer, width);
-                    if initial_scene_pending
-                        || rotation_changed
-                        || sleep_token.is_some()
-                        || leaving_direct
-                    {
+                    if force_new_buffer {
                         renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
                     }
                     let origin = dirty.bounding_box_origin();
@@ -1094,6 +1099,12 @@ impl Platform for KindlePlatform {
                         height: size.height,
                     });
                 });
+                if can_reuse_prewarmed {
+                    did_draw = true;
+                    prewarmed_rotation = None;
+                } else if did_draw {
+                    prewarmed_rotation = None;
+                }
             }
             if (initial_scene_pending || sleep_token.is_some()) && !did_draw {
                 // A redraw request cannot certify initialized scene pixels.

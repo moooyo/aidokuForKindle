@@ -327,33 +327,20 @@ impl Startup {
         self.begin_direct_shelf_workers(platform)?;
         self.fonts.register_library_direct(ui)?;
         self.fonts_registered = true;
+        let mut prewarmed = false;
         if self.prepared.is_none() {
-            // Use the idle wait before App::prepare() finishes to allocate and
-            // fault the 4.6 MB retained framebuffer scene out of Frame #1 render.
-            platform.preallocate_startup_scene();
-            let mut prefault_error: Option<anyhow::Error> = None;
-            Fonts::prefault_library_direct(|| {
-                if prefault_error.is_some()
-                    || self.prepared.is_some()
-                    || self.cancelled.load(Ordering::Acquire)
-                    || crate::STOP_REQUESTED.load(Ordering::Acquire)
-                    || !crate::bootstrap_lifecycle::startup_speculation_allowed()
-                {
-                    return true;
-                }
-                while let Ok(event) = self.receiver.try_recv() {
-                    if let Err(error) = self.accept_event(event) {
-                        prefault_error = Some(error);
-                        return true;
-                    }
-                    if self.prepared.is_some() {
-                        return true;
-                    }
-                }
-                false
-            });
-            if let Some(error) = prefault_error {
-                return Err(error);
+            // Use the idle wait before App::prepare() finishes to allocate,
+            // prefault, and pre-render the static Library chrome off-screen
+            // into RetainedScene (zero /dev/fb0 or EPDC writes). This faults in
+            // Slint's renderer and glyph shaping pipeline in parallel with
+            // SQLite without contending on eMMC with unused CJK font pages.
+            ui.global::<State>().set_booting(false);
+            prewarmed = platform.prewarm_startup_render();
+            if prewarmed {
+                aidoku_kindle::reader_timing::mark("startup_scene_prewarmed");
+            } else {
+                ui.global::<State>().set_booting(true);
+                platform.preallocate_startup_scene();
             }
         }
 
@@ -362,17 +349,29 @@ impl Startup {
                 || crate::STOP_REQUESTED.load(Ordering::Acquire)
                 || !crate::bootstrap_lifecycle::startup_speculation_allowed()
             {
+                if prewarmed {
+                    ui.global::<State>().set_booting(true);
+                    platform.invalidate_prewarmed_scene();
+                }
                 return Ok(false);
             }
             match self.receiver.recv_timeout(Duration::from_millis(20)) {
                 Ok(event) => self.accept_event(event)?,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if prewarmed {
+                        ui.global::<State>().set_booting(true);
+                        platform.invalidate_prewarmed_scene();
+                    }
                     return Err(anyhow!("Startup preparation ended without state"));
                 }
             }
         }
         if !crate::bootstrap_lifecycle::startup_speculation_allowed() {
+            if prewarmed {
+                ui.global::<State>().set_booting(true);
+                platform.invalidate_prewarmed_scene();
+            }
             return Ok(false);
         }
         // Let an already-running background LIPC toolbar session finish rather
