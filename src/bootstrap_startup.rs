@@ -268,12 +268,13 @@ impl Startup {
         Ok(())
     }
 
-    /// Register non-Library bundled faces deferred across Frame #1.
-    pub fn finish_deferred_fonts(&mut self) {
+    /// Register non-Library bundled faces deferred across Frame #1 and promote
+    /// startup font subsets to the complete Noto CJK families.
+    pub fn finish_deferred_fonts(&mut self, ui: &AppWindow) {
         if self.cancelled.load(Ordering::Acquire) {
             return;
         }
-        if let Err(error) = self.fonts.register_deferred_direct() {
+        if let Err(error) = self.fonts.register_deferred_direct(ui) {
             eprintln!("aidoku: deferred bundled font registration failed: {error:#}");
         }
     }
@@ -400,6 +401,10 @@ impl Startup {
         startup_transition(StartupTransition::AttachExit);
         aidoku_kindle::reader_timing::mark("application_attached");
         while !app.borrow_mut().advance_startup()? {}
+        // Verify every visible character on Library Frame #1 is covered by the
+        // compact startup CJK subsets; fall back to full Noto before Frame #1
+        // if any title or custom label contains a codepoint outside the subset.
+        self.fonts.ensure_frame1_coverage(ui)?;
         if let Some(path) = self.import.take() {
             app.borrow_mut().dispatch(
                 "local",

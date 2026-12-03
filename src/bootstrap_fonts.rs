@@ -7,12 +7,23 @@ use std::sync::{
 
 #[cfg(feature = "startup-stage-diagnostics")]
 use aidoku_kindle::reader_timing::{StartupTransition, startup_transition};
-use aidoku_kindle::ui::{AppWindow, Theme};
+use aidoku_kindle::ui::{AppWindow, State, Theme};
 use anyhow::{Result, ensure};
-use slint::{ComponentHandle, fontique_010::fontique};
+use slint::{ComponentHandle, Model, fontique_010::fontique};
 
 const STARTUP_FAMILY: &str = "BiliComics Startup";
+const STARTUP_SANS_FAMILY: &str = "Aidoku Startup Sans";
+const STARTUP_SERIF_FAMILY: &str = "Aidoku Startup Serif";
 const LOCALE_FALLBACK_FAMILY: &str = "Aidoku Locale Fallback";
+
+include!(concat!(env!("OUT_DIR"), "/startup_font_coverage.rs"));
+
+static STARTUP_SANS_REGULAR_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSansSC-Regular.otf"));
+static STARTUP_SANS_BOLD_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSansSC-Bold.otf"));
+static STARTUP_SERIF_BOLD_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSerifSC-Bold.otf"));
 /// `(family, weight, library_first_frame, bytes)`.
 /// Faces with `library_first_frame == false` (`NotoSansSC` 500, `NotoSerifSC` 400
 /// and 900; ~17 MB uncompressed OTF) are unused on the initial Library shelf
@@ -93,6 +104,9 @@ pub struct Fonts {
     registered: usize,
     registered_mask: u16,
     deferred_pending: bool,
+    using_startup_sans: bool,
+    using_startup_serif: bool,
+    startup_serif_registered: bool,
 }
 
 impl Fonts {
@@ -165,21 +179,39 @@ impl Fonts {
         Ok(self.registered == BUNDLED_FONTS.len())
     }
 
-    /// Register the faces rendered on Library Frame #1 directly from static ELF
-    /// slices and switch UI theme families in one pass for the direct first-screen
-    /// shelf path. The remaining non-Library faces (plus `Noto Serif CJK SC` 700
-    /// when Frame #1 has no continuation banner) are registered right after
-    /// Frame #1 submits via `register_deferred_direct()`.
+    /// Register the compact pixel-identical startup CJK subsets and small
+    /// first-frame numeral/fallback faces for Library Frame #1. The complete
+    /// Noto CJK families are registered right after Frame #1 submits via
+    /// `register_deferred_direct()`, or earlier via `ensure_frame1_coverage()`
+    /// if any visible Frame #1 label contains a codepoint outside the subset.
     pub fn register_library_direct(
         &mut self,
         ui: &AppWindow,
         include_serif_bold: bool,
     ) -> Result<()> {
+        register_face(
+            Arc::new(STARTUP_SANS_REGULAR_BYTES),
+            STARTUP_SANS_FAMILY,
+            400.0,
+        )?;
+        register_face(Arc::new(STARTUP_SANS_BOLD_BYTES), STARTUP_SANS_FAMILY, 700.0)?;
+        self.using_startup_sans = true;
+        if include_serif_bold {
+            register_face(
+                Arc::new(STARTUP_SERIF_BOLD_BYTES),
+                STARTUP_SERIF_FAMILY,
+                700.0,
+            )?;
+            self.startup_serif_registered = true;
+        }
+        self.using_startup_serif = true;
+
         for (index, &(family, weight, library_first_frame, bytes)) in
             BUNDLED_FONTS.iter().enumerate()
         {
             if !library_first_frame
-                || (!include_serif_bold && family == "Noto Serif CJK SC" && weight == 700.0)
+                || family == "Noto Sans CJK SC"
+                || family == "Noto Serif CJK SC"
             {
                 continue;
             }
@@ -189,20 +221,111 @@ impl Fonts {
                 self.registered_mask |= bit;
             }
         }
-        self.deferred_pending = self.registered_mask != ((1u16 << BUNDLED_FONTS.len()) - 1);
+        self.deferred_pending = true;
         #[cfg(feature = "startup-stage-diagnostics")]
         {
             startup_transition(StartupTransition::FontsReady);
             startup_transition(StartupTransition::FontsReceived);
         }
         aidoku_kindle::reader_timing::mark("fonts_loaded");
-        self.publish_families(ui);
+        self.publish_families_named(ui, STARTUP_SANS_FAMILY, STARTUP_SERIF_FAMILY);
         Ok(())
     }
 
-    /// Register any bundled faces deferred across Library Frame #1 without
-    /// altering UI theme properties or re-counting font initialization.
-    pub fn register_deferred_direct(&mut self) -> Result<()> {
+    /// Inspect live Library Frame #1 strings and promote any family to the full
+    /// Noto CJK face before Frame #1 renders if a visible title or custom label
+    /// contains a codepoint outside the compact startup subset.
+    pub fn ensure_frame1_coverage(&mut self, ui: &AppWindow) -> Result<()> {
+        if !self.using_startup_sans && !self.using_startup_serif {
+            return Ok(());
+        }
+        let state = ui.global::<State>();
+        if self.using_startup_sans {
+            let mut sans_covered = true;
+            let books = state.get_books();
+            for index in 0..books.row_count() {
+                if let Some(book) = books.row_data(index) {
+                    if !covers_text(STARTUP_SANS_REGULAR_RANGES, book.title.as_str())
+                        || !covers_text(STARTUP_SANS_REGULAR_RANGES, book.display_title.as_str())
+                    {
+                        sans_covered = false;
+                        break;
+                    }
+                }
+            }
+            if sans_covered {
+                let extra_regular = [
+                    state.get_current_chapter(),
+                    state.get_category_reading_name(),
+                    state.get_category_planned_name(),
+                    state.get_category_completed_name(),
+                    state.get_message(),
+                ];
+                if extra_regular
+                    .iter()
+                    .any(|text| !covers_text(STARTUP_SANS_REGULAR_RANGES, text.as_str()))
+                {
+                    sans_covered = false;
+                }
+            }
+            if sans_covered {
+                let active_bold = match state.get_library_filter() {
+                    1 => Some(state.get_category_reading_name()),
+                    2 => Some(state.get_category_planned_name()),
+                    3 => Some(state.get_category_completed_name()),
+                    _ => None,
+                };
+                if let Some(label) = active_bold
+                    && !covers_text(STARTUP_SANS_BOLD_RANGES, label.as_str())
+                {
+                    sans_covered = false;
+                }
+            }
+            if !sans_covered {
+                for index in [0usize, 2] {
+                    let (family, weight, _, bytes) = BUNDLED_FONTS[index];
+                    let bit = 1u16 << index;
+                    if self.registered_mask & bit == 0 {
+                        register_face(Arc::new(bytes), family, weight)?;
+                        self.registered_mask |= bit;
+                    }
+                }
+                ui.global::<Theme>().set_sans("Noto Sans CJK SC".into());
+                self.using_startup_sans = false;
+            }
+        }
+        if self.using_startup_serif {
+            let current = state.get_current_book();
+            if !current.id.is_empty() && !state.get_selection_mode() {
+                if covers_text(STARTUP_SERIF_BOLD_RANGES, current.title.as_str()) {
+                    if !self.startup_serif_registered {
+                        register_face(
+                            Arc::new(STARTUP_SERIF_BOLD_BYTES),
+                            STARTUP_SERIF_FAMILY,
+                            700.0,
+                        )?;
+                        self.startup_serif_registered = true;
+                    }
+                } else {
+                    let index = 4usize;
+                    let (family, weight, _, bytes) = BUNDLED_FONTS[index];
+                    let bit = 1u16 << index;
+                    if self.registered_mask & bit == 0 {
+                        register_face(Arc::new(bytes), family, weight)?;
+                        self.registered_mask |= bit;
+                    }
+                    ui.global::<Theme>().set_serif("Noto Serif CJK SC".into());
+                    self.using_startup_serif = false;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Register any bundled faces deferred across Library Frame #1 and promote
+    /// startup font families to the complete Noto CJK families without
+    /// re-counting font initialization.
+    pub fn register_deferred_direct(&mut self, ui: &AppWindow) -> Result<()> {
         if !self.deferred_pending {
             return Ok(());
         }
@@ -212,6 +335,14 @@ impl Fonts {
                 register_face(Arc::new(bytes), family, weight)?;
                 self.registered_mask |= bit;
             }
+        }
+        if self.using_startup_sans {
+            ui.global::<Theme>().set_sans("Noto Sans CJK SC".into());
+            self.using_startup_sans = false;
+        }
+        if self.using_startup_serif {
+            ui.global::<Theme>().set_serif("Noto Serif CJK SC".into());
+            self.using_startup_serif = false;
         }
         self.registered = BUNDLED_FONTS.len();
         self.deferred_pending = false;
@@ -230,6 +361,10 @@ impl Fonts {
     }
 
     fn publish_families(&self, ui: &AppWindow) {
+        self.publish_families_named(ui, "Noto Sans CJK SC", "Noto Serif CJK SC");
+    }
+
+    fn publish_families_named(&self, ui: &AppWindow, sans: &str, serif: &str) {
         {
             let mut collection = slint::fontique_010::shared_collection();
             let fallback = collection.family_id(LOCALE_FALLBACK_FAMILY);
@@ -243,14 +378,36 @@ impl Fonts {
                 }
             }
         }
-        ui.global::<Theme>().set_sans("Noto Sans CJK SC".into());
-        ui.global::<Theme>().set_serif("Noto Serif CJK SC".into());
+        ui.global::<Theme>().set_sans(sans.into());
+        ui.global::<Theme>().set_serif(serif.into());
         ui.global::<Theme>().set_numbers("Literata".into());
         crate::FONT_INITIALIZATIONS.fetch_add(1, Ordering::AcqRel);
         #[cfg(feature = "startup-stage-diagnostics")]
         startup_transition(StartupTransition::FontsRegistered);
         aidoku_kindle::reader_timing::mark("fonts_registered");
     }
+}
+
+fn covers_codepoint(ranges: &[(u32, u32)], cp: u32) -> bool {
+    ranges
+        .binary_search_by(|&(start, end)| {
+            if cp < start {
+                std::cmp::Ordering::Greater
+            } else if cp > end {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        })
+        .is_ok()
+}
+
+fn covers_text(ranges: &[(u32, u32)], text: &str) -> bool {
+    text.chars().all(|ch| {
+        ch.is_control()
+            || ch.is_whitespace()
+            || covers_codepoint(ranges, ch as u32)
+    })
 }
 
 fn register_face(bytes: FontBytes, family: &str, weight: f32) -> Result<()> {
@@ -431,5 +588,41 @@ mod tests {
                 ("Noto Serif CJK SC", 900.0),
             ]
         );
+    }
+
+    #[test]
+    fn startup_font_subsets_register_and_verify_codepoint_coverage() {
+        let mut collection = fontique::Collection::new(fontique::CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        for (bytes, family, weight) in [
+            (STARTUP_SANS_REGULAR_BYTES, STARTUP_SANS_FAMILY, 400.0_f32),
+            (STARTUP_SANS_BOLD_BYTES, STARTUP_SANS_FAMILY, 700.0_f32),
+            (STARTUP_SERIF_BOLD_BYTES, STARTUP_SERIF_FAMILY, 700.0_f32),
+        ] {
+            let registered = collection.register_fonts(fontique::Blob::new(Arc::new(bytes)), None);
+            assert!(
+                registered.iter().any(|(id, faces)| {
+                    collection.family_name(*id) == Some(family)
+                        && faces.iter().any(|face| face.weight().value() == weight)
+                }),
+                "Startup subset did not register as {family} weight {weight}"
+            );
+        }
+        assert!(covers_text(
+            STARTUP_SANS_REGULAR_RANGES,
+            "全部 正在阅读 想看 已看完 未分类 书架 1 / 12 进击的巨人 テスト"
+        ));
+        assert!(covers_text(
+            STARTUP_SANS_BOLD_RANGES,
+            "全部 正在阅读 想看 已看完 未分类 书架 继续阅读"
+        ));
+        assert!(covers_text(
+            STARTUP_SERIF_BOLD_RANGES,
+            "海贼王 鬼灭之刃 进击的巨人 One Piece"
+        ));
+        assert!(!covers_text(STARTUP_SANS_REGULAR_RANGES, "测试𠀀😀"));
+        assert!(!covers_text(STARTUP_SERIF_BOLD_RANGES, "测试𠀀😀"));
     }
 }

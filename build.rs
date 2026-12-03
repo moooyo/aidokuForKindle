@@ -10,6 +10,9 @@ const BUNDLED_FONT_FILES: &[&str] = &[
     "Literata-Regular.ttf",
     "Literata-SemiBold.ttf",
     "Literata-Bold.ttf",
+    "StartupSansSC-Regular.otf",
+    "StartupSansSC-Bold.otf",
+    "StartupSerifSC-Bold.otf",
 ];
 
 const NAV_ICON_PATHS: &[&str] = &[
@@ -220,6 +223,41 @@ fn prepare_bundled_fonts(output: &std::path::Path) {
         if fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
             fs::write(target, bytes).expect("Write a generated font payload");
         }
+    }
+
+    let manifest_path = "assets/fonts/startup-subsets-manifest.json";
+    println!("cargo:rerun-if-changed={manifest_path}");
+    let manifest_raw = fs::read_to_string(manifest_path)
+        .expect("Read startup font subsets manifest");
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_raw)
+        .expect("Parse startup font subsets manifest");
+    let fonts = manifest["fonts"]
+        .as_array()
+        .expect("Startup font subsets manifest must contain a fonts array");
+    let mut coverage = String::new();
+    for (file, const_name) in [
+        ("StartupSansSC-Regular.otf.gz", "STARTUP_SANS_REGULAR_RANGES"),
+        ("StartupSansSC-Bold.otf.gz", "STARTUP_SANS_BOLD_RANGES"),
+        ("StartupSerifSC-Bold.otf.gz", "STARTUP_SERIF_BOLD_RANGES"),
+    ] {
+        let entry = fonts
+            .iter()
+            .find(|item| item["file"].as_str() == Some(file))
+            .unwrap_or_else(|| panic!("Missing {file} in {manifest_path}"));
+        let ranges = entry["ranges"]
+            .as_array()
+            .unwrap_or_else(|| panic!("Missing ranges for {file}"));
+        coverage.push_str(&format!("const {const_name}: &[(u32, u32)] = &[\n"));
+        for pair in ranges {
+            let start = pair[0].as_u64().expect("Range start") as u32;
+            let end = pair[1].as_u64().expect("Range end") as u32;
+            coverage.push_str(&format!("    ({start:#x}, {end:#x}),\n"));
+        }
+        coverage.push_str("];\n");
+    }
+    let coverage_path = output.join("startup_font_coverage.rs");
+    if fs::read(&coverage_path).ok().as_deref() != Some(coverage.as_bytes()) {
+        fs::write(&coverage_path, coverage).expect("Write generated startup font coverage");
     }
 }
 

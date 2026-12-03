@@ -827,7 +827,7 @@ fn run(arguments: Arguments) -> Result<()> {
                 if !startup.borrow().fonts_registered() {
                     Fonts::register_bootstrap(&ui)?;
                 } else {
-                    startup.borrow_mut().finish_deferred_fonts();
+                    startup.borrow_mut().finish_deferred_fonts(&ui);
                 }
                 bootstrap_presentation::configure_startup(&ui, &startup_data_dir, arguments.demo)?;
                 false
@@ -839,7 +839,7 @@ fn run(arguments: Arguments) -> Result<()> {
                 if !startup.borrow().fonts_registered() {
                     let _ = Fonts::register_bootstrap(&ui);
                 } else {
-                    startup.borrow_mut().finish_deferred_fonts();
+                    startup.borrow_mut().finish_deferred_fonts(&ui);
                 }
                 bootstrap_presentation::configure_startup(&ui, &startup_data_dir, arguments.demo)?;
                 if let Some(app) = app.borrow().as_ref() {

@@ -1066,6 +1066,59 @@ exec 3<>"$LOCK_DIR/power-events"; EVENT_FD_OPEN=1
 start_observer
 printf '%s\n' "$NONCE" >"$LOCK_DIR/nonce"
 printf '%s\n' 0 >"$LOCK_DIR/epoch"
+prepare_var_local_app_cache() {
+    # Optional read-only executable mirror on Kindle's native /var/local ext3
+    # partition to avoid 18 MB/s FUSE demand-paging overhead on /mnt/us.
+    # User data remains in $DATA_DIR (/mnt/us/aidoku/data). Requires >= 200 MiB
+    # free on /var/local before syncing and falls back cleanly on any failure.
+    case "${AIDOKU_VAR_LOCAL_CACHE:-1}" in 0|off|false|no) return 0 ;; esac
+    case "$APP_DIR" in /mnt/us/*) ;; *) return 0 ;; esac
+    [ -d /var/local ] && [ ! -L /var/local ] && [ -w /var/local ] || return 0
+    cache_stat=$(LC_ALL=C stat -c '%d:%s:%Y' /mnt/us /var/local "$APP_DIR/aidoku" "$APP_DIR/aidoku-startup-portrait" 2>/dev/null) || return 0
+    set -- $cache_stat
+    [ "$#" -eq 4 ] || return 0
+    us_dev=${1%%:*}; vl_dev=${2%%:*}
+    aidoku_meta=${3#*:}; aidoku_sz=${aidoku_meta%%:*}; aidoku_mt=${aidoku_meta#*:}
+    port_meta=${4#*:}; port_sz=${port_meta%%:*}; port_mt=${port_meta#*:}
+    # FAT32 (/mnt/base-us) stores 2-second mtime granularity; quantize mtime/2 so
+    # in-RAM odd timestamps match on-disk even timestamps after drop_caches/reboot.
+    case "$aidoku_sz:$aidoku_mt:$port_sz:$port_mt" in *[!0-9:]*) return 0 ;; esac
+    src_stamp="$aidoku_sz:$((aidoku_mt / 2))|$port_sz:$((port_mt / 2))"
+    [ -n "$us_dev" ] && [ -n "$vl_dev" ] && [ "$us_dev" != "$vl_dev" ] || return 0
+    cache_root=/var/local/aidoku-app-cache
+    [ ! -L "$cache_root" ] || return 0
+    if [ -d "$cache_root/app" ] && [ ! -L "$cache_root/app" ] &&
+        [ -x "$cache_root/app/aidoku" ] && [ -f "$cache_root/stamp" ] && [ ! -L "$cache_root/stamp" ]; then
+        cached_stamp=''
+        IFS= read -r cached_stamp <"$cache_root/stamp" 2>/dev/null || :
+        if [ "$cached_stamp" = "$src_stamp" ]; then
+            APP_DIR=$cache_root/app
+            return 0
+        fi
+    fi
+    vl_avail_kb=$(df -k /var/local 2>/dev/null | awk 'NR==2{print $4}') || vl_avail_kb=0
+    case "$vl_avail_kb" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$vl_avail_kb" -ge 204800 ] || return 0
+    mkdir -p "$cache_root" 2>/dev/null || return 0
+    chmod 700 "$cache_root" 2>/dev/null || :
+    pending_dir=$cache_root/app.pending.$ROOT_PID
+    pending_stamp=$cache_root/stamp.pending.$ROOT_PID
+    rm -rf "$pending_dir" "$pending_stamp" 2>/dev/null || :
+    if mkdir -p "$pending_dir" && cp -a "$APP_DIR/." "$pending_dir/" &&
+        chmod 755 "$pending_dir/aidoku" 2>/dev/null &&
+        printf '%s\n' "$src_stamp" >"$pending_stamp"; then
+        rm -rf "$cache_root/app.old" 2>/dev/null || :
+        if [ -d "$cache_root/app" ]; then mv "$cache_root/app" "$cache_root/app.old" 2>/dev/null || :; fi
+        if mv "$pending_dir" "$cache_root/app" && mv "$pending_stamp" "$cache_root/stamp"; then
+            rm -rf "$cache_root/app.old" 2>/dev/null || :
+            APP_DIR=$cache_root/app
+            return 0
+        fi
+    fi
+    rm -rf "$pending_dir" "$pending_stamp" 2>/dev/null || :
+    return 0
+}
+prepare_var_local_app_cache
 start_application 0
 
 while IFS= read -r event <&3; do

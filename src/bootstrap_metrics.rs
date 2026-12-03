@@ -134,7 +134,7 @@ pub fn observe(
             // non-Library bundled faces now while the panel runs its GC16 refresh
             // so every face is ready before the initial input barrier opens.
             if let Some(startup) = startup.upgrade() {
-                startup.borrow_mut().finish_deferred_fonts();
+                startup.borrow_mut().finish_deferred_fonts(&ui);
             }
             if let Some(app) = application.upgrade().and_then(|slot| slot.borrow().clone()) {
                 app.borrow().finish_startup_maintenance();
