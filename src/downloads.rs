@@ -188,6 +188,15 @@ impl Drop for ActivityGuard {
     }
 }
 
+struct DeferredSpawn {
+    data_dir: PathBuf,
+    database_path: PathBuf,
+    options: DownloadOptions,
+    database_startup: DatabaseStartup,
+    receiver: Receiver<Command>,
+    events_sender: Sender<DownloadEvent>,
+}
+
 /// The controller is the only owner of the queue's SQLite connection. At most
 /// two page fetches run concurrently, and every raw image comes from shared cache.
 pub struct DownloadWorker {
@@ -198,6 +207,7 @@ pub struct DownloadWorker {
     stopped: Arc<(Mutex<bool>, Condvar)>,
     terminal_error: Arc<Mutex<Option<String>>>,
     join_handle: Mutex<Option<JoinHandle<()>>>,
+    deferred_spawn: Mutex<Option<DeferredSpawn>>,
     suspend: Arc<SuspendState>,
 }
 
@@ -305,104 +315,53 @@ impl DownloadWorker {
         );
         let (commands, receiver) = mpsc::channel();
         let (events_sender, events) = mpsc::channel();
-        let (mut startup_sender, startup_receiver) = if deferred {
-            (None, None)
-        } else {
-            let (tx, rx) = mpsc::channel::<Result<()>>();
-            (Some(tx), Some(rx))
-        };
         let controls = Arc::new(Mutex::new(HashMap::new()));
         let stopping = Arc::new(AtomicBool::new(false));
         let stopped = Arc::new((Mutex::new(false), Condvar::new()));
         let terminal_error = Arc::new(Mutex::new(None));
         let suspend = Arc::new(SuspendState::new(suspended));
-        let thread_controls = controls.clone();
-        let thread_stopping = stopping.clone();
-        let thread_stopped = stopped.clone();
-        let thread_terminal_error = terminal_error.clone();
-        let thread_suspend = suspend.clone();
-        let join_handle = thread::Builder::new()
-            .name("aidoku-downloads".into())
-            .spawn(move || {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let initial_command = if deferred {
-                        // Stay completely dormant until attachment or lifecycle sends
-                        // the first command so the 2-core Kindle CPU is uncontested
-                        // during App::prepare(), window setup, and toolbar probing.
-                        match receiver.recv() {
-                            Ok(Command::Stop) | Err(_) => return Ok(()),
-                            Ok(cmd) => {
-                                if thread_stopping.load(Ordering::Acquire) {
-                                    return Ok(());
-                                }
-                                Some(cmd)
-                            }
-                        }
-                    } else {
-                        None
-                    };
-                    let store = match database_startup {
-                        DatabaseStartup::Initialize => Store::open(&database_path),
-                        DatabaseStartup::Existing => Store::open_existing_for_write(&database_path),
-                    }
-                    .context("Open the download database connection")?;
-                    let cache = if deferred {
-                        CacheManager::open_startup(&data_dir)
-                    } else {
-                        CacheManager::open(&data_dir)
-                    }
-                    .context("Open the shared download image cache")?;
-                    *thread_suspend
-                        .owned
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = store
-                        .suspended_download_ids()
-                        .context("Load persisted download suspension ownership")?;
-                    // This is the only success acknowledgement. No schema,
-                    // cache, or persisted ownership initialization follows it.
-                    if let Some(sender) = startup_sender.take() {
-                        sender
-                            .send(Ok(()))
-                            .map_err(|_| anyhow!("The download startup receiver is unavailable"))?;
-                    }
-                    worker_loop(
-                        &data_dir,
-                        &store,
-                        &cache,
-                        &receiver,
-                        &events_sender,
-                        &thread_controls,
-                        &thread_stopping,
-                        &thread_suspend,
-                        options,
-                        initial_command,
-                    )
-                }))
-                .unwrap_or_else(|_| Err(anyhow!("The download worker panicked")));
-                if let Err(error) = outcome {
-                    let cause = format!("{error:#}");
-                    *thread_terminal_error
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cause.clone());
-                    if let Some(sender) = startup_sender.take() {
-                        let _ = sender.send(Err(error));
-                    }
-                    eprintln!("aidoku: download worker failed: {cause}");
-                    let _ = events_sender.send(DownloadEvent::Error(cause));
-                }
-                // All fetch guards and the controller's Store have been dropped.
-                let (finished, changed) = &*thread_stopped;
-                *finished
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-                changed.notify_all();
-            })
-            .context("Start the download worker")?;
-        let join_handle = if let Some(startup) = startup_receiver {
-            await_worker_startup(startup, join_handle)?
-        } else {
-            join_handle
-        };
+        if deferred {
+            // Do not spawn the OS thread or fault download/network code until
+            // Frame #1 submits (`activate_deferred`) or an explicit queue or
+            // lifecycle barrier command arrives.
+            return Ok(Self {
+                commands,
+                events,
+                controls,
+                stopping,
+                stopped,
+                terminal_error,
+                join_handle: Mutex::new(None),
+                deferred_spawn: Mutex::new(Some(DeferredSpawn {
+                    data_dir,
+                    database_path,
+                    options,
+                    database_startup,
+                    receiver,
+                    events_sender,
+                })),
+                suspend,
+            });
+        }
+        let (startup_sender, startup_receiver) = mpsc::channel::<Result<()>>();
+        let join_handle = spawn_worker_thread(
+            DeferredSpawn {
+                data_dir,
+                database_path,
+                options,
+                database_startup,
+                receiver,
+                events_sender,
+            },
+            Some(startup_sender),
+            false,
+            controls.clone(),
+            stopping.clone(),
+            stopped.clone(),
+            terminal_error.clone(),
+            suspend.clone(),
+        )?;
+        let join_handle = await_worker_startup(startup_receiver, join_handle)?;
         Ok(Self {
             commands,
             events,
@@ -411,8 +370,50 @@ impl DownloadWorker {
             stopped,
             terminal_error,
             join_handle: Mutex::new(Some(join_handle)),
+            deferred_spawn: Mutex::new(None),
             suspend,
         })
+    }
+
+    /// Start the deferred download worker thread after Frame #1 has submitted.
+    pub(crate) fn activate_deferred(&self) {
+        if self.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = self.ensure_started();
+    }
+
+    fn ensure_started(&self) -> Result<()> {
+        let mut guard = self
+            .deferred_spawn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(config) = guard.take() else {
+            return Ok(());
+        };
+        if self.stopping.load(Ordering::Acquire) {
+            let (finished, changed) = &*self.stopped;
+            *finished
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            changed.notify_all();
+            return Ok(());
+        }
+        let handle = spawn_worker_thread(
+            config,
+            None,
+            true,
+            self.controls.clone(),
+            self.stopping.clone(),
+            self.stopped.clone(),
+            self.terminal_error.clone(),
+            self.suspend.clone(),
+        )?;
+        *self
+            .join_handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
+        Ok(())
     }
 
     pub fn enqueue(&self, book: &Book, chapter: &Chapter) -> Result<()> {
@@ -505,7 +506,7 @@ impl DownloadWorker {
     /// pixels and a rotation-independent bounding square, without upscaling.
     pub fn set_processing_viewport(&self, width: u32, height: u32) -> Result<()> {
         processing::validate_viewport((width, height))?;
-        self.send(Command::ProcessingViewport(width, height))
+        self.send_without_spawning(Command::ProcessingViewport(width, height))
     }
 
     pub fn pause(&self, chapter_id: &str) -> Result<()> {
@@ -620,7 +621,7 @@ impl DownloadWorker {
             .transition
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.send(Command::ResumeOwned {
+        self.send_without_spawning(Command::ResumeOwned {
             epoch: self.suspend.epoch.load(Ordering::Acquire),
             network_ready,
         })?;
@@ -646,6 +647,19 @@ impl DownloadWorker {
 
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::Release);
+        let unspawned = self
+            .deferred_spawn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if unspawned.is_some() {
+            let (finished, changed) = &*self.stopped;
+            *finished
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            changed.notify_all();
+            return;
+        }
         let _ = self.commands.send(Command::Stop);
     }
 
@@ -704,6 +718,15 @@ impl DownloadWorker {
             !self.stopping.load(Ordering::Acquire),
             "The download worker is shutting down"
         );
+        self.ensure_started()?;
+        self.send_without_spawning(command)
+    }
+
+    fn send_without_spawning(&self, command: Command) -> Result<()> {
+        ensure!(
+            !self.stopping.load(Ordering::Acquire),
+            "The download worker is shutting down"
+        );
         self.commands.send(command).map_err(|_| {
             let cause = self
                 .terminal_error
@@ -715,6 +738,102 @@ impl DownloadWorker {
             }
         })
     }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn spawn_worker_thread(
+    config: DeferredSpawn,
+    mut startup_sender: Option<Sender<Result<()>>>,
+    deferred: bool,
+    thread_controls: Controls,
+    thread_stopping: Arc<AtomicBool>,
+    thread_stopped: Arc<(Mutex<bool>, Condvar)>,
+    thread_terminal_error: Arc<Mutex<Option<String>>>,
+    thread_suspend: Arc<SuspendState>,
+) -> Result<JoinHandle<()>> {
+    let DeferredSpawn {
+        data_dir,
+        database_path,
+        options,
+        database_startup,
+        receiver,
+        events_sender,
+    } = config;
+    thread::Builder::new()
+        .name("aidoku-downloads".into())
+        .spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let initial_command = if deferred {
+                    match receiver.recv() {
+                        Ok(Command::Stop) | Err(_) => return Ok(()),
+                        Ok(cmd) => {
+                            if thread_stopping.load(Ordering::Acquire) {
+                                return Ok(());
+                            }
+                            Some(cmd)
+                        }
+                    }
+                } else {
+                    None
+                };
+                let store = match database_startup {
+                    DatabaseStartup::Initialize => Store::open(&database_path),
+                    DatabaseStartup::Existing => Store::open_existing_for_write(&database_path),
+                }
+                .context("Open the download database connection")?;
+                let cache = if deferred {
+                    CacheManager::open_startup(&data_dir)
+                } else {
+                    CacheManager::open(&data_dir)
+                }
+                .context("Open the shared download image cache")?;
+                *thread_suspend
+                    .owned
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = store
+                    .suspended_download_ids()
+                    .context("Load persisted download suspension ownership")?;
+                // This is the only success acknowledgement. No schema,
+                // cache, or persisted ownership initialization follows it.
+                if let Some(sender) = startup_sender.take() {
+                    sender
+                        .send(Ok(()))
+                        .map_err(|_| anyhow!("The download startup receiver is unavailable"))?;
+                }
+                worker_loop(
+                    &data_dir,
+                    &store,
+                    &cache,
+                    &receiver,
+                    &events_sender,
+                    &thread_controls,
+                    &thread_stopping,
+                    &thread_suspend,
+                    options,
+                    initial_command,
+                )
+            }))
+            .unwrap_or_else(|_| Err(anyhow!("The download worker panicked")));
+            if let Err(error) = outcome {
+                let cause = format!("{error:#}");
+                *thread_terminal_error
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(cause.clone());
+                if let Some(sender) = startup_sender.take() {
+                    let _ = sender.send(Err(error));
+                }
+                eprintln!("aidoku: download worker failed: {cause}");
+                let _ = events_sender.send(DownloadEvent::Error(cause));
+            }
+            // All fetch guards and the controller's Store have been dropped.
+            let (finished, changed) = &*thread_stopped;
+            *finished
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            changed.notify_all();
+        })
+        .context("Start the download worker")
 }
 
 impl Drop for DownloadWorker {
@@ -3246,6 +3365,7 @@ mod tests {
                 stopped,
                 terminal_error,
                 join_handle: Mutex::new(Some(join_handle)),
+                deferred_spawn: Mutex::new(None),
                 suspend,
             },
             observed,

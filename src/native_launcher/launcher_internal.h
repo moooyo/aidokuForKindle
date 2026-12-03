@@ -34,6 +34,8 @@ struct launcher_state {
     char lock_dir[PATH_MAX];
     char framebuffer[PATH_MAX];
     char profile[32];
+    char cache_root[PATH_MAX];
+    char cache_stamp[192];
 
     char catalog_helper[PATH_MAX];
     char catalog_sha256[65];
@@ -52,6 +54,7 @@ struct launcher_state {
     pid_t observer_pid;
     pid_t wake_pid;
     pid_t redraw_pid;
+    pid_t prefetch_pid;
     pid_t statusbar_probe_pid;
     int statusbar_probe_fd;
 
@@ -133,8 +136,10 @@ bool read_record_line(const struct launcher_state *st, const char *name, char *b
 bool matches_record(const struct launcher_state *st, const char *name, const char *expected);
 void unlink_lock_record(const struct launcher_state *st, const char *name);
 
-/* /var/local ext3 mirror */
+/* /var/local ext3 mirror & cold-start hot-page prefetcher */
 bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed);
+void start_hot_pages_prefetch(struct launcher_state *st);
+void reap_hot_pages_prefetch(struct launcher_state *st, bool force_kill);
 
 /* Startup portrait mode check & bounded native reader */
 bool startup_portrait_native_enabled(const struct launcher_state *st);

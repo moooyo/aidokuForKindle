@@ -1,11 +1,8 @@
 //! Runtime interface translations shared by Rust projections and Slint labels.
 
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicU8, Ordering},
-};
+use std::sync::atomic::{AtomicU8, Ordering};
 
-use serde_json::{Map, Value};
+include!(concat!(env!("OUT_DIR"), "/i18n_tables.rs"));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -48,47 +45,28 @@ impl Language {
 
 static LANGUAGE: AtomicU8 = AtomicU8::new(Language::SimplifiedChinese as u8);
 
-fn catalog(language: Language) -> &'static Map<String, Value> {
-    static SIMPLIFIED: OnceLock<Map<String, Value>> = OnceLock::new();
-    static TRADITIONAL: OnceLock<Map<String, Value>> = OnceLock::new();
-    static ENGLISH: OnceLock<Map<String, Value>> = OnceLock::new();
-    static JAPANESE: OnceLock<Map<String, Value>> = OnceLock::new();
+fn catalog(language: Language) -> &'static [(&'static str, &'static str)] {
     match language {
-        Language::SimplifiedChinese => SIMPLIFIED.get_or_init(|| {
-            serde_json::from_str(include_str!("../assets/i18n/zh-CN.json"))
-                .expect("Bundled Simplified Chinese translations")
-        }),
-        Language::TraditionalChinese => TRADITIONAL.get_or_init(|| {
-            serde_json::from_str(include_str!("../assets/i18n/zh-TW.json"))
-                .expect("Bundled Traditional Chinese translations")
-        }),
-        Language::English => ENGLISH.get_or_init(|| {
-            serde_json::from_str(include_str!("../assets/i18n/en.json"))
-                .expect("Bundled English translations")
-        }),
-        Language::Japanese => JAPANESE.get_or_init(|| {
-            serde_json::from_str(include_str!("../assets/i18n/ja.json"))
-                .expect("Bundled Japanese translations")
-        }),
+        Language::SimplifiedChinese => CATALOG_ZH_CN,
+        Language::TraditionalChinese => CATALOG_ZH_TW,
+        Language::English => CATALOG_EN,
+        Language::Japanese => CATALOG_JA,
     }
 }
 
+fn catalog_get(table: &'static [(&'static str, &'static str)], key: &str) -> Option<&'static str> {
+    table
+        .binary_search_by_key(&key, |&(k, _)| k)
+        .ok()
+        .map(|index| table[index].1)
+}
+
 fn lookup(language: Language, key: &str) -> Option<&'static str> {
-    catalog(language)
-        .get(key)
-        .and_then(Value::as_str)
-        .or_else(|| {
-            (language != Language::English)
-                .then(|| catalog(Language::English).get(key).and_then(Value::as_str))
-                .flatten()
-        })
+    catalog_get(catalog(language), key)
+        .or_else(|| (language != Language::English).then(|| catalog_get(CATALOG_EN, key)).flatten())
         .or_else(|| {
             (language != Language::SimplifiedChinese)
-                .then(|| {
-                    catalog(Language::SimplifiedChinese)
-                        .get(key)
-                        .and_then(Value::as_str)
-                })
+                .then(|| catalog_get(CATALOG_ZH_CN, key))
                 .flatten()
         })
 }
@@ -156,13 +134,13 @@ mod tests {
             ("zh-TW", catalog(Language::TraditionalChinese)),
             ("ja", catalog(Language::Japanese)),
         ] {
-            for (key, translated) in translations {
-                let Some(original) = simplified.get(key).and_then(Value::as_str) else {
+            for &(key, translated) in translations {
+                let Some(original) = catalog_get(simplified, key) else {
                     continue;
                 };
                 assert_eq!(
                     placeholders(original),
-                    placeholders(translated.as_str().expect("Translation must be text")),
+                    placeholders(translated),
                     "Placeholder mismatch for {locale}/{key}"
                 );
             }
@@ -177,9 +155,9 @@ mod tests {
             ("zh-TW", catalog(Language::TraditionalChinese)),
             ("ja", catalog(Language::Japanese)),
         ] {
-            for key in simplified.keys() {
+            for &(key, _) in simplified {
                 assert!(
-                    translations.get(key).and_then(Value::as_str).is_some(),
+                    catalog_get(translations, key).is_some(),
                     "Missing translation for {locale}/{key}"
                 );
             }

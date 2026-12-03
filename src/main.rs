@@ -3,6 +3,7 @@ mod bootstrap_lifecycle;
 mod bootstrap_metrics;
 mod bootstrap_presentation;
 mod bootstrap_startup;
+mod hot_pages;
 mod sleep_cover_protocol;
 mod sleep_cover_runtime;
 

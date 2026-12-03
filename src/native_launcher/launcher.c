@@ -170,6 +170,7 @@ static void cleanup_and_exit(struct launcher_state *st, int status) {
     snprintf(st->app_phase, sizeof(st->app_phase), "closing");
 
     stop_display_preprobes(st);
+    reap_hot_pages_prefetch(st, true);
     stop_native_read(st);
     stop_redraw(st);
     stop_ack(st);
@@ -752,6 +753,7 @@ static void handle_event_line(struct launcher_state *st, char *line) {
         st->exit_redraw = false;
         cleanup_and_exit(st, 143);
     } else if (strncmp(line, "app-started ", 12) == 0) {
+        reap_hot_pages_prefetch(st, false);
         char *t[6];
         if (split_ws(line, t, 6) != 4) return;
         uint64_t gen = 0;
@@ -983,11 +985,13 @@ static void worker_main(struct launcher_state *st) {
     start_observer(st);
     (void)write_record_direct(st, "nonce", st->nonce);
     (void)write_record_direct(st, "epoch", "0");
+    start_hot_pages_prefetch(st);
     start_application(st, false);
 
     char line_buf[2048];
     size_t line_used = 0;
     for (;;) {
+        reap_hot_pages_prefetch(st, false);
         tick_timers(st);
         int timeout_ms = (st->ack_active || st->resume_active) ? 100 : -1;
         struct pollfd fds[2] = {

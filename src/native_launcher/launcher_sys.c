@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -449,6 +450,8 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
                     cached[--clen] = '\0';
                 if (strcmp(cached, src_stamp) == 0) {
                     snprintf(st->app_dir, sizeof(st->app_dir), "%s", cache_app);
+                    snprintf(st->cache_root, sizeof(st->cache_root), "%s", cache_root);
+                    snprintf(st->cache_stamp, sizeof(st->cache_stamp), "%s", src_stamp);
                     return true;
                 }
             }
@@ -529,6 +532,8 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
     if (rename(pending_dir, cache_app) == 0 && rename(pending_stamp, cache_stamp) == 0) {
         remove_tree_shallow(old_dir);
         snprintf(st->app_dir, sizeof(st->app_dir), "%s", cache_app);
+        snprintf(st->cache_root, sizeof(st->cache_root), "%s", cache_root);
+        snprintf(st->cache_stamp, sizeof(st->cache_stamp), "%s", src_stamp);
         if (reexec_needed && has_launcher) {
             char self_exe[PATH_MAX];
             ssize_t sl = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
@@ -543,6 +548,206 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
     remove_tree_shallow(pending_dir);
     unlink(pending_stamp);
     return false;
+}
+
+/* ---- Self-learning mincore(2) cold-start hot-page prefetcher ---- */
+
+#define HOT_PAGES_MAX_RANGES 256
+#define HOT_PAGES_MAX_TOTAL_BYTES (12ULL * 1024ULL * 1024ULL)
+
+struct hot_range {
+    uint64_t off;
+    uint64_t len;
+};
+
+static bool parse_hex_u64_strict(const char *s, size_t len, uint64_t *out) {
+    if (len == 0 || len > 16) return false;
+    uint64_t v = 0;
+    for (size_t i = 0; i < len; ++i) {
+        char c = s[i];
+        uint64_t d;
+        if (c >= '0' && c <= '9') d = (uint64_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uint64_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (uint64_t)(c - 'A' + 10);
+        else return false;
+        v = (v << 4) | d;
+    }
+    *out = v;
+    return true;
+}
+
+static bool sample_pages_resident(int fd, uint64_t file_size,
+                                  const struct hot_range *ranges, size_t count) {
+    if (count == 0) return true;
+    size_t indices[4] = {0, count / 3, (2 * count) / 3, count - 1};
+    for (int i = 0; i < 4; ++i) {
+        uint64_t page_off = ranges[indices[i]].off & ~4095ULL;
+        if (page_off >= file_size) continue;
+        size_t map_len = (file_size - page_off < 4096ULL) ? (size_t)(file_size - page_off) : 4096U;
+        void *m = mmap(NULL, map_len, PROT_READ, MAP_SHARED, fd, (off_t)page_off);
+        if (m == MAP_FAILED) return false;
+        unsigned char vec = 0;
+        int rc = mincore(m, map_len, &vec);
+        munmap(m, map_len);
+        if (rc != 0 || !(vec & 1)) return false;
+    }
+    return true;
+}
+
+void start_hot_pages_prefetch(struct launcher_state *st) {
+    unsetenv("AIDOKU_HOT_PAGES_PATH");
+    unsetenv("AIDOKU_HOT_PAGES_STAMP");
+    unsetenv("AIDOKU_HOT_PAGES_UPGRADE_ONLY");
+
+    const char *toggle = getenv("AIDOKU_HOT_PAGES_PREFETCH");
+    if (toggle && (strcmp(toggle, "0") == 0 || strcmp(toggle, "off") == 0 ||
+                   strcmp(toggle, "false") == 0 || strcmp(toggle, "no") == 0))
+        return;
+    if (!st->cache_root[0] || !st->cache_stamp[0]) return;
+
+    char hot_path[PATH_MAX], aidoku_path[PATH_MAX];
+    if (!join_path(hot_path, st->cache_root, "hot-pages.v1") ||
+        !join_path(aidoku_path, st->app_dir, "aidoku"))
+        return;
+
+    struct stat ast;
+    if (stat(aidoku_path, &ast) != 0 || !S_ISREG(ast.st_mode) || ast.st_size <= 0)
+        return;
+    uint64_t aidoku_size = (uint64_t)ast.st_size;
+
+    struct hot_range ranges[HOT_PAGES_MAX_RANGES];
+    size_t range_count = 0;
+    bool valid = false;
+    bool has_cont = false;
+
+    int hfd = open(hot_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (hfd >= 0) {
+        struct stat hst;
+        if (fstat(hfd, &hst) == 0 && S_ISREG(hst.st_mode) && hst.st_size > 0 && hst.st_size <= 16384) {
+            char buf[16385];
+            size_t len = 0;
+            if (read_all_bounded(hfd, buf, sizeof(buf) - 1, &len)) {
+                buf[len] = '\0';
+                char *nl = strchr(buf, '\n');
+                if (nl) {
+                    *nl = '\0';
+                    /* Header: "v1 <stamp> <size> <0|1>" */
+                    if (strncmp(buf, "v1 ", 3) == 0) {
+                        char *p_stamp = buf + 3;
+                        char *sp1 = strchr(p_stamp, ' ');
+                        if (sp1) {
+                            *sp1 = '\0';
+                            char *p_size = sp1 + 1;
+                            char *sp2 = strchr(p_size, ' ');
+                            if (sp2) {
+                                *sp2 = '\0';
+                                char *p_cont = sp2 + 1;
+                                uint64_t parsed_size = 0;
+                                if (strcmp(p_stamp, st->cache_stamp) == 0 &&
+                                    parse_u64_strict(p_size, strlen(p_size), &parsed_size) &&
+                                    parsed_size == aidoku_size &&
+                                    (strcmp(p_cont, "0") == 0 || strcmp(p_cont, "1") == 0)) {
+                                    has_cont = (p_cont[0] == '1');
+                                    bool ok = true;
+                                    uint64_t total_bytes = 0;
+                                    char *cur = nl + 1;
+                                    while (*cur) {
+                                        char *line_end = strchr(cur, '\n');
+                                        if (line_end) *line_end = '\0';
+                                        if (*cur != '\0') {
+                                            if (range_count >= HOT_PAGES_MAX_RANGES) { ok = false; break; }
+                                            char *sep = strchr(cur, ' ');
+                                            uint64_t roff = 0, rlen = 0;
+                                            if (!sep ||
+                                                !parse_hex_u64_strict(cur, (size_t)(sep - cur), &roff) ||
+                                                !parse_hex_u64_strict(sep + 1, strlen(sep + 1), &rlen) ||
+                                                rlen == 0 || roff >= aidoku_size ||
+                                                rlen > aidoku_size - roff ||
+                                                rlen > HOT_PAGES_MAX_TOTAL_BYTES - total_bytes) {
+                                                ok = false;
+                                                break;
+                                            }
+                                            ranges[range_count].off = roff;
+                                            ranges[range_count].len = rlen;
+                                            range_count++;
+                                            total_bytes += rlen;
+                                        }
+                                        if (!line_end) break;
+                                        cur = line_end + 1;
+                                    }
+                                    valid = ok && (range_count > 0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        close(hfd);
+    }
+
+    if (!valid) {
+        setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
+        setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
+        return;
+    }
+    if (!has_cont) {
+        setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
+        setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
+        setenv("AIDOKU_HOT_PAGES_UPGRADE_ONLY", "1", 1);
+    }
+
+    int afd = open(aidoku_path, O_RDONLY | O_CLOEXEC);
+    if (afd < 0) return;
+
+    /* Skip prefetch completely on warm starts where hot pages are already in RAM. */
+    if (sample_pages_resident(afd, aidoku_size, ranges, range_count)) {
+        close(afd);
+        return;
+    }
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (st->event_fd >= 0) close(st->event_fd);
+        if (st->lock_fd >= 0) close(st->lock_fd);
+        if (st->sig_pipe[0] >= 0) close(st->sig_pipe[0]);
+        if (st->sig_pipe[1] >= 0) close(st->sig_pipe[1]);
+        const size_t bufsz = 256U * 1024U;
+        char *buf = malloc(bufsz);
+        if (buf) {
+            for (size_t i = 0; i < range_count; ++i) {
+                uint64_t off = ranges[i].off;
+                uint64_t rem = ranges[i].len;
+                while (rem > 0) {
+                    size_t chunk = (rem > bufsz) ? bufsz : (size_t)rem;
+                    ssize_t n = pread(afd, buf, chunk, (off_t)off);
+                    if (n < 0 && errno == EINTR) continue;
+                    if (n <= 0) break;
+                    off += (uint64_t)n;
+                    rem -= (uint64_t)n;
+                }
+            }
+            free(buf);
+        }
+        close(afd);
+        _exit(0);
+    }
+    close(afd);
+    if (pid > 0) st->prefetch_pid = pid;
+}
+
+void reap_hot_pages_prefetch(struct launcher_state *st, bool force_kill) {
+    if (st->prefetch_pid <= 1) return;
+    int status = 0;
+    if (!force_kill) {
+        pid_t r = waitpid(st->prefetch_pid, &status, WNOHANG);
+        if (r == st->prefetch_pid || (r < 0 && errno == ECHILD))
+            st->prefetch_pid = 0;
+        return;
+    }
+    (void)kill(st->prefetch_pid, SIGKILL);
+    while (waitpid(st->prefetch_pid, &status, 0) < 0 && errno == EINTR) {}
+    st->prefetch_pid = 0;
 }
 
 /* ---- Startup portrait option check ---- */

@@ -2033,7 +2033,26 @@ fn native_status(preferences: &Preferences) -> DeviceStatus {
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
 fn native_time() -> String {
-    chrono::Local::now().format("%H:%M").to_string()
+    format_unix_local_hhmm().unwrap_or_else(|| "00:00".to_string())
+}
+
+#[cfg(any(test, all(feature = "kindle", target_os = "linux")))]
+#[cfg(unix)]
+fn format_unix_local_hhmm() -> Option<String> {
+    let mut now: libc::time_t = 0;
+    // SAFETY: passing a valid stack pointer to time(2).
+    if unsafe { libc::time(&mut now) } == -1 {
+        return None;
+    }
+    let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: `now` is initialized and `tm` points to valid stack storage.
+    let ptr = unsafe { libc::localtime_r(&now, tm.as_mut_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: localtime_r returned non-null, initializing `tm`.
+    let tm = unsafe { tm.assume_init() };
+    Some(format!("{:02}:{:02}", tm.tm_hour.clamp(0, 23), tm.tm_min.clamp(0, 59)))
 }
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
@@ -2596,5 +2615,17 @@ mod tests {
         assert!(!DeviceProfile::Scribe3NoFrontlight.has_warmth());
         assert!(DeviceProfile::Scribe3NoFrontlight.has_orientation());
         assert!(!DeviceProfile::Pw5.has_orientation());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_local_hhmm_matches_chrono_format() {
+        let before = chrono::Local::now().format("%H:%M").to_string();
+        let actual = format_unix_local_hhmm().expect("localtime_r should succeed");
+        let after = chrono::Local::now().format("%H:%M").to_string();
+        assert!(
+            actual == before || actual == after,
+            "expected {before} or {after}, got {actual}"
+        );
     }
 }

@@ -339,7 +339,7 @@ impl Startup {
         let include_serif_bold = self
             .prepared
             .as_ref()
-            .is_none_or(PreparedApp::has_continuation_book);
+            .is_some_and(PreparedApp::has_continuation_book);
         self.fonts.register_library_direct(ui, include_serif_bold)?;
         self.fonts_registered = true;
         // Preallocate the retained Frame #1 buffer while the background SQLite

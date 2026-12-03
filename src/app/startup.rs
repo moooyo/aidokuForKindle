@@ -282,6 +282,7 @@ impl App {
     /// Run deferred startup cache reconciliation, backup/log directory setup,
     /// and budget pruning once Library Frame #1 has been handed off to EPDC.
     pub fn finish_startup_maintenance(&self) {
+        self.downloads.activate_deferred();
         self.data_management.finish_startup_maintenance();
         if let Err(error) = self.disk_cache.finish_startup_maintenance() {
             eprintln!("aidoku: deferred cache maintenance failed: {error:#}");
