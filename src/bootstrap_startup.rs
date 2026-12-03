@@ -278,6 +278,15 @@ impl Startup {
         }
     }
 
+    fn drain_ready_events(&mut self) -> Result<()> {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(event) => self.accept_event(event)?,
+                Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+    }
+
     pub fn failed(&self) -> bool {
         self.failed
     }
@@ -325,23 +334,23 @@ impl Startup {
             return Ok(false);
         }
         self.begin_direct_shelf_workers(platform)?;
-        self.fonts.register_library_direct(ui)?;
+        self.drain_ready_events()?;
+        let include_serif_bold = self
+            .prepared
+            .as_ref()
+            .is_none_or(PreparedApp::has_continuation_book);
+        self.fonts.register_library_direct(ui, include_serif_bold)?;
         self.fonts_registered = true;
-        let mut prewarmed = false;
-        if self.prepared.is_none() {
-            // Use the idle wait before App::prepare() finishes to allocate,
-            // prefault, and pre-render the static Library chrome off-screen
-            // into RetainedScene (zero /dev/fb0 or EPDC writes). This faults in
-            // Slint's renderer and glyph shaping pipeline in parallel with
-            // SQLite without contending on eMMC with unused CJK font pages.
-            ui.global::<State>().set_booting(false);
-            prewarmed = platform.prewarm_startup_render();
-            if prewarmed {
-                aidoku_kindle::reader_timing::mark("startup_scene_prewarmed");
-            } else {
-                ui.global::<State>().set_booting(true);
-                platform.preallocate_startup_scene();
-            }
+        // Pre-render the static Library chrome off-screen into RetainedScene
+        // (zero /dev/fb0 or EPDC writes) so Slint's renderer and glyph shaping
+        // pipeline warm up before Frame #1 submits.
+        ui.global::<State>().set_booting(false);
+        let prewarmed = platform.prewarm_startup_render();
+        if prewarmed {
+            aidoku_kindle::reader_timing::mark("startup_scene_prewarmed");
+        } else {
+            ui.global::<State>().set_booting(true);
+            platform.preallocate_startup_scene();
         }
 
         while self.prepared.is_none() {

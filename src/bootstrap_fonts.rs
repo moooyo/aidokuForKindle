@@ -167,13 +167,20 @@ impl Fonts {
 
     /// Register the faces rendered on Library Frame #1 directly from static ELF
     /// slices and switch UI theme families in one pass for the direct first-screen
-    /// shelf path. The remaining non-Library faces are registered right after
+    /// shelf path. The remaining non-Library faces (plus `Noto Serif CJK SC` 700
+    /// when Frame #1 has no continuation banner) are registered right after
     /// Frame #1 submits via `register_deferred_direct()`.
-    pub fn register_library_direct(&mut self, ui: &AppWindow) -> Result<()> {
+    pub fn register_library_direct(
+        &mut self,
+        ui: &AppWindow,
+        include_serif_bold: bool,
+    ) -> Result<()> {
         for (index, &(family, weight, library_first_frame, bytes)) in
             BUNDLED_FONTS.iter().enumerate()
         {
-            if !library_first_frame {
+            if !library_first_frame
+                || (!include_serif_bold && family == "Noto Serif CJK SC" && weight == 700.0)
+            {
                 continue;
             }
             let bit = 1u16 << index;

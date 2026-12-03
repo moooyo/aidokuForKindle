@@ -21,6 +21,15 @@ pub struct PreparedApp {
     pub(super) downloads: DownloadWorker,
 }
 
+impl PreparedApp {
+    /// Whether Library Frame #1 renders the continuation banner (`TitleText` in
+    /// `Noto Serif CJK SC` Bold). When `false`, the 8 MiB serif bold face can
+    /// defer until immediately after Frame #1 submits with zero visual change.
+    pub fn has_continuation_book(&self) -> bool {
+        self.current_book_id.is_some()
+    }
+}
+
 pub struct StartupCoverWarm {
     cache: crate::cache::CacheManager,
     paths: Vec<PathBuf>,

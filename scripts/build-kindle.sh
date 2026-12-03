@@ -18,7 +18,9 @@ command -v cargo >/dev/null 2>&1 || { printf '%s\n' 'Cargo is required.' >&2; ex
 command -v zig >/dev/null 2>&1 || { printf '%s\n' 'Zig is required; add it to PATH or set ZIG_BIN_DIR.' >&2; exit 1; }
 export CARGO_TARGET_DIR CARGO_BUILD_JOBS
 cd "$REPO_ROOT"
-cargo zigbuild --locked --release --no-default-features --features kindle --target "$TARGET"
+TEXT_ORDER_SCRIPT=$SCRIPT_DIR/kindle-text-order.ld
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-T,$TEXT_ORDER_SCRIPT" \
+    cargo zigbuild --locked --release --no-default-features --features kindle --target "$TARGET"
 NATIVE_QUERY_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-native-query
 sh "$SCRIPT_DIR/build-native-query.sh" "$NATIVE_QUERY_HELPER"
 STARTUP_PORTRAIT_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-startup-portrait

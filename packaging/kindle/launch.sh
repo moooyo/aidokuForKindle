@@ -204,6 +204,7 @@ mkdir "$LOCK_DIR" 2>/dev/null || fail 'Another Aidoku launcher owns the display 
 printf '%s\n' "$ROOT_PID" >"$LOCK_DIR/pid"
 printf 'aidoku: Launcher worker started (pid=%s).\n' "$ROOT_PID" >&2
 APP_PID=''; RUNNER_PID=''; OBSERVER_PID=''; ACK_PID=''; WAKE_PID=''; RESUME_PID=''; REDRAW_PID=''
+STATUSBAR_PROBE_PID=''; AWESOME_PROBE_PID=''
 APP_GENERATION=0; APP_PHASE=starting; SLEEP_EPOCH=0; SLEEP_GENERATION=0
 NATIVE_READ_PID=''; NATIVE_READ_BIRTH=''; NATIVE_READ_STATE=''; NATIVE_READ_SEQUENCE=0
 NATIVE_RESUME_ATTEMPTS=0
@@ -273,6 +274,29 @@ startup_portrait_native() (
     case "${AIDOKU_STARTUP_PORTRAIT:-}" in native) return 0;; '') ;; *) return 1;; esac
     portrait_options=$DATA_DIR/startup-options
     [ -f "$portrait_options" ] && [ ! -L "$portrait_options" ] || return 0
+    # Fast pure-shell path for ordinary small ASCII startup-options files,
+    # avoiding cold `od` + `awk` forks (~45 ms on Kindle). Any oversized,
+    # non-ASCII, or malformed line falls back to the strict byte-level parser.
+    portrait_fast_ok=1
+    portrait_fast_matches=0
+    portrait_fast_shell=0
+    portrait_fast_bytes=0
+    while IFS= read -r portrait_line || [ -n "$portrait_line" ]; do
+        portrait_fast_bytes=$((portrait_fast_bytes + ${#portrait_line} + 1))
+        if [ "$portrait_fast_bytes" -gt 1024 ]; then
+            portrait_fast_ok=0; break
+        fi
+        case "$portrait_line" in
+            *[!a-zA-Z0-9_=-]*)
+                portrait_fast_ok=0; break ;;
+            portrait=*)
+                portrait_fast_matches=$((portrait_fast_matches + 1))
+                [ "$portrait_line" = portrait=shell ] && portrait_fast_shell=1 ;;
+        esac
+    done <"$portrait_options"
+    if [ "$portrait_fast_ok" -eq 1 ] && [ "$portrait_fast_shell" -eq 0 ]; then
+        return 0
+    fi
     # Read one byte past the same limit as the Rust parser. Decimal bytes
     # ensure that an embedded NUL cannot disappear in a shell variable.
     portrait_bytes=$(LC_ALL=C od -An -v -tu1 -N 1025 "$portrait_options") || return 0
@@ -540,30 +564,68 @@ retain_sleep_cover() {
     SLEEP_COVER_ACTIVE=1
 }
 
+start_display_preprobes() {
+    # Overlap strictly read-only statusbar and awesome PID discovery with
+    # startup portrait calibration; no display mutation occurs until take_display.
+    if [ -z "$STATUSBAR_PROBE_PID" ] && command -v status >/dev/null 2>&1 &&
+        command -v stop >/dev/null 2>&1 && command -v start >/dev/null 2>&1; then
+        rm -f "$LOCK_DIR/statusbar-status"
+        status statusbar >"$LOCK_DIR/statusbar-status" 2>/dev/null 3>&- & STATUSBAR_PROBE_PID=$!
+    fi
+    if [ -z "$AWESOME_PROBE_PID" ] && command -v pidof >/dev/null 2>&1; then
+        rm -f "$LOCK_DIR/awesome-pids"
+        pidof awesome >"$LOCK_DIR/awesome-pids" 2>/dev/null 3>&- & AWESOME_PROBE_PID=$!
+    fi
+}
+stop_display_preprobes() {
+    if [ -n "$STATUSBAR_PROBE_PID" ]; then
+        kill "$STATUSBAR_PROBE_PID" 2>/dev/null || :
+        wait "$STATUSBAR_PROBE_PID" 2>/dev/null || :
+        STATUSBAR_PROBE_PID=''
+    fi
+    if [ -n "$AWESOME_PROBE_PID" ]; then
+        kill "$AWESOME_PROBE_PID" 2>/dev/null || :
+        wait "$AWESOME_PROBE_PID" 2>/dev/null || :
+        AWESOME_PROBE_PID=''
+    fi
+    rm -f "$LOCK_DIR/statusbar-status" "$LOCK_DIR/awesome-pids"
+}
 take_display() {
     [ "$DISPLAY_OWNED" -eq 0 ] || return 0
     DISPLAY_OWNED=1; PAUSED_WM_RECORDS=''; STATUSBAR_STOPPED=0; STATUSBAR_QUIESCED=0; STOCK_REPAINT_PENDING=1
-    statusbar_status_pid=''
-    if command -v status >/dev/null 2>&1 && command -v stop >/dev/null 2>&1 && command -v start >/dev/null 2>&1; then
+    statusbar_status_pid=$STATUSBAR_PROBE_PID; STATUSBAR_PROBE_PID=''
+    if [ -z "$statusbar_status_pid" ] && command -v status >/dev/null 2>&1 &&
+        command -v stop >/dev/null 2>&1 && command -v start >/dev/null 2>&1; then
         # Overlap the read-only Upstart status probe with awesome discovery/SIGSTOP;
         # stop statusbar still runs strictly after awesome is frozen.
         rm -f "$LOCK_DIR/statusbar-status"
         status statusbar >"$LOCK_DIR/statusbar-status" 2>/dev/null 3>&- & statusbar_status_pid=$!
     fi
     # Freeze the WM before stopping statusbar can damage the stock X11 scene.
-    if command -v pidof >/dev/null 2>&1; then
-        for wm_pid in $(pidof awesome 2>/dev/null || :); do
-            valid_pid "$wm_pid" || continue
-            process_stat_fields "$wm_pid" || continue
-            set -- $process_fields
-            [ "$#" -ge 20 ] || continue
-            case "$1" in T*|t*|Z*|X*|x*) continue ;; esac
-            shift 19
-            wm_birth=$1
-            case "$wm_birth" in ''|*[!0-9]*) continue ;; esac
-            if kill -STOP "$wm_pid" 2>/dev/null; then PAUSED_WM_RECORDS="$PAUSED_WM_RECORDS $wm_pid:$wm_birth"; fi
-        done
+    awesome_candidates=''
+    if [ -n "$AWESOME_PROBE_PID" ]; then
+        wait "$AWESOME_PROBE_PID" 2>/dev/null || :
+        AWESOME_PROBE_PID=''
+        if [ -f "$LOCK_DIR/awesome-pids" ] && [ ! -L "$LOCK_DIR/awesome-pids" ]; then
+            while IFS= read -r awesome_line || [ -n "$awesome_line" ]; do
+                awesome_candidates="$awesome_candidates $awesome_line"
+            done <"$LOCK_DIR/awesome-pids"
+        fi
+        rm -f "$LOCK_DIR/awesome-pids"
+    elif command -v pidof >/dev/null 2>&1; then
+        awesome_candidates=$(pidof awesome 2>/dev/null || :)
     fi
+    for wm_pid in $awesome_candidates; do
+        valid_pid "$wm_pid" || continue
+        process_stat_fields "$wm_pid" || continue
+        set -- $process_fields
+        [ "$#" -ge 20 ] || continue
+        case "$1" in T*|t*|Z*|X*|x*) continue ;; esac
+        shift 19
+        wm_birth=$1
+        case "$wm_birth" in ''|*[!0-9]*) continue ;; esac
+        if kill -STOP "$wm_pid" 2>/dev/null; then PAUSED_WM_RECORDS="$PAUSED_WM_RECORDS $wm_pid:$wm_birth"; fi
+    done
     if [ -n "$statusbar_status_pid" ]; then
         wait "$statusbar_status_pid" 2>/dev/null || :
         statusbar_status_out=''
@@ -753,6 +815,7 @@ start_application() {
     if [ "$APP_GENERATION" -eq 1 ]; then wait_for_observer; fi
     startup_capability_argument=''
     if [ "$COVER_SLEEP_CHECKED" -eq 0 ]; then startup_capability_argument=--capture-sleep-capability; fi
+    start_display_preprobes
     launcher_diag_mark portrait_begin
     native_read_command "$APP_DIR/aidoku" --kindle --device "$PROFILE" --capture-native-portrait $startup_capability_argument || fail 'The native startup portrait calibration is unavailable.'
     if [ "$native_portrait_mode" = native ]; then
@@ -968,12 +1031,12 @@ resume_application() {
 
 cleanup() {
     cleanup_status=$1; set +e; trap - 0; trap '' HUP INT TERM; APP_PHASE=closing
-    stop_native_read; stop_redraw; stop_ack; stop_wake; stop_resume; stop_application; stop_helper "$OBSERVER_PID" observer; OBSERVER_PID=''
+    stop_display_preprobes; stop_native_read; stop_redraw; stop_ack; stop_wake; stop_resume; stop_application; stop_helper "$OBSERVER_PID" observer; OBSERVER_PID=''
     clear_sleep_cover_records
     release_display "$EXIT_REDRAW"
     finish_catalog_notification
     if [ "$EVENT_FD_OPEN" -eq 1 ]; then exec 3>&-; EVENT_FD_OPEN=0; fi
-    for record in pid nonce generation phase epoch application-pid power-events sleep-request sleep-ready resume-request resume-ready fallback-sleep ordinary-exit lifecycle-state.json native-portrait-calibration resume-native-portrait-calibration native-read-output native-read-done native-read-command native-read-go statusbar-status runner-child runner-command observer-child observer-command ack-child ack-command wake-child wake-command wake-power resume-child resume-command; do rm -f "$LOCK_DIR/$record" "$LOCK_DIR/$record.pending"; done
+    for record in pid nonce generation phase epoch application-pid power-events sleep-request sleep-ready resume-request resume-ready fallback-sleep ordinary-exit lifecycle-state.json native-portrait-calibration resume-native-portrait-calibration native-read-output native-read-done native-read-command native-read-go statusbar-status awesome-pids runner-child runner-command observer-child observer-command ack-child ack-command wake-child wake-command wake-power resume-child resume-command; do rm -f "$LOCK_DIR/$record" "$LOCK_DIR/$record.pending"; done
     rm -f "$LOCK_DIR"/resume-native-portrait-calibration-*.pending
     rmdir "$LOCK_DIR" 2>/dev/null || :
     printf 'aidoku: Launcher worker exited with status %s.\n' "$cleanup_status" >&2
