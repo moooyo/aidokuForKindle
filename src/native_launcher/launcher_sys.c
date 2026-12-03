@@ -314,7 +314,7 @@ void unlink_lock_record(const struct launcher_state *st, const char *name) {
 
 /* ---- /var/local ext3 read-only executable mirror ---- */
 
-static bool copy_file_exact(const char *src, const char *dst, mode_t mode) {
+static bool copy_file_exact(const char *src, const char *dst, mode_t mode, bool infer_exec_from_header) {
     int in_fd = open(src, O_RDONLY | O_CLOEXEC);
     if (in_fd < 0) return false;
     int out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, mode & 0777);
@@ -324,11 +324,20 @@ static bool copy_file_exact(const char *src, const char *dst, mode_t mode) {
     }
     char buf[65536];
     bool ok = true;
+    bool first_chunk = true;
     for (;;) {
         ssize_t n = read(in_fd, buf, sizeof(buf));
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) { ok = false; break; }
         if (n == 0) break;
+        if (first_chunk) {
+            first_chunk = false;
+            if (infer_exec_from_header && (mode & 0111) == 0 &&
+                ((n >= 4 && memcmp(buf, "\x7f" "ELF", 4) == 0) ||
+                 (n >= 2 && buf[0] == '#' && buf[1] == '!'))) {
+                mode = 0755;
+            }
+        }
         if (!write_all_fd(out_fd, buf, (size_t)n)) { ok = false; break; }
     }
     if (close(out_fd) != 0) ok = false;
@@ -357,13 +366,29 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
     if (toggle && (strcmp(toggle, "0") == 0 || strcmp(toggle, "off") == 0 ||
                    strcmp(toggle, "false") == 0 || strcmp(toggle, "no") == 0))
         return false;
-    if (strncmp(st->app_dir, "/mnt/us/", 8) != 0) return false;
+
+    const char *var_local_base = "/var/local";
+    bool test_override = false;
+#ifdef AIDOKU_NATIVE_LAUNCHER_TEST
+    const char *test_vl = getenv("AIDOKU_TEST_VAR_LOCAL_ROOT");
+    if (test_vl && *test_vl) {
+        var_local_base = test_vl;
+        test_override = true;
+    }
+#endif
+    if (!test_override && strncmp(st->app_dir, "/mnt/us/", 8) != 0) return false;
 
     struct stat vl_st;
-    if (lstat("/var/local", &vl_st) != 0 || !S_ISDIR(vl_st.st_mode) || access("/var/local", W_OK) != 0)
+    if (lstat(var_local_base, &vl_st) != 0 || !S_ISDIR(vl_st.st_mode) || access(var_local_base, W_OK) != 0)
         return false;
 
     char src_dir[PATH_MAX];
+#ifdef AIDOKU_NATIVE_LAUNCHER_TEST
+    const char *test_src = getenv("AIDOKU_TEST_VAR_LOCAL_SRC_DIR");
+    if (test_src && *test_src) {
+        if (snprintf(src_dir, sizeof(src_dir), "%s", test_src) >= (int)sizeof(src_dir)) return false;
+    } else
+#endif
     if (!resolve_readonly_us_path(st->app_dir, src_dir)) return false;
 
     char p_aidoku[PATH_MAX], p_portrait[PATH_MAX], p_launcher[PATH_MAX];
@@ -373,7 +398,7 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
         return false;
 
     struct stat st_aidoku, st_portrait, st_launcher;
-    if (stat(p_aidoku, &st_aidoku) != 0 || st_aidoku.st_dev == vl_st.st_dev ||
+    if (stat(p_aidoku, &st_aidoku) != 0 || (!test_override && st_aidoku.st_dev == vl_st.st_dev) ||
         stat(p_portrait, &st_portrait) != 0) {
         if (strcmp(src_dir, st->app_dir) == 0) return false;
         /* Fallback to original /mnt/us path if /mnt/base-us did not resolve. */
@@ -381,7 +406,7 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
         if (!join_path(p_aidoku, src_dir, "aidoku") ||
             !join_path(p_portrait, src_dir, "aidoku-startup-portrait") ||
             !join_path(p_launcher, src_dir, "aidoku-launcher") ||
-            stat(p_aidoku, &st_aidoku) != 0 || st_aidoku.st_dev == vl_st.st_dev ||
+            stat(p_aidoku, &st_aidoku) != 0 || (!test_override && st_aidoku.st_dev == vl_st.st_dev) ||
             stat(p_portrait, &st_portrait) != 0)
             return false;
     }
@@ -400,15 +425,18 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
                  (long long)st_portrait.st_size, (long long)(st_portrait.st_mtime / 2));
     }
 
-    const char *cache_root = "/var/local/aidoku-app-cache";
-    const char *cache_app = "/var/local/aidoku-app-cache/app";
-    const char *cache_stamp = "/var/local/aidoku-app-cache/stamp";
+    char cache_root[PATH_MAX], cache_app[PATH_MAX], cache_stamp[PATH_MAX], cache_aidoku[PATH_MAX];
+    if (!join_path(cache_root, var_local_base, "aidoku-app-cache") ||
+        !join_path(cache_app, cache_root, "app") ||
+        !join_path(cache_stamp, cache_root, "stamp") ||
+        !join_path(cache_aidoku, cache_app, "aidoku"))
+        return false;
 
     struct stat root_st, app_st;
     if (lstat(cache_root, &root_st) == 0 && S_ISLNK(root_st.st_mode)) return false;
 
     if (lstat(cache_app, &app_st) == 0 && S_ISDIR(app_st.st_mode) &&
-        access("/var/local/aidoku-app-cache/app/aidoku", X_OK) == 0) {
+        access(cache_aidoku, X_OK) == 0) {
         int sfd = open(cache_stamp, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
         if (sfd >= 0) {
             char cached[192];
@@ -427,18 +455,21 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
         }
     }
 
-    struct statvfs vfs;
-    if (statvfs("/var/local", &vfs) != 0) return false;
-    unsigned long long avail = (unsigned long long)vfs.f_bavail * (unsigned long long)vfs.f_frsize;
-    if (avail < VAR_LOCAL_MIN_FREE_BYTES) return false;
+    if (!test_override) {
+        struct statvfs vfs;
+        if (statvfs(var_local_base, &vfs) != 0) return false;
+        unsigned long long avail = (unsigned long long)vfs.f_bavail * (unsigned long long)vfs.f_frsize;
+        if (avail < VAR_LOCAL_MIN_FREE_BYTES) return false;
+    }
 
     if (mkdir(cache_root, 0700) != 0 && errno != EEXIST) return false;
     (void)chmod(cache_root, 0700);
 
     char pending_dir[PATH_MAX], pending_stamp[PATH_MAX], old_dir[PATH_MAX];
-    snprintf(pending_dir, sizeof(pending_dir), "%s/app.pending.%ld", cache_root, (long)getpid());
-    snprintf(pending_stamp, sizeof(pending_stamp), "%s/stamp.pending.%ld", cache_root, (long)getpid());
-    snprintf(old_dir, sizeof(old_dir), "%s/app.old", cache_root);
+    if (snprintf(pending_dir, sizeof(pending_dir), "%s/app.pending.%ld", cache_root, (long)getpid()) >= (int)sizeof(pending_dir) ||
+        snprintf(pending_stamp, sizeof(pending_stamp), "%s/stamp.pending.%ld", cache_root, (long)getpid()) >= (int)sizeof(pending_stamp) ||
+        !join_path(old_dir, cache_root, "app.old"))
+        return false;
     remove_tree_shallow(pending_dir);
     unlink(pending_stamp);
 
@@ -460,13 +491,23 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
         }
         struct stat est;
         if (lstat(sfile, &est) != 0 || !S_ISREG(est.st_mode)) continue;
+        /* /mnt/base-us VFAT mounts strip POSIX execute bits (fmask=0111), so
+         * infer 0755 from ELF or shebang headers when mirroring binaries. */
         mode_t mode = (est.st_mode & 0111) ? 0755 : 0644;
-        if (!copy_file_exact(sfile, dfile, mode)) {
+        if (!copy_file_exact(sfile, dfile, mode, true)) {
             copy_ok = false;
             break;
         }
     }
     closedir(src_d);
+
+    if (copy_ok) {
+        char pending_aidoku[PATH_MAX];
+        if (!join_path(pending_aidoku, pending_dir, "aidoku") ||
+            access(pending_aidoku, X_OK) != 0) {
+            copy_ok = false;
+        }
+    }
 
     if (copy_ok) {
         int sfd = open(pending_stamp, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);

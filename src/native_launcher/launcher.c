@@ -1106,15 +1106,14 @@ int main(int argc, char **argv) {
     /* Resolve /var/local ext3 mirror (via read-only /mnt/base-us VFAT probes)
      * before spawning the worker so upgraded binaries re-exec once and
      * observer/portrait/display pre-probes start with zero delay. */
-    if (!getenv("AIDOKU_LAUNCHER_REEXEC")) {
-        bool reexec = false;
-        if (prepare_var_local_app_cache(&st, &reexec) && reexec) {
-            setenv("AIDOKU_LAUNCHER_REEXEC", "1", 1);
-            char fresh_bin[PATH_MAX];
-            if (join_path(fresh_bin, st.app_dir, "aidoku-launcher")) {
-                argv[0] = fresh_bin;
-                execv(fresh_bin, argv);
-            }
+    const char *reexec_env = getenv("AIDOKU_LAUNCHER_REEXEC");
+    bool reexec = false;
+    if (prepare_var_local_app_cache(&st, &reexec) && reexec && !reexec_env) {
+        setenv("AIDOKU_LAUNCHER_REEXEC", "1", 1);
+        char fresh_bin[PATH_MAX];
+        if (join_path(fresh_bin, st.app_dir, "aidoku-launcher")) {
+            argv[0] = fresh_bin;
+            execv(fresh_bin, argv);
         }
     }
     unsetenv("AIDOKU_LAUNCHER_REEXEC");

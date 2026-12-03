@@ -143,6 +143,78 @@ class NativeLauncherParityTests(launcher_test.LauncherTests):
         self.assertIn("aidoku-launcher", menu["items"][0]["action"])
         self.assertIn("/mnt/us/aidoku/launch.sh", menu["items"][0]["action"])
 
+    def test_var_local_cache_sync_from_vfat_non_exec_and_reexec_upgrade(self) -> None:
+        var_local = self.root / "var_local"
+        var_local.mkdir()
+        vfat_src = self.root / "vfat_app"
+        vfat_src.mkdir()
+        # Simulate Kindle /mnt/base-us VFAT (fmask=0111: regular files have 0644,
+        # no POSIX execute bit) for both ELF binaries and shebang scripts.
+        for item in (self.home / "app").iterdir():
+            if item.is_file():
+                dst = vfat_src / item.name
+                shutil.copy2(item, dst)
+                os.chmod(dst, 0o644)
+        # Ensure aidoku-startup-portrait exists in the simulated VFAT app dir
+        # so prepare_var_local_app_cache accepts the mirror source.
+        portrait_stub = vfat_src / "aidoku-startup-portrait"
+        if not portrait_stub.exists():
+            portrait_stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            os.chmod(portrait_stub, 0o644)
+        data_file = vfat_src / "readme.txt"
+        data_file.write_text("non-executable metadata\n", encoding="utf-8")
+        os.chmod(data_file, 0o644)
+
+        self.environment["AIDOKU_TEST_VAR_LOCAL_ROOT"] = str(var_local)
+        self.environment["AIDOKU_TEST_VAR_LOCAL_SRC_DIR"] = str(vfat_src)
+        self.environment["AIDOKU_STARTUP_PORTRAIT"] = "shell"
+
+        self.log = (self.root / "launcher.log").open("wb")
+        self.launcher = subprocess.Popen(
+            [str(self.home / "app/aidoku-launcher"), "--foreground"],
+            env=self.environment,
+            stdout=self.log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        launcher_test.wait_for(
+            lambda: bool(self.traces("started")) and self.phase() == "active",
+            description="vfat cache sync initial start",
+        )
+        self.stop_launcher()
+        self.assert_recovered()
+
+        cache_app = var_local / "aidoku-app-cache/app"
+        self.assertEqual(os.stat(cache_app / "aidoku").st_mode & 0o777, 0o755)
+        self.assertEqual(os.stat(cache_app / "aidoku-launcher").st_mode & 0o777, 0o755)
+        self.assertEqual(os.stat(cache_app / "aidoku-startup-portrait").st_mode & 0o777, 0o755)
+        self.assertEqual(os.stat(cache_app / "readme.txt").st_mode & 0o777, 0o644)
+
+        # Now simulate an upgrade on VFAT while launching the previously cached
+        # /var/local/aidoku-app-cache/app/aidoku-launcher, verifying that
+        # re-exec succeeds and still executes aidoku from cache_app.
+        aidoku_v2 = vfat_src / "aidoku"
+        aidoku_v2.write_text(aidoku_v2.read_text(encoding="utf-8") + "\n# v2\n", encoding="utf-8")
+        os.chmod(aidoku_v2, 0o644)
+        before_starts = len(self.traces("started"))
+        self.log = (self.root / "launcher-upgrade.log").open("wb")
+        self.launcher = subprocess.Popen(
+            [str(cache_app / "aidoku-launcher"), "--foreground"],
+            env=self.environment,
+            stdout=self.log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        launcher_test.wait_for(
+            lambda: len(self.traces("started")) > before_starts and self.phase() == "active",
+            description="vfat cache re-exec upgrade start",
+        )
+        app_pid = int((self.lock / "application-pid").read_text().strip())
+        app_cmdline = Path(f"/proc/{app_pid}/cmdline").read_bytes().decode("utf-8", "replace")
+        self.assertIn(str(cache_app / "aidoku"), app_cmdline)
+        self.stop_launcher()
+        self.assert_recovered()
+
 
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None) -> unittest.TestSuite:
     del loader, tests, pattern
@@ -152,6 +224,7 @@ def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: 
     suite.addTest(NativeLauncherParityTests("test_shell_mode_override_bypasses_native_launcher"))
     suite.addTest(NativeLauncherParityTests("test_direct_native_invocation_without_shell_wrapper"))
     suite.addTest(NativeLauncherParityTests("test_kual_menu_json_is_valid"))
+    suite.addTest(NativeLauncherParityTests("test_var_local_cache_sync_from_vfat_non_exec_and_reexec_upgrade"))
     return suite
 
 
