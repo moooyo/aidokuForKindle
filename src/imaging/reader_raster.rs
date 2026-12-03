@@ -284,6 +284,19 @@ fn quantize_weights_q8(weights: &[f32], out: &mut Vec<u16>) {
     }
 }
 
+fn trim_zero_weights_q8(mut first: usize, weights: &[u16]) -> (usize, &[u16]) {
+    let mut start = 0;
+    let mut end = weights.len();
+    while end - start > 1 && weights[start] == 0 {
+        start += 1;
+        first += 1;
+    }
+    while end - start > 1 && weights[end - 1] == 0 {
+        end -= 1;
+    }
+    (first, &weights[start..end])
+}
+
 enum HorizontalTriQ8 {
     Tri2 {
         first: Vec<u32>,
@@ -296,40 +309,91 @@ enum HorizontalTriQ8 {
         w1: Vec<u16>,
         w2: Vec<u16>,
     },
+    Tri4 {
+        first: Vec<u32>,
+        w0: Vec<u16>,
+        w1: Vec<u16>,
+        w2: Vec<u16>,
+        w3: Vec<u16>,
+    },
+    General {
+        first: Vec<u32>,
+        offset: Vec<u32>,
+        len: Vec<u16>,
+        weights: Vec<u16>,
+    },
 }
 
 impl HorizontalTriQ8 {
     fn from_plan(plan: &HorizontalPlan) -> Option<Self> {
         let count = plan.columns.len();
-        if count == 0 {
-            return None;
-        }
-        let max_taps = plan.columns.iter().map(|c| c.length).max().unwrap_or(0);
-        if max_taps == 0 || max_taps > 3 || plan.columns.iter().any(|c| c.length == 0) {
+        if count == 0 || plan.columns.iter().any(|c| c.length == 0) {
             return None;
         }
         let mut first = Vec::with_capacity(count);
-        let mut w0 = Vec::with_capacity(count);
-        let mut w1 = Vec::with_capacity(count);
-        let mut q = Vec::with_capacity(3);
+        let mut offset = Vec::with_capacity(count);
+        let mut len = Vec::with_capacity(count);
+        let mut weights = Vec::with_capacity(plan.coefficients.len());
+        let mut q = Vec::new();
+        let mut max_taps = 0usize;
+        for column in &plan.columns {
+            quantize_weights_q8(plan.weights(column), &mut q);
+            let (trimmed_first, trimmed) = trim_zero_weights_q8(column.first, &q);
+            max_taps = max_taps.max(trimmed.len());
+            first.push(u32::try_from(trimmed_first).ok()?);
+            offset.push(u32::try_from(weights.len()).ok()?);
+            len.push(u16::try_from(trimmed.len()).ok()?);
+            weights.extend_from_slice(trimmed);
+        }
+        if max_taps == 0 {
+            return None;
+        }
         if max_taps <= 2 {
-            for column in &plan.columns {
-                quantize_weights_q8(plan.weights(column), &mut q);
-                first.push(column.first as u32);
-                w0.push(q[0]);
-                w1.push(q.get(1).copied().unwrap_or(0));
+            let mut w0 = Vec::with_capacity(count);
+            let mut w1 = Vec::with_capacity(count);
+            for (&off, &n) in offset.iter().zip(len.iter()) {
+                let slice = &weights[off as usize..off as usize + n as usize];
+                w0.push(slice[0]);
+                w1.push(slice.get(1).copied().unwrap_or(0));
             }
             Some(Self::Tri2 { first, w0, w1 })
-        } else {
+        } else if max_taps == 3 {
+            let mut w0 = Vec::with_capacity(count);
+            let mut w1 = Vec::with_capacity(count);
             let mut w2 = Vec::with_capacity(count);
-            for column in &plan.columns {
-                quantize_weights_q8(plan.weights(column), &mut q);
-                first.push(column.first as u32);
-                w0.push(q[0]);
-                w1.push(q.get(1).copied().unwrap_or(0));
-                w2.push(q.get(2).copied().unwrap_or(0));
+            for (&off, &n) in offset.iter().zip(len.iter()) {
+                let slice = &weights[off as usize..off as usize + n as usize];
+                w0.push(slice[0]);
+                w1.push(slice.get(1).copied().unwrap_or(0));
+                w2.push(slice.get(2).copied().unwrap_or(0));
             }
             Some(Self::Tri3 { first, w0, w1, w2 })
+        } else if max_taps == 4 {
+            let mut w0 = Vec::with_capacity(count);
+            let mut w1 = Vec::with_capacity(count);
+            let mut w2 = Vec::with_capacity(count);
+            let mut w3 = Vec::with_capacity(count);
+            for (&off, &n) in offset.iter().zip(len.iter()) {
+                let slice = &weights[off as usize..off as usize + n as usize];
+                w0.push(slice[0]);
+                w1.push(slice.get(1).copied().unwrap_or(0));
+                w2.push(slice.get(2).copied().unwrap_or(0));
+                w3.push(slice.get(3).copied().unwrap_or(0));
+            }
+            Some(Self::Tri4 {
+                first,
+                w0,
+                w1,
+                w2,
+                w3,
+            })
+        } else {
+            Some(Self::General {
+                first,
+                offset,
+                len,
+                weights,
+            })
         }
     }
 }
@@ -409,11 +473,11 @@ fn resize_region_with_plan_budget(
         let mut vertical_weights = Vec::new();
         if let (Some(kernels), Some(tri_q8)) = (kernels, &tri_q8) {
             let mut row_q8 = Vec::new();
-            // Pad with 2 trailing 0 elements so 1..3-tap horizontal NEON reads stay in bounds.
+            // Pad with 3 trailing 0 elements so 1..4-tap horizontal NEON loads stay in bounds.
             row_q8
-                .try_reserve_exact(crop_w_usize + 2)
+                .try_reserve_exact(crop_w_usize + 3)
                 .context("Reserve the reader's bounded Q8 Triangle row")?;
-            row_q8.resize(crop_w_usize + 2, 0_u16);
+            row_q8.resize(crop_w_usize + 3, 0_u16);
             let mut vertical_weights_q8 = Vec::new();
 
             for (local_y, output_row) in band.chunks_exact_mut(out_w_usize).enumerate() {
@@ -424,13 +488,15 @@ fn resize_region_with_plan_budget(
                     row_q8[..crop_w_usize].fill(0);
                 } else {
                     quantize_weights_q8(&vertical_weights, &mut vertical_weights_q8);
-                    let base = (crop_y_usize + first) * full_stride + crop_x_usize;
-                    let needed = (vertical_weights_q8.len() - 1) * full_stride + crop_w_usize;
+                    let (v_first, v_weights) =
+                        trim_zero_weights_q8(first, &vertical_weights_q8);
+                    let base = (crop_y_usize + v_first) * full_stride + crop_x_usize;
+                    let needed = (v_weights.len() - 1) * full_stride + crop_w_usize;
                     kernels.vert_q8_strided(
                         &mut row_q8[..crop_w_usize],
                         &pixels[base..base + needed],
                         full_stride,
-                        &vertical_weights_q8,
+                        v_weights,
                     );
                 }
                 let row_luts = post.map(|p| p.row_tables_8(y));
@@ -456,6 +522,40 @@ fn resize_region_with_plan_budget(
                                 &w0[first_x..end_x],
                                 &w1[first_x..end_x],
                                 &w2[first_x..end_x],
+                                row_luts,
+                            );
+                        }
+                        HorizontalTriQ8::Tri4 {
+                            first,
+                            w0,
+                            w1,
+                            w2,
+                            w3,
+                        } => {
+                            kernels.horiz_q8_tri4_lut8(
+                                &mut output_row[first_x..end_x],
+                                &row_q8,
+                                &first[first_x..end_x],
+                                &w0[first_x..end_x],
+                                &w1[first_x..end_x],
+                                &w2[first_x..end_x],
+                                &w3[first_x..end_x],
+                                row_luts,
+                            );
+                        }
+                        HorizontalTriQ8::General {
+                            first,
+                            offset,
+                            len,
+                            weights,
+                        } => {
+                            kernels.horiz_q8_general_lut8(
+                                &mut output_row[first_x..end_x],
+                                &row_q8,
+                                &first[first_x..end_x],
+                                &offset[first_x..end_x],
+                                &len[first_x..end_x],
+                                weights,
                                 row_luts,
                             );
                         }
@@ -1157,6 +1257,115 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn horizontal_tri_q8_covers_all_tap_counts_and_matches_triangle_within_one_lsb() {
+        let build = |src_w: u32, dst_w: u32| {
+            let axis = Axis::region(src_w, dst_w, 0.0, f64::from(src_w));
+            let plan = HorizontalPlan::build(&axis, dst_w, HORIZONTAL_PLAN_BYTES)
+                .unwrap()
+                .expect("plan fits in budget");
+            HorizontalTriQ8::from_plan(&plan).expect("Q8 plan should cover every valid ratio")
+        };
+
+        assert!(matches!(build(1280, 1653), HorizontalTriQ8::Tri2 { .. }));
+        assert!(matches!(
+            build(1860, 1774),
+            HorizontalTriQ8::Tri2 { .. } | HorizontalTriQ8::Tri3 { .. }
+        ));
+        assert!(matches!(build(2480, 1753), HorizontalTriQ8::Tri3 { .. }));
+        assert!(matches!(build(2480, 1272), HorizontalTriQ8::Tri4 { .. }));
+        assert!(matches!(build(3840, 800), HorizontalTriQ8::General { .. }));
+
+        // Verify 2D Q8 evaluation (with zero-weight trimming) matches f32 Triangle within 1 LSB
+        // across Tri2, Tri3, Tri4, and General downscale ratios.
+        for (src_w, src_h, dst_w, dst_h) in [
+            (128u32, 160u32, 165u32, 206u32), // Tri2 upscale
+            (186, 260, 177, 248),             // slight downscale (trimmed to Tri2/Tri3)
+            (248, 350, 175, 248),             // KSC 8.7MP ratio -> Tri4
+            (248, 350, 127, 180),             // KPW6 8.7MP ratio -> General (5-tap)
+            (384, 240, 80, 50),               // high downscale -> General (10+-tap)
+        ] {
+            let src = GrayImage::from_fn(src_w, src_h, |x, y| {
+                Luma([((x * 19 + y * 31 + (x ^ y) * 7) & 255) as u8])
+            });
+            let expected = resize_gray(&src, dst_w, dst_h).unwrap();
+            let v_axis = Axis::region(src_h, dst_h, 0.0, f64::from(src_h));
+            let h_axis = Axis::region(src_w, dst_w, 0.0, f64::from(src_w));
+            let plan = HorizontalPlan::build(&h_axis, dst_w, HORIZONTAL_PLAN_BYTES)
+                .unwrap()
+                .unwrap();
+            let tri_q8 = HorizontalTriQ8::from_plan(&plan).unwrap();
+
+            let sw = src_w as usize;
+            let dw = dst_w as usize;
+            let mut row_q8 = vec![0u16; sw + 3];
+            let mut vw = Vec::new();
+            let mut vq = Vec::new();
+            let mut max_diff = 0u8;
+            for y in 0..dst_h {
+                let first = v_axis.weights(y, &mut vw).unwrap() as usize;
+                quantize_weights_q8(&vw, &mut vq);
+                let (v_first, v_weights) = trim_zero_weights_q8(first, &vq);
+                for x in 0..sw {
+                    let mut acc = 0u32;
+                    for (t, &w) in v_weights.iter().enumerate() {
+                        acc += u32::from(src.as_raw()[(v_first + t) * sw + x]) * u32::from(w);
+                    }
+                    row_q8[x] = acc as u16;
+                }
+                for x in 0..dw {
+                    let acc: u32 = match &tri_q8 {
+                        HorizontalTriQ8::Tri2 { first, w0, w1 } => {
+                            let f = first[x] as usize;
+                            u32::from(row_q8[f]) * u32::from(w0[x])
+                                + u32::from(row_q8[f + 1]) * u32::from(w1[x])
+                        }
+                        HorizontalTriQ8::Tri3 { first, w0, w1, w2 } => {
+                            let f = first[x] as usize;
+                            u32::from(row_q8[f]) * u32::from(w0[x])
+                                + u32::from(row_q8[f + 1]) * u32::from(w1[x])
+                                + u32::from(row_q8[f + 2]) * u32::from(w2[x])
+                        }
+                        HorizontalTriQ8::Tri4 {
+                            first,
+                            w0,
+                            w1,
+                            w2,
+                            w3,
+                        } => {
+                            let f = first[x] as usize;
+                            u32::from(row_q8[f]) * u32::from(w0[x])
+                                + u32::from(row_q8[f + 1]) * u32::from(w1[x])
+                                + u32::from(row_q8[f + 2]) * u32::from(w2[x])
+                                + u32::from(row_q8[f + 3]) * u32::from(w3[x])
+                        }
+                        HorizontalTriQ8::General {
+                            first,
+                            offset,
+                            len,
+                            weights,
+                        } => {
+                            let f = first[x] as usize;
+                            let off = offset[x] as usize;
+                            let n = len[x] as usize;
+                            assert!(f + n <= sw, "general tap out of bounds");
+                            (0..n)
+                                .map(|t| u32::from(row_q8[f + t]) * u32::from(weights[off + t]))
+                                .sum()
+                        }
+                    };
+                    let got = ((acc + 32768) >> 16) as u8;
+                    let exp = expected.as_raw()[y as usize * dw + x];
+                    max_diff = max_diff.max(got.abs_diff(exp));
+                }
+            }
+            assert!(
+                max_diff <= 1,
+                "Q8 mismatch for {src_w}x{src_h}->{dst_w}x{dst_h}: max_diff={max_diff}"
+            );
         }
     }
 }

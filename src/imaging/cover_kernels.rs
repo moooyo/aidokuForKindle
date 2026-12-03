@@ -33,6 +33,27 @@ pub(super) struct Kernels {
         usize,
         *const *const u8,
     ),
+    horiz_q8_tri4_lut8: unsafe extern "C" fn(
+        *mut u8,
+        *const u16,
+        *const u32,
+        *const u16,
+        *const u16,
+        *const u16,
+        *const u16,
+        usize,
+        *const *const u8,
+    ),
+    horiz_q8_general_lut8: unsafe extern "C" fn(
+        *mut u8,
+        *const u16,
+        *const u32,
+        *const u32,
+        *const u16,
+        *const u16,
+        usize,
+        *const *const u8,
+    ),
     find_first_below: unsafe extern "C" fn(*const u8, usize, u8) -> usize,
     find_last_below: unsafe extern "C" fn(*const u8, usize, u8) -> usize,
     gray8_to_rgb8: unsafe extern "C" fn(*mut u8, *const u8, usize),
@@ -88,6 +109,27 @@ pub(super) fn available() -> Option<Kernels> {
             count: usize,
             luts: *const *const u8,
         );
+        fn aidoku_reader_horiz_q8_tri4_lut8(
+            out: *mut u8,
+            row: *const u16,
+            first: *const u32,
+            w0: *const u16,
+            w1: *const u16,
+            w2: *const u16,
+            w3: *const u16,
+            count: usize,
+            luts: *const *const u8,
+        );
+        fn aidoku_reader_horiz_q8_general_lut8(
+            out: *mut u8,
+            row: *const u16,
+            first: *const u32,
+            offset: *const u32,
+            len: *const u16,
+            weights: *const u16,
+            count: usize,
+            luts: *const *const u8,
+        );
         fn aidoku_find_first_below(row: *const u8, len: usize, threshold: u8) -> usize;
         fn aidoku_find_last_below(row: *const u8, len: usize, threshold: u8) -> usize;
         fn aidoku_gray8_to_rgb8(dst: *mut u8, src: *const u8, count: usize);
@@ -105,6 +147,8 @@ pub(super) fn available() -> Option<Kernels> {
             vert_q8_strided: aidoku_reader_vert_q8_strided,
             horiz_q8_tri2_lut8: aidoku_reader_horiz_q8_tri2_lut8,
             horiz_q8_tri3_lut8: aidoku_reader_horiz_q8_tri3_lut8,
+            horiz_q8_tri4_lut8: aidoku_reader_horiz_q8_tri4_lut8,
+            horiz_q8_general_lut8: aidoku_reader_horiz_q8_general_lut8,
             find_first_below: aidoku_find_first_below,
             find_last_below: aidoku_find_last_below,
             gray8_to_rgb8: aidoku_gray8_to_rgb8,
@@ -124,6 +168,13 @@ impl Kernels {
 
     pub(super) fn reader_grayscale(self, source: RgbImage) -> Result<GrayImage> {
         self.rgb8_with_kernel(source, self.reader_rgb8_luma)
+    }
+
+    pub(super) fn reader_rgb8_luma_row(self, dst: &mut [u8], src: &[u8]) {
+        assert!(src.len() >= dst.len() * 3);
+        // SAFETY: `src` has three bytes per output byte, does not alias `dst`,
+        // and `available` verified NEON.
+        unsafe { (self.reader_rgb8_luma)(dst.as_mut_ptr(), src.as_ptr(), dst.len()) };
     }
 
     fn rgb8_with_kernel(
@@ -313,6 +364,89 @@ impl Kernels {
                 w0.as_ptr(),
                 w1.as_ptr(),
                 w2.as_ptr(),
+                count,
+                lut_ptr,
+            )
+        };
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn horiz_q8_tri4_lut8(
+        self,
+        out: &mut [u8],
+        padded_row: &[u16],
+        first: &[u32],
+        w0: &[u16],
+        w1: &[u16],
+        w2: &[u16],
+        w3: &[u16],
+        luts: Option<[&[u8; 256]; 8]>,
+    ) {
+        let count = out.len();
+        debug_assert!(
+            first.len() >= count
+                && w0.len() >= count
+                && w1.len() >= count
+                && w2.len() >= count
+                && w3.len() >= count
+        );
+        let ptrs: [*const u8; 8];
+        let lut_ptr = match luts {
+            Some(tables) => {
+                ptrs = tables.map(|t| t.as_ptr());
+                ptrs.as_ptr()
+            }
+            None => std::ptr::null(),
+        };
+        // SAFETY: `padded_row` has 3 trailing zero elements beyond max `first[i]`,
+        // all slices cover `count` elements, and `available` verified NEON.
+        unsafe {
+            (self.horiz_q8_tri4_lut8)(
+                out.as_mut_ptr(),
+                padded_row.as_ptr(),
+                first.as_ptr(),
+                w0.as_ptr(),
+                w1.as_ptr(),
+                w2.as_ptr(),
+                w3.as_ptr(),
+                count,
+                lut_ptr,
+            )
+        };
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn horiz_q8_general_lut8(
+        self,
+        out: &mut [u8],
+        padded_row: &[u16],
+        first: &[u32],
+        offset: &[u32],
+        len: &[u16],
+        weights: &[u16],
+        luts: Option<[&[u8; 256]; 8]>,
+    ) {
+        let count = out.len();
+        debug_assert!(first.len() >= count && offset.len() >= count && len.len() >= count);
+        let ptrs: [*const u8; 8];
+        let lut_ptr = match luts {
+            Some(tables) => {
+                ptrs = tables.map(|t| t.as_ptr());
+                ptrs.as_ptr()
+            }
+            None => std::ptr::null(),
+        };
+        // SAFETY: each `first[i] + len[i]` stays within `padded_row`, each
+        // `offset[i] + len[i]` stays within `weights`, all per-pixel slices cover
+        // `count` elements, and `available` verified NEON.
+        unsafe {
+            (self.horiz_q8_general_lut8)(
+                out.as_mut_ptr(),
+                padded_row.as_ptr(),
+                first.as_ptr(),
+                offset.as_ptr(),
+                len.as_ptr(),
+                weights.as_ptr(),
                 count,
                 lut_ptr,
             )

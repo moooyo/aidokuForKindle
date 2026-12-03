@@ -55,29 +55,41 @@ fn reader_rgb8_pixels(src: &[u8], length: usize) -> Result<Vec<u8>> {
     let mut output = vec![0_u8; length];
     for (src_chunk, dst_chunk) in src.chunks_exact(3 * 4096).zip(output.chunks_exact_mut(4096)) {
         super::check_decode_cancelled()?;
-        for (pixel, out) in src_chunk.chunks_exact(3).zip(dst_chunk.iter_mut()) {
-            *out = ((54 * u32::from(pixel[0])
-                + 183 * u32::from(pixel[1])
-                + 19 * u32::from(pixel[2])
-                + 128)
-                >> 8) as u8;
-        }
+        reader_rgb8_row(dst_chunk, src_chunk);
     }
     let done = (length / 4096) * 4096;
     if done < length {
         super::check_decode_cancelled()?;
-        for (pixel, out) in src[3 * done..]
-            .chunks_exact(3)
-            .zip(output[done..].iter_mut())
-        {
-            *out = ((54 * u32::from(pixel[0])
-                + 183 * u32::from(pixel[1])
-                + 19 * u32::from(pixel[2])
-                + 128)
-                >> 8) as u8;
-        }
+        reader_rgb8_row(&mut output[done..], &src[3 * done..]);
     }
     Ok(output)
+}
+
+pub(super) fn reader_rgb8_row(dst: &mut [u8], src: &[u8]) {
+    for (pixel, out) in src.chunks_exact(3).zip(dst.iter_mut()) {
+        *out = ((54 * u32::from(pixel[0])
+            + 183 * u32::from(pixel[1])
+            + 19 * u32::from(pixel[2])
+            + 128)
+            >> 8) as u8;
+    }
+}
+
+pub(super) fn reader_luma_a8_row(dst: &mut [u8], src: &[u8]) {
+    for (pixel, out) in src.chunks_exact(2).zip(dst.iter_mut()) {
+        *out = composite_on_white(pixel[0], pixel[1]);
+    }
+}
+
+pub(super) fn reader_rgba8_row(dst: &mut [u8], src: &[u8]) {
+    for (pixel, out) in src.chunks_exact(4).zip(dst.iter_mut()) {
+        let luma = ((54 * u32::from(pixel[0])
+            + 183 * u32::from(pixel[1])
+            + 19 * u32::from(pixel[2])
+            + 128)
+            >> 8) as u8;
+        *out = composite_on_white(luma, pixel[3]);
+    }
 }
 
 fn reader_gray_pixels(pixels: impl Iterator<Item = [u8; 4]>, length: usize) -> Result<Vec<u8>> {

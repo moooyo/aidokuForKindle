@@ -1044,7 +1044,109 @@ fn decode_reader_grayscale(bytes: &[u8]) -> Result<GrayImage> {
     if let Some(decoded) = turbo_jpeg::try_decode_grayscale(bytes, true)? {
         return Ok(decoded);
     }
+    if let Some(decoded) = try_decode_reader_png_grayscale(bytes)? {
+        return Ok(decoded);
+    }
     grayscale::into_reader_grayscale(decode_bounded_image(bytes)?)
+}
+
+/// Fast direct PNG-to-reader-grayscale decoder for standard non-interlaced static
+/// 8-bit PNGs. Avoids `image::ImageReader`'s redundant dimension+decode header
+/// parses and converts RGB/RGBA/LumaA rows directly in L1 cache without allocating
+/// a full-page intermediate `DynamicImage`.
+fn try_decode_reader_png_grayscale(bytes: &[u8]) -> Result<Option<GrayImage>> {
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Ok(None);
+    }
+    check_decode_cancelled()?;
+    let mut decoder = png_decoder(bytes)?;
+    let Ok(header) = decoder.read_header_info() else {
+        return Ok(None);
+    };
+    let (width, height) = (header.width, header.height);
+    ensure!(width > 0 && height > 0, "The page has no image pixels");
+    ensure!(
+        width <= MAX_SOURCE_WIDTH && height <= MAX_SOURCE_HEIGHT,
+        "The source dimensions exceed the decoder limit; split the page first"
+    );
+    if u64::from(width) * u64::from(height) > MAX_PAGE_PIXELS {
+        bail!("The source page exceeds 16 megapixels; split the page first");
+    }
+    if header.interlaced || header.bit_depth != png::BitDepth::Eight {
+        return Ok(None);
+    }
+    let mut reader = decoder
+        .read_info()
+        .context("Decode page image within memory limit")?;
+    if reader.info().animation_control.is_some() {
+        return Ok(None);
+    }
+    let (color, depth) = reader.output_color_type();
+    if depth != png::BitDepth::Eight
+        || !matches!(
+            color,
+            png::ColorType::Grayscale
+                | png::ColorType::Rgb
+                | png::ColorType::GrayscaleAlpha
+                | png::ColorType::Rgba
+        )
+    {
+        return Ok(None);
+    }
+    let width_usize = width as usize;
+    let height_usize = height as usize;
+    let total_pixels = width_usize
+        .checked_mul(height_usize)
+        .context("The reader PNG dimensions overflowed")?;
+    let expected_row_bytes = width_usize
+        .checked_mul(color.samples())
+        .context("The reader PNG row length overflowed")?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(total_pixels)
+        .context("Reserve the reader grayscale PNG buffer")?;
+    pixels.resize(total_pixels, 0_u8);
+
+    let kernels = cover_kernels::available();
+    let mut row_number = 0usize;
+    while let Some(row) = reader
+        .next_row()
+        .context("Decode page image within memory limit")?
+    {
+        if row_number % 64 == 0 {
+            check_decode_cancelled()?;
+        }
+        ensure!(
+            row_number < height_usize && row.data().len() == expected_row_bytes,
+            "The PNG page contains an invalid row"
+        );
+        let row_data = row.data();
+        let dst_row = &mut pixels[row_number * width_usize..(row_number + 1) * width_usize];
+        match color {
+            png::ColorType::Grayscale => dst_row.copy_from_slice(row_data),
+            png::ColorType::Rgb => {
+                if let Some(k) = kernels {
+                    k.reader_rgb8_luma_row(dst_row, row_data);
+                } else {
+                    grayscale::reader_rgb8_row(dst_row, row_data);
+                }
+            }
+            png::ColorType::GrayscaleAlpha => grayscale::reader_luma_a8_row(dst_row, row_data),
+            png::ColorType::Rgba => grayscale::reader_rgba8_row(dst_row, row_data),
+            png::ColorType::Indexed => unreachable!(),
+        }
+        row_number += 1;
+    }
+    ensure!(
+        row_number == height_usize,
+        "The PNG page ended before its final row"
+    );
+    check_decode_cancelled()?;
+    #[cfg(test)]
+    record_bitmap_decode();
+    GrayImage::from_raw(width, height, pixels)
+        .context("The direct reader PNG decode changed image dimensions")
+        .map(Some)
 }
 
 fn decode_reader_grayscale_with_acceleration(
@@ -1951,5 +2053,67 @@ mod tests {
         let _ = writer.finish();
         let error = validate_page(&bytes).unwrap_err();
         assert!(error.to_string().contains("interlaced"));
+    }
+
+    #[test]
+    fn direct_reader_png_decoder_matches_generic_path_bit_for_bit() {
+        let encode = |color: png::ColorType, depth: png::BitDepth, raw: &[u8], palette: Option<&[u8]>| {
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::new(&mut out, 17, 13);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            if let Some(pal) = palette {
+                encoder.set_palette(pal);
+            }
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(raw).unwrap();
+            drop(writer);
+            out
+        };
+
+        let n = 17 * 13;
+        let gray_raw: Vec<u8> = (0..n).map(|i| ((i * 29 + 7) & 255) as u8).collect();
+        let rgb_raw: Vec<u8> = (0..n)
+            .flat_map(|i| [((i * 13) & 255) as u8, ((i * 37) & 255) as u8, ((i * 71) & 255) as u8])
+            .collect();
+        let luma_a_raw: Vec<u8> = (0..n)
+            .flat_map(|i| [((i * 19) & 255) as u8, ((i * 43) & 255) as u8])
+            .collect();
+        let rgba_raw: Vec<u8> = (0..n)
+            .flat_map(|i| {
+                [
+                    ((i * 11) & 255) as u8,
+                    ((i * 23) & 255) as u8,
+                    ((i * 53) & 255) as u8,
+                    ((i * 67) & 255) as u8,
+                ]
+            })
+            .collect();
+        let palette: Vec<u8> = (0..256u16)
+            .flat_map(|i| [i as u8, ((i * 3) & 255) as u8, ((i * 7) & 255) as u8])
+            .collect();
+        let indexed_raw: Vec<u8> = (0..n).map(|i| (i & 255) as u8).collect();
+
+        for bytes in [
+            encode(png::ColorType::Grayscale, png::BitDepth::Eight, &gray_raw, None),
+            encode(png::ColorType::Rgb, png::BitDepth::Eight, &rgb_raw, None),
+            encode(png::ColorType::GrayscaleAlpha, png::BitDepth::Eight, &luma_a_raw, None),
+            encode(png::ColorType::Rgba, png::BitDepth::Eight, &rgba_raw, None),
+            encode(png::ColorType::Indexed, png::BitDepth::Eight, &indexed_raw, Some(&palette)),
+        ] {
+            let direct = try_decode_reader_png_grayscale(&bytes)
+                .unwrap()
+                .expect("8-bit static PNG should take direct fast path");
+            let reference =
+                grayscale::into_reader_grayscale(decode_bounded_image(&bytes).unwrap()).unwrap();
+            assert_eq!(direct.dimensions(), reference.dimensions());
+            assert_eq!(direct.as_raw(), reference.as_raw());
+        }
+
+        // 16-bit PNG and non-PNG bytes cleanly fall back to None.
+        let gray16_raw: Vec<u8> = (0..n * 2).map(|i| (i & 255) as u8).collect();
+        let png16 = encode(png::ColorType::Grayscale, png::BitDepth::Sixteen, &gray16_raw, None);
+        assert!(try_decode_reader_png_grayscale(&png16).unwrap().is_none());
+        assert!(try_decode_reader_png_grayscale(b"not a png").unwrap().is_none());
     }
 }
