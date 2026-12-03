@@ -1257,6 +1257,16 @@ impl Platform {
         }
     }
 
+    /// Wait briefly on the direct-shelf path if the background toolbar probe has
+    /// already started, avoiding a slower synchronous helper respawn in `view()`.
+    pub fn wait_startup_toolbar_briefly(&self, timeout: Duration) {
+        if self.kindle && !self.sleep_requested.get() {
+            self.startup_toolbar
+                .borrow_mut()
+                .wait_briefly_if_started(timeout);
+        }
+    }
+
     pub(crate) fn view_status(&self, library: bool) -> ViewStatus {
         #[cfg(feature = "startup-stage-diagnostics")]
         use crate::reader_timing::{StartupToolbarStage, startup_toolbar_stage};
@@ -1960,7 +1970,7 @@ fn native_status(preferences: &Preferences) -> DeviceStatus {
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
 fn native_time() -> String {
-    command("date", &["+%H:%M"]).unwrap_or_else(|_| "--:--".into())
+    chrono::Local::now().format("%H:%M").to_string()
 }
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]

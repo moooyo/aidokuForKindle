@@ -131,6 +131,114 @@ struct Arguments {
     import: Option<PathBuf>,
 }
 
+impl Arguments {
+    /// Fast parser for the fixed launcher command line so normal Kindle boots
+    /// skip constructing `clap::Command` (~15–25 ms warm / ~80 ms cold).
+    /// Any unfamiliar, duplicated, or malformed argument falls back to `clap`.
+    fn parse_or_fast() -> Self {
+        Self::try_parse_fast(std::env::args_os().skip(1)).unwrap_or_else(Self::parse)
+    }
+
+    fn try_parse_fast(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
+        let mut parsed = Self {
+            capture_native_portrait: false,
+            capture_sleep_capability: false,
+            authorize_native_portrait_resume: None,
+            native_power_state: false,
+            native_power_state_timeout_ms: 700,
+            startup_serial_preparation: false,
+            startup_eager_covers: false,
+            print_startup_options: false,
+            device: DeviceProfile::Pw5,
+            kindle: false,
+            demo: false,
+            offline: false,
+            screen: "library".to_owned(),
+            landscape: false,
+            resume: false,
+            data_dir: None,
+            capture: None,
+            state_output: None,
+            performance_trace: None,
+            capture_settle_covers: false,
+            actions: None,
+            exit_after_ms: None,
+            import: None,
+        };
+        let mut seen_device = false;
+        let mut seen_data_dir = false;
+        let mut seen_trace = false;
+        while let Some(arg) = args.next() {
+            let flag = arg.to_str()?;
+            match flag {
+                "--kindle" => {
+                    if parsed.kindle {
+                        return None;
+                    }
+                    parsed.kindle = true;
+                }
+                "--resume" => {
+                    if parsed.resume {
+                        return None;
+                    }
+                    parsed.resume = true;
+                }
+                "--offline" => {
+                    if parsed.offline {
+                        return None;
+                    }
+                    parsed.offline = true;
+                }
+                "--device" => {
+                    if seen_device {
+                        return None;
+                    }
+                    let value = args.next()?;
+                    let value = value.to_str()?;
+                    parsed.device = parse_device_profile_fast(value)?;
+                    seen_device = true;
+                }
+                "--data-dir" => {
+                    if seen_data_dir {
+                        return None;
+                    }
+                    let value = args.next()?;
+                    if value.is_empty() || value.to_str().is_some_and(|s| s.starts_with('-')) {
+                        return None;
+                    }
+                    parsed.data_dir = Some(PathBuf::from(value));
+                    seen_data_dir = true;
+                }
+                "--performance-trace" => {
+                    if seen_trace {
+                        return None;
+                    }
+                    let value = args.next()?;
+                    if value.is_empty() || value.to_str().is_some_and(|s| s.starts_with('-')) {
+                        return None;
+                    }
+                    parsed.performance_trace = Some(PathBuf::from(value));
+                    seen_trace = true;
+                }
+                _ => return None,
+            }
+        }
+        Some(parsed)
+    }
+}
+
+fn parse_device_profile_fast(value: &str) -> Option<DeviceProfile> {
+    match value {
+        "pw5" | "paperwhite5" => Some(DeviceProfile::Pw5),
+        "pw6" | "paperwhite6" => Some(DeviceProfile::Pw6),
+        "scribe" | "scribe1" | "scribe2022" => Some(DeviceProfile::Scribe),
+        "scribe2" | "scribe2024" => Some(DeviceProfile::Scribe2),
+        "scribe3" | "scribe2025" => Some(DeviceProfile::Scribe3),
+        "scribe3-nofrontlight" => Some(DeviceProfile::Scribe3NoFrontlight),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScriptAction {
@@ -167,7 +275,7 @@ fn main() -> std::process::ExitCode {
         return code;
     }
     let process_entry = Instant::now();
-    let arguments = Arguments::parse();
+    let arguments = Arguments::parse_or_fast();
     if arguments.print_startup_options {
         let directory = arguments
             .data_dir
@@ -1220,4 +1328,57 @@ fn install_shutdown_signals() -> Result<()> {
 #[cfg(not(unix))]
 fn install_shutdown_signals() -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod cli_fast_path_tests {
+    use super::*;
+
+    fn fast(args: &[&str]) -> Option<Arguments> {
+        Arguments::try_parse_fast(args.iter().map(std::ffi::OsString::from))
+    }
+
+    #[test]
+    fn fast_cli_matches_clap_for_standard_launcher_invocations() {
+        for argv in [
+            &["--kindle", "--device", "scribe", "--data-dir", "/mnt/us/aidoku/data"][..],
+            &["--kindle", "--device", "pw6", "--data-dir", "/tmp/d", "--resume"][..],
+            &[
+                "--kindle",
+                "--device",
+                "scribe3-nofrontlight",
+                "--data-dir",
+                "/tmp/d",
+                "--offline",
+                "--performance-trace",
+                "/tmp/t.json",
+            ][..],
+        ] {
+            let mut full = vec!["aidoku"];
+            full.extend_from_slice(argv);
+            let via_clap = Arguments::try_parse_from(full).unwrap();
+            let via_fast = fast(argv).expect("fast parser must accept launcher invocation");
+            assert_eq!(via_fast.kindle, via_clap.kindle);
+            assert_eq!(via_fast.device, via_clap.device);
+            assert_eq!(via_fast.data_dir, via_clap.data_dir);
+            assert_eq!(via_fast.resume, via_clap.resume);
+            assert_eq!(via_fast.offline, via_clap.offline);
+            assert_eq!(via_fast.performance_trace, via_clap.performance_trace);
+            assert_eq!(via_fast.screen, via_clap.screen);
+            assert_eq!(
+                via_fast.native_power_state_timeout_ms,
+                via_clap.native_power_state_timeout_ms
+            );
+        }
+    }
+
+    #[test]
+    fn fast_cli_falls_back_to_clap_for_unfamiliar_or_malformed_flags() {
+        assert!(fast(&["--help"]).is_none());
+        assert!(fast(&["--kindle", "--demo"]).is_none());
+        assert!(fast(&["--device", "unknown"]).is_none());
+        assert!(fast(&["--kindle", "--kindle"]).is_none());
+        assert!(fast(&["--data-dir", "-x"]).is_none());
+        assert!(fast(&["--data-dir"]).is_none());
+    }
 }

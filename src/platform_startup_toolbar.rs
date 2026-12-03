@@ -43,6 +43,8 @@ struct Sample {
 
 struct InFlight {
     result: Receiver<Sample>,
+    buffered: Option<Sample>,
+    started: Arc<AtomicBool>,
     retired: Arc<AtomicBool>,
 }
 
@@ -55,6 +57,7 @@ impl Drop for InFlight {
 /// The producer owns only a bounded read, not the Platform or any GUI state.
 pub struct StartupToolbarProbe {
     result: Sender<Sample>,
+    started: Arc<AtomicBool>,
     retired: Arc<AtomicBool>,
 }
 
@@ -75,6 +78,7 @@ impl StartupToolbarProbe {
         if cancelled() {
             return;
         }
+        self.started.store(true, Ordering::Release);
         let at = Instant::now();
         crate::reader_timing::mark("startup_toolbar_probe_started");
         #[cfg(feature = "startup-stage-diagnostics")]
@@ -112,15 +116,34 @@ impl StartupToolbar {
             return None;
         }
         let (sender, receiver) = mpsc::channel();
+        let started = Arc::new(AtomicBool::new(false));
         let retired = Arc::new(AtomicBool::new(false));
         self.probe = Probe::Pending(InFlight {
             result: receiver,
+            buffered: None,
+            started: started.clone(),
             retired: retired.clone(),
         });
         Some(StartupToolbarProbe {
             result: sender,
+            started,
             retired,
         })
+    }
+
+    /// On the direct-shelf path, wait briefly for an already-started in-flight
+    /// helper session rather than cancelling it milliseconds before completion
+    /// and spawning a second synchronous helper process in `view()`.
+    pub(super) fn wait_briefly_if_started(&mut self, timeout: Duration) {
+        let Probe::Pending(pending) = &mut self.probe else {
+            return;
+        };
+        if pending.buffered.is_some() || !pending.started.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(sample) = pending.result.recv_timeout(timeout) {
+            pending.buffered = Some(sample);
+        }
     }
 
     pub(super) fn view(
@@ -134,13 +157,22 @@ impl StartupToolbar {
         {
             return Some(status.clone());
         }
-        let Probe::Pending(pending) = std::mem::replace(&mut self.probe, Probe::Finished) else {
+        if !matches!(self.probe, Probe::Pending(_)) {
+            return None;
+        }
+        // Compute local time/free-bytes before consuming the background sample so
+        // an in-flight probe gets that work window for free without waiting.
+        let (time, free_bytes) = local();
+        let Probe::Pending(mut pending) = std::mem::replace(&mut self.probe, Probe::Finished)
+        else {
             return None;
         };
-        let sample = pending.result.try_recv().ok();
+        let sample = pending
+            .buffered
+            .take()
+            .or_else(|| pending.result.try_recv().ok());
         // Never join the worker or wait for its result on the UI thread.
         drop(pending);
-        let (time, free_bytes) = local();
         let (wifi, battery, at) = match sample {
             Some(sample) if now.saturating_duration_since(sample.at) < MAX_SAMPLE_AGE => {
                 crate::reader_timing::mark("startup_toolbar_snapshot_used");

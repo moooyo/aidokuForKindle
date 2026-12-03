@@ -346,6 +346,10 @@ impl Startup {
         if !crate::bootstrap_lifecycle::startup_speculation_allowed() {
             return Ok(false);
         }
+        // Let an already-running background LIPC toolbar session finish rather
+        // than cancelling it a few milliseconds early and paying ~40 ms to spawn
+        // a second helper process synchronously in `sync_view()`.
+        platform.wait_startup_toolbar_briefly(Duration::from_millis(35));
         let prepared = self
             .prepared
             .take()

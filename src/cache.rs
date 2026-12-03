@@ -224,6 +224,7 @@ struct CacheState {
     reservations: HashMap<u64, Reservation>,
     leases: HashMap<String, u64>,
     stats: CacheStats,
+    maintenance_pending: bool,
 }
 
 #[derive(Default)]
@@ -359,11 +360,24 @@ pub struct CacheLease {
 
 impl CacheManager {
     pub fn open(data_dir: impl AsRef<Path>) -> Result<Self> {
-        Self::open_inner(data_dir.as_ref(), None)
+        Self::open_inner(data_dir.as_ref(), None, false)
+    }
+
+    /// Open the shared cache index without running directory reconciliation or
+    /// budget pruning until `finish_startup_maintenance()` or the first cache
+    /// operation. Keeps Library Frame #1 free of `fuse.fsp` bucket scans.
+    pub(crate) fn open_startup(data_dir: impl AsRef<Path>) -> Result<Self> {
+        Self::open_inner(data_dir.as_ref(), None, true)
     }
 
     pub fn open_with_config(data_dir: impl AsRef<Path>, config: CacheConfig) -> Result<Self> {
-        Self::open_inner(data_dir.as_ref(), Some(config))
+        Self::open_inner(data_dir.as_ref(), Some(config), false)
+    }
+
+    /// Run any deferred startup reconciliation and budget pruning now.
+    pub(crate) fn finish_startup_maintenance(&self) -> Result<()> {
+        let _ = self.lock()?;
+        Ok(())
     }
 
     /// The canonical shared cache root isolates in-memory artifact identities.
@@ -513,7 +527,11 @@ impl CacheManager {
             .collect()
     }
 
-    fn open_inner(data_dir: &Path, config: Option<CacheConfig>) -> Result<Self> {
+    fn open_inner(
+        data_dir: &Path,
+        config: Option<CacheConfig>,
+        defer_maintenance: bool,
+    ) -> Result<Self> {
         fs::create_dir_all(data_dir).context("Create the application cache parent")?;
         let data_dir =
             fs::canonicalize(data_dir).context("Resolve the application cache parent")?;
@@ -526,6 +544,8 @@ impl CacheManager {
             let manager = Self { inner };
             if let Some(config) = config {
                 manager.set_config(config)?;
+            } else if !defer_maintenance {
+                manager.finish_startup_maintenance()?;
             }
             return Ok(manager);
         }
@@ -641,10 +661,13 @@ impl CacheManager {
             reservations: HashMap::new(),
             leases: HashMap::new(),
             stats: CacheStats::default(),
+            maintenance_pending: defer_maintenance,
         };
-        reconcile(&root, &mut state)?;
-        state.refresh_totals()?;
-        prune_budget(&root, &mut state)?;
+        if !defer_maintenance {
+            reconcile(&root, &mut state)?;
+            state.refresh_totals()?;
+            prune_budget(&root, &mut state)?;
+        }
         let inner = Arc::new(CacheInner {
             root,
             state: FairMutex::new(state),
@@ -1504,10 +1527,18 @@ impl CacheManager {
     }
 
     fn lock(&self) -> Result<FairMutexGuard<'_, CacheState>> {
-        self.inner
+        let mut state = self
+            .inner
             .state
             .lock()
-            .map_err(|_| anyhow!("The shared disk cache state is unavailable"))
+            .map_err(|_| anyhow!("The shared disk cache state is unavailable"))?;
+        if state.maintenance_pending {
+            reconcile(&self.inner.root, &mut state)?;
+            state.refresh_totals()?;
+            prune_budget(&self.inner.root, &mut state)?;
+            state.maintenance_pending = false;
+        }
+        Ok(state)
     }
 }
 
@@ -4344,5 +4375,24 @@ mod tests {
         symlink(&outside, root.join("index.sqlite3")).unwrap();
         assert!(CacheManager::open(directory.path()).is_err());
         assert_eq!(fs::read(outside).unwrap(), b"original database bytes");
+    }
+
+    #[test]
+    fn startup_open_defers_reconciliation_until_explicit_maintenance_or_first_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let initial = CacheManager::open(directory.path()).unwrap();
+        let orphan = initial
+            .namespace()
+            .join("raw")
+            .join("ab")
+            .join(format!("{}.raw", "ab".repeat(32)));
+        fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+        fs::write(&orphan, b"unindexed").unwrap();
+        drop(initial);
+
+        let deferred = CacheManager::open_startup(directory.path()).unwrap();
+        assert!(orphan.exists(), "open_startup must defer directory reconcile");
+        deferred.finish_startup_maintenance().unwrap();
+        assert!(!orphan.exists(), "finish_startup_maintenance must reconcile orphans");
     }
 }

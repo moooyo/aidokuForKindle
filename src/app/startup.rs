@@ -169,7 +169,7 @@ impl App {
         fs::create_dir_all(&data_dir).context("Create the application data directory")?;
         let database = data_dir.join("library.sqlite3");
         let store = Store::open(&database)?;
-        let disk_cache = crate::cache::CacheManager::open(&data_dir)?;
+        let disk_cache = crate::cache::CacheManager::open_startup(&data_dir)?;
         if options.demo {
             crate::demo::seed_for_screen(
                 &store,
@@ -182,9 +182,9 @@ impl App {
                 store.save_source(&source)?;
             }
         }
-        // Overlap the suspended download worker's secondary SQLite open with
-        // network control, preferences, continuation, and log state startup.
-        let pending_downloads = DownloadWorker::spawn_initialized(
+        // Start the suspended download worker without blocking Library Frame #1
+        // on its secondary SQLite connection open.
+        let downloads = DownloadWorker::start_initialized_deferred(
             data_dir.clone(),
             database,
             crate::downloads::DownloadOptions {
@@ -240,7 +240,6 @@ impl App {
         };
         let data_management =
             data_management::DataManagementState::open(&data_dir, prefs.write_logs)?;
-        let downloads = pending_downloads.wait_ready()?;
         crate::reader_timing::mark("application_prepared");
         Ok((
             PreparedApp {
@@ -261,6 +260,14 @@ impl App {
 
     pub fn is_starting(&self) -> bool {
         self.startup_stage.is_some()
+    }
+
+    /// Run deferred startup cache reconciliation and budget pruning once
+    /// Library Frame #1 has been handed off to the EPDC driver.
+    pub fn finish_startup_maintenance(&self) {
+        if let Err(error) = self.disk_cache.finish_startup_maintenance() {
+            eprintln!("aidoku: deferred cache maintenance failed: {error:#}");
+        }
     }
 
     /// Coalesce cheap stages, yielding after a slow stage or blocked lifecycle.

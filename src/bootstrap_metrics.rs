@@ -137,6 +137,7 @@ pub fn observe(
                 startup.borrow_mut().finish_deferred_fonts();
             }
             if let Some(app) = application.upgrade().and_then(|slot| slot.borrow().clone()) {
+                app.borrow().finish_startup_maintenance();
                 app.borrow_mut().begin_startup_cover_publication(last_cover_grace);
             }
             let ui = ui.as_weak();

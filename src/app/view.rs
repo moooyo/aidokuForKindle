@@ -84,13 +84,16 @@ impl App {
         }
         let sources = context.sources;
         let today = view_today(self.options.demo);
-        if self.route == "library" && !self.selection_mode {
+        if self.route == "library"
+            && !self.selection_mode
+            && !matches!(self.startup_stage, Some(startup::AttachStage::View))
+        {
             self.current_book_id = self
                 .store
                 .library_continuation(self.current_book_id.as_deref())?;
         }
 
-        if let Some(counts) = context.library_counts {
+        if let Some(ref counts) = context.library_counts {
             state.set_library_count(counts.total as i32);
             state.set_reading_count(counts.reading as i32);
             state.set_planned_count(counts.planned as i32);
@@ -112,27 +115,31 @@ impl App {
         state.set_catalog_filter(self.catalog_filter);
         state.set_catalog_has_more(self.catalog_has_more);
         state.set_catalog_search_results(self.showing_all_search_results());
-        let catalog_tabs: Vec<_> = if self.options.demo {
-            ["popular", "latest", "new"]
-                .into_iter()
-                .map(|id| listing_label(id, id).into())
-                .collect()
-        } else {
-            self.catalog_listings
-                .iter()
-                .map(|(id, label)| listing_label(id, label).into())
-                .collect()
-        };
-        state.set_catalog_tabs(model(catalog_tabs));
+        if show_catalog {
+            let catalog_tabs: Vec<_> = if self.options.demo {
+                ["popular", "latest", "new"]
+                    .into_iter()
+                    .map(|id| listing_label(id, id).into())
+                    .collect()
+            } else {
+                self.catalog_listings
+                    .iter()
+                    .map(|(id, label)| listing_label(id, label).into())
+                    .collect()
+            };
+            state.set_catalog_tabs(model(catalog_tabs));
+        }
         state.set_history_filter(self.history_filter);
         state.set_selection_mode(self.selection_mode);
         state.set_chapter_selection_mode(self.selected_chapters.is_some());
         state.set_selected_chapter_count(
             self.selected_chapters.as_ref().map_or(0, HashSet::len) as i32
         );
-        let mut selected: Vec<_> = self.selected.iter().cloned().collect();
-        selected.sort();
-        state.set_selected_books(model(selected.into_iter().map(Into::into)));
+        if !self.selected.is_empty() || state.get_selected_books().row_count() > 0 {
+            let mut selected: Vec<_> = self.selected.iter().cloned().collect();
+            selected.sort();
+            state.set_selected_books(model(selected.into_iter().map(Into::into)));
+        }
 
         let status = self.platform.view_status(show_library);
         let (time, battery, wifi) = if self.options.demo {
@@ -195,70 +202,88 @@ impl App {
         };
         let mut library_page_count = 1;
         if show_library {
-            let library_page_size = if large { 15 } else { 8 };
-            let batched = state.get_optimized_library_projection();
-            crate::reader_timing::mark("library_page_projection_started");
-            let visible = self.store.project_library_grid(
-                LibraryQuery {
-                    category: self.library_filter,
-                    unread_only: false,
-                    downloaded_only: false,
-                    sort_title: false,
-                    demo_order: self.options.demo,
-                    sort_key: Some(self.interactions.library_sort.id()),
-                    ascending: self.interactions.library_ascending,
-                    filters: self.interactions.library_filters,
-                },
-                self.page,
-                library_page_size,
-                batched,
-                |mut book, metadata| {
-                    if self.options.demo
-                        && let Some(path) = crate::demo::library_cover(&self.data_dir, &book, large)
-                    {
-                        book.cover = path.to_string_lossy().into_owned();
-                    }
-                    self.book_item(&book, &metadata, true)
-                },
-            )?;
-            self.page = visible.page;
-            library_page_count = visible.total.div_ceil(library_page_size).max(1);
-            let mut rows = visible.items;
-            resolve_book_title_collisions(&mut rows);
-            sync_visible_rows(
-                state.get_books(),
-                rows,
-                |left, right| left.id == right.id,
-                |rows| state.set_books(rows),
-            );
-            crate::reader_timing::mark(if batched {
-                "library_page_projection_batched"
+            let library_empty = context
+                .library_counts
+                .as_ref()
+                .is_some_and(|counts| counts.total == 0);
+            if library_empty {
+                self.page = 1;
+                if state.get_books().row_count() > 0 {
+                    state.set_books(model(Vec::new()));
+                }
             } else {
-                "library_page_projection_rowwise"
-            });
+                let library_page_size = if large { 15 } else { 8 };
+                let batched = state.get_optimized_library_projection();
+                crate::reader_timing::mark("library_page_projection_started");
+                let visible = self.store.project_library_grid(
+                    LibraryQuery {
+                        category: self.library_filter,
+                        unread_only: false,
+                        downloaded_only: false,
+                        sort_title: false,
+                        demo_order: self.options.demo,
+                        sort_key: Some(self.interactions.library_sort.id()),
+                        ascending: self.interactions.library_ascending,
+                        filters: self.interactions.library_filters,
+                    },
+                    self.page,
+                    library_page_size,
+                    batched,
+                    |mut book, metadata| {
+                        if self.options.demo
+                            && let Some(path) =
+                                crate::demo::library_cover(&self.data_dir, &book, large)
+                        {
+                            book.cover = path.to_string_lossy().into_owned();
+                        }
+                        self.book_item(&book, &metadata, true)
+                    },
+                )?;
+                self.page = visible.page;
+                library_page_count = visible.total.div_ceil(library_page_size).max(1);
+                let mut rows = visible.items;
+                resolve_book_title_collisions(&mut rows);
+                sync_visible_rows(
+                    state.get_books(),
+                    rows,
+                    |left, right| left.id == right.id,
+                    |rows| state.set_books(rows),
+                );
+                crate::reader_timing::mark(if batched {
+                    "library_page_projection_batched"
+                } else {
+                    "library_page_projection_rowwise"
+                });
+            }
         }
 
         if show_library && large {
-            let mut updates = Vec::new();
-            let daily_updates = self.store.daily_updates_view_page(
-                &today.format("%Y-%m-%d").to_string(),
-                self.options.demo,
-                true,
-                1,
-                3,
-            )?;
-            for (book, chapter) in &daily_updates.items {
-                let mut row = self.view_book(book, false)?;
-                row.subtitle = format!(
-                    "{}{}{}",
-                    tr("chapter_prefix"),
-                    number(chapter.number),
-                    tr("chapter_suffix")
-                )
-                .into();
-                updates.push(row);
+            if context.daily_update_count == 0 {
+                if state.get_updates().row_count() > 0 {
+                    state.set_updates(model(Vec::new()));
+                }
+            } else {
+                let mut updates = Vec::new();
+                let daily_updates = self.store.daily_updates_view_page(
+                    &today.format("%Y-%m-%d").to_string(),
+                    self.options.demo,
+                    true,
+                    1,
+                    3,
+                )?;
+                for (book, chapter) in &daily_updates.items {
+                    let mut row = self.view_book(book, false)?;
+                    row.subtitle = format!(
+                        "{}{}{}",
+                        tr("chapter_prefix"),
+                        number(chapter.number),
+                        tr("chapter_suffix")
+                    )
+                    .into();
+                    updates.push(row);
+                }
+                state.set_updates(model(updates));
             }
-            state.set_updates(model(updates));
         }
 
         let mut source_page_count = 1;
@@ -636,270 +661,275 @@ impl App {
             apply_history_layout(&mut visible_history, large);
             state.set_history(model(visible_history));
         }
-        state.set_query(self.query.clone().into());
-        let scope = self.visible_search_scope();
-        state.set_search_scope(scope.into());
-        let eligible: Vec<_> = sources
-            .iter()
-            .filter(|source| self.searchable_source(source))
-            .collect();
-        state.set_search_scope_name(if scope == "library" {
-            tr("library").into()
-        } else {
-            eligible
-                .iter()
-                .find(|source| source.id == scope)
-                .map(|source| source.name.as_str())
-                .unwrap_or(scope)
-                .into()
-        });
-        let searched = self
-            .search_results
-            .iter()
-            .filter(|result| !result.pending)
-            .count();
-        let found = self
-            .search_results
-            .iter()
-            .filter(|result| !result.books.is_empty())
-            .count();
-        state.set_search_source_count(eligible.len() as i32);
-        state.set_search_has_results(found > 0);
-        state.set_search_has_errors(
-            self.search_results
-                .iter()
-                .any(|result| result.error.is_some()),
-        );
-        state.set_search_pending(self.search_results.iter().any(|result| result.pending));
-        let mut shortcut_sources = eligible;
-        shortcut_sources.sort_by_key(|source| match source.id.as_str() {
-            "mangadex" => 0,
-            "komga" => 1,
-            "local" => 2,
-            _ => 3,
-        });
-        let shortcut_count = shortcut_sources.len().min(if large { 3 } else { 2 });
-        let mut search_sources = shortcut_sources
-            .iter()
-            .enumerate()
-            .map(|(index, source)| {
-                let mut row = source_row(source, &self.available);
-                if index < shortcut_count {
-                    row.display_name =
-                        source_display_name_with_budget(&source.name, 14 * 4, 4).into();
-                }
-                row
-            })
-            .collect::<Vec<_>>();
-        resolve_source_name_collisions(&mut search_sources[..shortcut_count], 14 * 4);
-        state.set_search_sources(model(search_sources));
-        let typing = show_search
-            && self.keyboard_target == "search"
-            && (self.modal == "keyboard" || self.modal_context == "search-scope:typing");
-        let mut local_matches = Vec::new();
-        if typing {
-            let query = self.keyboard.text().trim();
-            let limit = if large { 3 } else { 2 };
-            let books = if query.is_empty() {
-                Vec::new()
-            } else {
-                self.store.library_search_matches(query, limit)?
-            };
-            for book in books {
-                let metadata = self.store.book_view_metadata(&book.id)?;
-                let mut row = self.book_item(&book, &metadata, true);
-                row.subtitle = if let Some(progress) = metadata.progress.as_ref() {
-                    self.store
-                        .chapter(&progress.chapter_id)?
-                        .map(|chapter| {
-                            format!(
-                                "{} · {} / {} {}",
-                                chapter_label(&chapter),
-                                progress.page,
-                                progress.total,
-                                tr("pages_unit"),
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            format!(
-                                "{} / {} {}",
-                                progress.page,
-                                progress.total,
-                                tr("pages_unit")
-                            )
-                        })
-                } else {
-                    let source = sources.iter().find(|source| source.id == book.source_id);
-                    format!(
-                        "{} · {}",
-                        source
-                            .map(|source| source.name.as_str())
-                            .unwrap_or(&book.source_id),
-                        status_label(&book.status)
-                    )
-                }
-                .into();
-                local_matches.push(row);
-            }
-        }
-        resolve_book_title_collisions(&mut local_matches);
-        state.set_search_local_matches(model(local_matches));
-        state.set_search_status(
-            if self.query.is_empty() {
-                String::new()
-            } else if self.search_scope == "library" {
-                format!(
-                    "{}{}{} · {} · {} {}",
-                    tr("opening_quote"),
-                    self.query,
-                    tr("closing_quote"),
-                    tr("library"),
-                    self.search_results
-                        .iter()
-                        .map(|result| result.books.len())
-                        .sum::<usize>(),
-                    tr("books_unit")
-                )
-            } else {
-                format!(
-                    "{}{}{} · {} {} {} · {} {}",
-                    tr("opening_quote"),
-                    self.query,
-                    tr("closing_quote"),
-                    tr("searched"),
-                    searched,
-                    tr("sources_unit"),
-                    found,
-                    tr("sources_with_results")
-                )
-            }
-            .into(),
-        );
         let mut search_page_count = 1;
-        if show_search && !typing {
-            let mut groups = Vec::new();
-            for result in &self.search_results {
-                let books = result
-                    .books
+        if show_search
+            || self.modal_context.starts_with("search-scope")
+            || self.keyboard_target == "search"
+        {
+            state.set_query(self.query.clone().into());
+            let scope = self.visible_search_scope();
+            state.set_search_scope(scope.into());
+            let eligible: Vec<_> = sources
+                .iter()
+                .filter(|source| self.searchable_source(source))
+                .collect();
+            state.set_search_scope_name(if scope == "library" {
+                tr("library").into()
+            } else {
+                eligible
                     .iter()
-                    .take(2)
-                    .map(|book| self.book_item(book, &BookViewMetadata::default(), false))
-                    .collect::<Vec<_>>();
-                let unsupported = result.error.as_ref().is_some_and(|error| {
-                    let error = error.to_ascii_lowercase();
-                    error.contains("unsupported")
-                        || error.contains("does not support")
-                        || error.contains("requires javascript")
-                        || error.contains("browser verification")
-                });
-                let timeout = result.error.as_ref().is_some_and(|error| {
-                    let error = error.to_ascii_lowercase();
-                    error.contains("timeout")
-                        || error.contains("timed out")
-                        || error.contains("超时")
-                        || error.contains("逾時")
-                        || error.contains("タイムアウト")
-                });
-                groups.push(SearchGroup {
-                    id: result.id.clone().into(),
-                    title: result.title.clone().into(),
-                    status: if result.pending {
-                        tr("searching")
-                    } else {
-                        result
-                            .error
-                            .as_ref()
-                            .map(|_| {
-                                tr(if unsupported {
-                                    "source_unsupported"
-                                } else if timeout {
-                                    "search_timeout_short"
-                                } else {
-                                    "error"
-                                })
+                    .find(|source| source.id == scope)
+                    .map(|source| source.name.as_str())
+                    .unwrap_or(scope)
+                    .into()
+            });
+            let searched = self
+                .search_results
+                .iter()
+                .filter(|result| !result.pending)
+                .count();
+            let found = self
+                .search_results
+                .iter()
+                .filter(|result| !result.books.is_empty())
+                .count();
+            state.set_search_source_count(eligible.len() as i32);
+            state.set_search_has_results(found > 0);
+            state.set_search_has_errors(
+                self.search_results
+                    .iter()
+                    .any(|result| result.error.is_some()),
+            );
+            state.set_search_pending(self.search_results.iter().any(|result| result.pending));
+            let mut shortcut_sources = eligible;
+            shortcut_sources.sort_by_key(|source| match source.id.as_str() {
+                "mangadex" => 0,
+                "komga" => 1,
+                "local" => 2,
+                _ => 3,
+            });
+            let shortcut_count = shortcut_sources.len().min(if large { 3 } else { 2 });
+            let mut search_sources = shortcut_sources
+                .iter()
+                .enumerate()
+                .map(|(index, source)| {
+                    let mut row = source_row(source, &self.available);
+                    if index < shortcut_count {
+                        row.display_name =
+                            source_display_name_with_budget(&source.name, 14 * 4, 4).into();
+                    }
+                    row
+                })
+                .collect::<Vec<_>>();
+            resolve_source_name_collisions(&mut search_sources[..shortcut_count], 14 * 4);
+            state.set_search_sources(model(search_sources));
+            let typing = show_search
+                && self.keyboard_target == "search"
+                && (self.modal == "keyboard" || self.modal_context == "search-scope:typing");
+            let mut local_matches = Vec::new();
+            if typing {
+                let query = self.keyboard.text().trim();
+                let limit = if large { 3 } else { 2 };
+                let books = if query.is_empty() {
+                    Vec::new()
+                } else {
+                    self.store.library_search_matches(query, limit)?
+                };
+                for book in books {
+                    let metadata = self.store.book_view_metadata(&book.id)?;
+                    let mut row = self.book_item(&book, &metadata, true);
+                    row.subtitle = if let Some(progress) = metadata.progress.as_ref() {
+                        self.store
+                            .chapter(&progress.chapter_id)?
+                            .map(|chapter| {
+                                format!(
+                                    "{} · {} / {} {}",
+                                    chapter_label(&chapter),
+                                    progress.page,
+                                    progress.total,
+                                    tr("pages_unit"),
+                                )
                             })
                             .unwrap_or_else(|| {
-                                if result.books.is_empty() {
-                                    tr("no_results")
-                                } else {
-                                    String::new()
-                                }
+                                format!(
+                                    "{} / {} {}",
+                                    progress.page,
+                                    progress.total,
+                                    tr("pages_unit")
+                                )
                             })
-                    }
-                    .into(),
-                    error: result.error.is_some(),
-                    pending: result.pending,
-                    error_detail: if unsupported {
-                        tr("source_unsupported")
                     } else {
-                        tr("network_error")
+                        let source = sources.iter().find(|source| source.id == book.source_id);
+                        format!(
+                            "{} · {}",
+                            source
+                                .map(|source| source.name.as_str())
+                                .unwrap_or(&book.source_id),
+                            status_label(&book.status)
+                        )
                     }
-                    .into(),
-                    count: result.books.len() as i32,
-                    has_more: result.has_next,
-                    books: model(books),
-                });
-            }
-            let group_pages = search_pages(
-                &groups,
-                self.platform
-                    .runtime_logical_size(self.display_landscape())
-                    .1,
-                large,
-            );
-            search_page_count = group_pages.len().max(1);
-            let search_page = if self.route == "search" {
-                self.page.clamp(1, search_page_count)
-            } else {
-                1
-            };
-            let mut visible_groups = group_pages
-                .get(search_page - 1)
-                .cloned()
-                .unwrap_or_default();
-            for group in &mut visible_groups {
-                let mut books = Vec::new();
-                for index in 0..group.books.row_count() {
-                    let Some(mut item) = group.books.row_data(index) else {
-                        continue;
-                    };
-                    let book = self
-                        .search_results
-                        .iter()
-                        .find(|result| result.id == group.id.as_str())
-                        .and_then(|result| {
-                            result.books.iter().find(|book| book.id == item.id.as_str())
-                        })
-                        .cloned();
-                    if let Some(book) = book {
-                        let metadata = self.store.book_view_metadata(&book.id)?;
-                        let mut visible = self.book_item(&book, &metadata, true);
-                        let status = status_label(&book.status);
-                        let chapters = book.chapter_count.max(
-                            metadata
-                                .book
-                                .as_ref()
-                                .map_or(0, |stored| stored.chapter_count),
-                        );
-                        let chapter_label = if chapters > 0 {
-                            format!("{chapters} {}", tr("chapters_unit"))
-                        } else {
-                            String::new()
-                        };
-                        visible.subtitle = [book.author.trim(), &status, &chapter_label]
-                            .into_iter()
-                            .filter(|value| !value.is_empty())
-                            .collect::<Vec<_>>()
-                            .join(" · ")
-                            .into();
-                        item = visible;
-                    }
-                    books.push(item);
+                    .into();
+                    local_matches.push(row);
                 }
-                resolve_book_title_collisions(&mut books);
-                group.books = model(books);
             }
-            state.set_search_groups(model(visible_groups));
+            resolve_book_title_collisions(&mut local_matches);
+            state.set_search_local_matches(model(local_matches));
+            state.set_search_status(
+                if self.query.is_empty() {
+                    String::new()
+                } else if self.search_scope == "library" {
+                    format!(
+                        "{}{}{} · {} · {} {}",
+                        tr("opening_quote"),
+                        self.query,
+                        tr("closing_quote"),
+                        tr("library"),
+                        self.search_results
+                            .iter()
+                            .map(|result| result.books.len())
+                            .sum::<usize>(),
+                        tr("books_unit")
+                    )
+                } else {
+                    format!(
+                        "{}{}{} · {} {} {} · {} {}",
+                        tr("opening_quote"),
+                        self.query,
+                        tr("closing_quote"),
+                        tr("searched"),
+                        searched,
+                        tr("sources_unit"),
+                        found,
+                        tr("sources_with_results")
+                    )
+                }
+                .into(),
+            );
+            if show_search && !typing {
+                let mut groups = Vec::new();
+                for result in &self.search_results {
+                    let books = result
+                        .books
+                        .iter()
+                        .take(2)
+                        .map(|book| self.book_item(book, &BookViewMetadata::default(), false))
+                        .collect::<Vec<_>>();
+                    let unsupported = result.error.as_ref().is_some_and(|error| {
+                        let error = error.to_ascii_lowercase();
+                        error.contains("unsupported")
+                            || error.contains("does not support")
+                            || error.contains("requires javascript")
+                            || error.contains("browser verification")
+                    });
+                    let timeout = result.error.as_ref().is_some_and(|error| {
+                        let error = error.to_ascii_lowercase();
+                        error.contains("timeout")
+                            || error.contains("timed out")
+                            || error.contains("超时")
+                            || error.contains("逾時")
+                            || error.contains("タイムアウト")
+                    });
+                    groups.push(SearchGroup {
+                        id: result.id.clone().into(),
+                        title: result.title.clone().into(),
+                        status: if result.pending {
+                            tr("searching")
+                        } else {
+                            result
+                                .error
+                                .as_ref()
+                                .map(|_| {
+                                    tr(if unsupported {
+                                        "source_unsupported"
+                                    } else if timeout {
+                                        "search_timeout_short"
+                                    } else {
+                                        "error"
+                                    })
+                                })
+                                .unwrap_or_else(|| {
+                                    if result.books.is_empty() {
+                                        tr("no_results")
+                                    } else {
+                                        String::new()
+                                    }
+                                })
+                        }
+                        .into(),
+                        error: result.error.is_some(),
+                        pending: result.pending,
+                        error_detail: if unsupported {
+                            tr("source_unsupported")
+                        } else {
+                            tr("network_error")
+                        }
+                        .into(),
+                        count: result.books.len() as i32,
+                        has_more: result.has_next,
+                        books: model(books),
+                    });
+                }
+                let group_pages = search_pages(
+                    &groups,
+                    self.platform
+                        .runtime_logical_size(self.display_landscape())
+                        .1,
+                    large,
+                );
+                search_page_count = group_pages.len().max(1);
+                let search_page = if self.route == "search" {
+                    self.page.clamp(1, search_page_count)
+                } else {
+                    1
+                };
+                let mut visible_groups = group_pages
+                    .get(search_page - 1)
+                    .cloned()
+                    .unwrap_or_default();
+                for group in &mut visible_groups {
+                    let mut books = Vec::new();
+                    for index in 0..group.books.row_count() {
+                        let Some(mut item) = group.books.row_data(index) else {
+                            continue;
+                        };
+                        let book = self
+                            .search_results
+                            .iter()
+                            .find(|result| result.id == group.id.as_str())
+                            .and_then(|result| {
+                                result.books.iter().find(|book| book.id == item.id.as_str())
+                            })
+                            .cloned();
+                        if let Some(book) = book {
+                            let metadata = self.store.book_view_metadata(&book.id)?;
+                            let mut visible = self.book_item(&book, &metadata, true);
+                            let status = status_label(&book.status);
+                            let chapters = book.chapter_count.max(
+                                metadata
+                                    .book
+                                    .as_ref()
+                                    .map_or(0, |stored| stored.chapter_count),
+                            );
+                            let chapter_label = if chapters > 0 {
+                                format!("{chapters} {}", tr("chapters_unit"))
+                            } else {
+                                String::new()
+                            };
+                            visible.subtitle = [book.author.trim(), &status, &chapter_label]
+                                .into_iter()
+                                .filter(|value| !value.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                                .into();
+                            item = visible;
+                        }
+                        books.push(item);
+                    }
+                    resolve_book_title_collisions(&mut books);
+                    group.books = model(books);
+                }
+                state.set_search_groups(model(visible_groups));
+            }
         }
 
         let settings_page_count = 1;
@@ -932,7 +962,13 @@ impl App {
         self.page = self.page.clamp(1, page_count);
         state.set_page(self.page as i32);
         state.set_page_count(page_count as i32);
-        self.sync_overlay_view(&state);
+        if !(matches!(self.startup_stage, Some(startup::AttachStage::View))
+            && self.modal.is_empty()
+            && self.keyboard.text().is_empty()
+            && self.keyboard_target.is_empty())
+        {
+            self.sync_overlay_view(&state);
+        }
         Ok(())
     }
 
