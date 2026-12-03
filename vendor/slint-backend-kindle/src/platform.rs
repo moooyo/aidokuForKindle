@@ -125,13 +125,14 @@ impl KindlePlatform {
 
     fn begin_input_boundary(
         &self,
-        touch: &mut TouchInput,
+        touch: &mut Option<TouchInput>,
         epoch: &mut InputEpoch,
     ) -> Result<(), PlatformError> {
         self.lifecycle
             .input_generation
             .store(epoch.begin(), Ordering::Release);
-        if let Err(error) = touch.cancel_and_synchronize(&self.window, &self.input_observer)
+        if let Some(touch) = touch.as_mut()
+            && let Err(error) = touch.cancel_and_synchronize(&self.window, &self.input_observer)
             && !synchronization_retryable(&error)
         {
             return Err(PlatformError::Other(format!(
@@ -148,7 +149,7 @@ impl KindlePlatform {
     fn observe_portrait(
         &self,
         framebuffer: &Framebuffer,
-        touch: &mut TouchInput,
+        touch: &mut Option<TouchInput>,
         portrait: &mut LivePortrait,
         epoch: &mut InputEpoch,
     ) -> Result<bool, PlatformError> {
@@ -177,7 +178,7 @@ impl KindlePlatform {
 
     fn synchronize_portrait_ownership(
         &self,
-        touch: &mut TouchInput,
+        touch: &mut Option<TouchInput>,
         framebuffer: &Framebuffer,
         portrait: &mut LivePortrait,
         epoch: &mut InputEpoch,
@@ -230,7 +231,7 @@ impl KindlePlatform {
 
     fn apply_requested_rotation(
         &self,
-        touch: &mut TouchInput,
+        touch: &mut Option<TouchInput>,
         epoch: &mut InputEpoch,
         applied_rotation: &mut u32,
         panel_size: (u32, u32),
@@ -401,7 +402,7 @@ impl KindlePlatform {
 
     fn apply_external_ownership(
         &self,
-        touch: &mut TouchInput,
+        touch: &mut Option<TouchInput>,
         framebuffer: &Framebuffer,
     ) -> Result<bool, PlatformError> {
         let requested = self.lifecycle.pause_requested.load(Ordering::Acquire);
@@ -412,11 +413,13 @@ impl KindlePlatform {
             }
             self.window
                 .try_dispatch_event(slint::platform::WindowEvent::PointerExited)?;
-            touch.set_active(false).map_err(|error| {
-                PlatformError::Other(format!(
-                    "release native touch for stock screensaver: {error}"
-                ))
-            })?;
+            if let Some(touch) = touch.as_mut() {
+                touch.set_active(false).map_err(|error| {
+                    PlatformError::Other(format!(
+                        "release native touch for stock screensaver: {error}"
+                    ))
+                })?;
+            }
             framebuffer.wait_for_native_handoff().map_err(|error| {
                 PlatformError::Other(format!(
                     "failed to settle raw display before native handoff: {error}"
@@ -431,11 +434,13 @@ impl KindlePlatform {
                 .expect("refresh queue poisoned")
                 .take();
         } else if !requested && applied {
-            touch.set_active(true).map_err(|error| {
-                PlatformError::Other(format!(
-                    "retake native touch after stock screensaver: {error}"
-                ))
-            })?;
+            if let Some(touch) = touch.as_mut() {
+                touch.set_active(true).map_err(|error| {
+                    PlatformError::Other(format!(
+                        "retake native touch after stock screensaver: {error}"
+                    ))
+                })?;
+            }
             self.lifecycle
                 .input_released
                 .store(false, Ordering::Release);
@@ -468,7 +473,7 @@ impl KindlePlatform {
     fn suspend_if_idle(
         &self,
         frame_buffer: &Framebuffer,
-        touch: &mut TouchInput,
+        touch: &mut Option<TouchInput>,
         portrait: &mut LivePortrait,
         epoch: &mut InputEpoch,
         wakealarm: Option<&Path>,
@@ -608,10 +613,10 @@ impl Platform for KindlePlatform {
         let mut input_epoch = InputEpoch::default();
         let mut frame_buffer = Framebuffer::open()
             .map_err(|error| PlatformError::Other(format!("failed to open /dev/fb0: {error}")))?;
-        let mut touch_input =
-            TouchInput::open(frame_buffer.width, frame_buffer.height).map_err(|error| {
-                PlatformError::Other(format!("failed to open touch input: {error}"))
-            })?;
+        // Frame #1 starts behind the full-frame input barrier; defer evdev touch
+        // discovery/EVIOCGRAB and RTC wakealarm probing until immediately after
+        // Frame #1 submits so they run hidden inside the ~450 ms hardware GC16 wait.
+        let mut touch_input: Option<TouchInput> = None;
 
         if self.quit_flag.load(Ordering::SeqCst) {
             return self.event_loop_result();
@@ -664,9 +669,13 @@ impl Platform for KindlePlatform {
             (applied_rotation + portrait.render_offset(compatibility_offset)) % 360;
         let mut direct_gray_active = false;
         let mut direct_gray_drawn_gen: Option<u64> = None;
-        self.window.set_size(window_size(applied_rotation));
+        let initial_size = window_size(applied_rotation);
+        if self.window.size() != initial_size {
+            self.window.set_size(initial_size);
+        }
         let wakeup_read_fd = self.wakeup.read.as_raw_fd();
-        let wakealarm = find_wakealarm().ok();
+        let mut wakealarm: Option<std::path::PathBuf> = None;
+        let mut wakealarm_probed = false;
         let mut last_interaction = Instant::now();
 
         loop {
@@ -742,7 +751,7 @@ impl Platform for KindlePlatform {
                     fd: if ownership_paused || input_epoch.needs_frame() || portrait.is_blocked() {
                         -1
                     } else {
-                        touch_input.fd()
+                        touch_input.as_ref().map_or(-1, TouchInput::fd)
                     },
                     events: libc::POLLIN,
                     revents: 0,
@@ -844,8 +853,9 @@ impl Platform for KindlePlatform {
                     && input_epoch.awaiting_snapshot()
                     && (file_descriptors[1].revents & libc::POLLIN != 0
                         || file_descriptors[2].revents & libc::POLLIN != 0)
+                    && let Some(touch) = touch_input.as_mut()
                 {
-                    match touch_input.synchronize_after_frame() {
+                    match touch.synchronize_after_frame() {
                         Ok(()) => {
                             input_epoch.complete_frame();
                             if let Some(mut checkpoint) = input_checkpoint.take() {
@@ -869,9 +879,10 @@ impl Platform for KindlePlatform {
                     && !portrait.is_blocked()
                     && input_epoch.accepts(touch_generation)
                     && file_descriptors[1].revents & libc::POLLIN != 0
+                    && let Some(touch) = touch_input.as_mut()
                 {
                     last_interaction = Instant::now();
-                    match touch_input.poll(
+                    match touch.poll(
                         &self.window,
                         portrait.touch_rotation(applied_rotation),
                         &self.input_observer,
@@ -1277,6 +1288,21 @@ impl Platform for KindlePlatform {
                     crate::draw_diagnostics::library_completion(checkpoint.frame_sequence, marker);
                 }
             }
+            if !wakealarm_probed && !self.quit_flag.load(Ordering::SeqCst) {
+                wakealarm = find_wakealarm().ok();
+                wakealarm_probed = true;
+            }
+            if touch_input.is_none()
+                && !self.lifecycle.applied_paused.load(Ordering::Acquire)
+                && !self.lifecycle.pause_requested.load(Ordering::Acquire)
+                && !self.quit_flag.load(Ordering::SeqCst)
+            {
+                touch_input = Some(
+                    TouchInput::open(frame_buffer.width, frame_buffer.height).map_err(|error| {
+                        PlatformError::Other(format!("failed to open touch input: {error}"))
+                    })?,
+                );
+            }
             if let Some(token) = sleep_token {
                 let receipt = sleep_submission.as_ref().ok_or_else(|| {
                     PlatformError::Other("sleep presentation has no accepted update".into())
@@ -1335,7 +1361,12 @@ impl Platform for KindlePlatform {
                         .resume_full_frame_count
                         .fetch_add(1, Ordering::AcqRel);
                 }
-                match touch_input.synchronize_after_frame() {
+                let Some(touch) = touch_input.as_mut() else {
+                    // Pause or quit arrived before touch was opened; let the
+                    // next loop turn handle handoff/exit without grabbing input.
+                    continue;
+                };
+                match touch.synchronize_after_frame() {
                     Ok(()) => input_epoch.complete_frame(),
                     Err(error) if synchronization_retryable(&error) => {}
                     Err(error) => {
