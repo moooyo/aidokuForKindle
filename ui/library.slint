@@ -37,7 +37,8 @@ component LibraryBookCaption inherits Rectangle {
 }
 
 export component LibraryPage inherits Rectangle {
-    background: Theme.paper;
+    // AppWindow paints Theme.paper across the full viewport; keep this root
+    // transparent to avoid a redundant 4.2 MB full-screen fill on Frame #1.
     clip: true;
     property <int> columns: State.large-screen ? 5 : 4;
     property <int> rows: State.large-screen ? 3 : 2;

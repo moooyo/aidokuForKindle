@@ -631,7 +631,6 @@ export component EmptyState inherits Rectangle {
 export component StatusBar inherits Rectangle {
     x: 0px;
     y: 0px;
-    background: Theme.paper;
     height: Theme.status-height;
     property <color> foreground: Theme.ink;
     property <length> status-font: State.large-screen ? 16px : 14px;
@@ -675,7 +674,6 @@ component NavigationIcon inherits Path {
 }
 
 export component Navigation inherits Rectangle {
-    background: Theme.paper;
     height: Theme.tab-bar-height;
     property <bool> selection: State.route == "library" && State.selection-mode;
     property <length> tab-width: root.width / 5;
@@ -685,7 +683,6 @@ export component Navigation inherits Rectangle {
         for label[index] in [Strings.library, Strings.browse, Strings.search, Strings.history, Strings.settings]: Rectangle {
             x: index * root.tab-width; y: 1.5px; width: root.tab-width; height: root.height - 1.5px;
             clip: true;
-            background: Theme.paper;
             accessible-role: tab;
             accessible-label: label;
             accessible-checkable: true;

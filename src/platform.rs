@@ -482,6 +482,20 @@ impl Platform {
         self.reader_animation_left.set(left);
     }
 
+    /// Pre-allocate and prefault the native backend's retained scene buffer
+    /// while the main thread waits for background startup preparation.
+    pub fn preallocate_startup_scene(&self) {
+        #[cfg(all(feature = "kindle", target_os = "linux"))]
+        if self.kindle
+            && let Some(backend) = self.backend.borrow().as_ref()
+        {
+            let (width, height) = self.native_geometry;
+            backend
+                .render_handle()
+                .preallocate_scene(width as usize * height as usize, true);
+        }
+    }
+
     /// Arm or clear a direct Gray8 reader frame in the native Kindle backend,
     /// bypassing RGB8 expansion and Slint software rendering during closed-menu
     /// full-screen portrait reading.

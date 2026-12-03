@@ -327,6 +327,11 @@ impl Startup {
         self.begin_direct_shelf_workers(platform)?;
         self.fonts.register_library_direct(ui)?;
         self.fonts_registered = true;
+        if self.prepared.is_none() {
+            // Use the idle wait before App::prepare() finishes to allocate and
+            // fault the 4.6 MB retained framebuffer scene out of Frame #1 render.
+            platform.preallocate_startup_scene();
+        }
 
         while self.prepared.is_none() {
             if self.cancelled.load(Ordering::Acquire)

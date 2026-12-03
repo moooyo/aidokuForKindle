@@ -104,6 +104,7 @@ pub(crate) struct KindlePlatform {
     black_and_white: Arc<AtomicBool>,
     dark_mode: Arc<AtomicBool>,
     direct_gray: Arc<Mutex<Option<DirectGrayFrame>>>,
+    preallocated_scene: Arc<Mutex<Option<RetainedScene>>>,
     dithering: DitheringHandle,
     rotation: Arc<AtomicU32>,
     refresh_pending: Arc<Mutex<PendingRefresh>>,
@@ -280,6 +281,7 @@ impl KindlePlatform {
             black_and_white,
             dark_mode: Arc::new(AtomicBool::new(false)),
             direct_gray: Arc::new(Mutex::new(None)),
+            preallocated_scene: Arc::new(Mutex::new(None)),
             dithering,
             rotation,
             refresh_pending: Arc::new(Mutex::new(PendingRefresh::default())),
@@ -300,6 +302,7 @@ impl KindlePlatform {
         RenderHandle {
             dark_mode: self.dark_mode.clone(),
             direct_gray: self.direct_gray.clone(),
+            preallocated_scene: self.preallocated_scene.clone(),
             wake: self.wakeup.write.clone(),
             quit: self.quit_flag.clone(),
         }
@@ -642,10 +645,15 @@ impl Platform for KindlePlatform {
 
         let width = frame_buffer.width as usize;
         let (panel_width, panel_height) = (frame_buffer.width, frame_buffer.height);
-        let mut scene = RetainedScene::new(
-            width * panel_height as usize,
-            frame_buffer.supports_gray8_target(),
-        );
+        let pixel_count = width * panel_height as usize;
+        let allow_gray8 = frame_buffer.supports_gray8_target();
+        let mut scene = self
+            .preallocated_scene
+            .lock()
+            .expect("preallocated scene lock poisoned")
+            .take()
+            .filter(|scene| scene.matches(pixel_count, allow_gray8))
+            .unwrap_or_else(|| RetainedScene::new(pixel_count, allow_gray8));
         let mut gray_renderer = GrayRenderer::new(width, initial_mode);
         let mut applied_dithering = self.dithering.revision();
         // The old launch query remains only for callers without an authenticated

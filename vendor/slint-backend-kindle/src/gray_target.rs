@@ -142,6 +142,40 @@ impl RetainedScene {
         }
     }
 
+    /// Allocate and touch one byte per 4 KiB page so Linux minor page faults
+    /// happen during idle startup preparation rather than inside Frame #1 render.
+    pub(crate) fn new_prefaulted(pixel_count: usize, allow_gray8: bool) -> Self {
+        let mut scene = Self::new(pixel_count, allow_gray8);
+        match &mut scene.storage {
+            SceneStorage::Gray(pixels) => {
+                let bytes = Gray8Pixel::as_u8_slice_mut(pixels);
+                for offset in (0..bytes.len()).step_by(4096) {
+                    // SAFETY: `offset < bytes.len()` and `bytes` is uniquely owned.
+                    unsafe { std::ptr::write_volatile(bytes.as_mut_ptr().add(offset), 0) };
+                }
+            }
+            SceneStorage::Rgb(pixels) => {
+                for offset in (0..pixels.len()).step_by(4096 / std::mem::size_of::<Rgb8Pixel>()) {
+                    // SAFETY: `offset < pixels.len()` and `pixels` is uniquely owned.
+                    unsafe {
+                        std::ptr::write_volatile(
+                            pixels.as_mut_ptr().add(offset),
+                            Rgb8Pixel::default(),
+                        );
+                    }
+                }
+            }
+        }
+        scene
+    }
+
+    pub(crate) fn matches(&self, pixel_count: usize, allow_gray8: bool) -> bool {
+        match &self.storage {
+            SceneStorage::Gray(pixels) => allow_gray8 && pixels.len() == pixel_count,
+            SceneStorage::Rgb(pixels) => !allow_gray8 && pixels.len() == pixel_count,
+        }
+    }
+
     pub(crate) fn pixels(&self) -> ScenePixels<'_> {
         match &self.storage {
             SceneStorage::Gray(pixels) => ScenePixels::Gray(pixels),

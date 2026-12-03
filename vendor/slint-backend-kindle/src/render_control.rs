@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use slint::Rgb8Pixel;
 
-use crate::gray_target::{Gray8Pixel, ScenePixels};
+use crate::gray_target::{Gray8Pixel, RetainedScene, ScenePixels};
 use crate::refresh::PhysicalRect;
 
 /// An immutable full-screen Gray8 reader frame presented directly into the
@@ -41,11 +41,30 @@ impl std::error::Error for RenderError {}
 pub struct RenderHandle {
     pub(crate) dark_mode: Arc<AtomicBool>,
     pub(crate) direct_gray: Arc<Mutex<Option<DirectGrayFrame>>>,
+    pub(crate) preallocated_scene: Arc<Mutex<Option<RetainedScene>>>,
     pub(crate) wake: Arc<OwnedFd>,
     pub(crate) quit: Arc<AtomicBool>,
 }
 
 impl RenderHandle {
+    /// Pre-allocate and prefault the retained scene buffer before entering the
+    /// event loop so Frame #1 avoids 4 KiB zero-page minor faults during render.
+    pub fn preallocate_scene(&self, pixel_count: usize, allow_gray8: bool) {
+        if pixel_count == 0 || self.quit.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut slot = self
+            .preallocated_scene
+            .lock()
+            .expect("preallocated scene lock poisoned");
+        if slot
+            .as_ref()
+            .is_some_and(|scene| scene.matches(pixel_count, allow_gray8))
+        {
+            return;
+        }
+        *slot = Some(RetainedScene::new_prefaulted(pixel_count, allow_gray8));
+    }
     /// Invert the rendered grayscale output without changing canonical RGB pixels.
     /// The event loop rewrites and fully refreshes the panel on a mode transition.
     pub fn set_dark_mode(&self, enabled: bool) -> Result<(), RenderError> {
@@ -488,6 +507,7 @@ mod tests {
         let handle = RenderHandle {
             dark_mode: Arc::new(AtomicBool::new(false)),
             direct_gray: Arc::new(Mutex::new(None)),
+            preallocated_scene: Arc::new(Mutex::new(None)),
             wake: wakeup.write.clone(),
             quit: Arc::new(AtomicBool::new(false)),
         };
