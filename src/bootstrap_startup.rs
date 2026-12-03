@@ -342,46 +342,27 @@ impl Startup {
             .is_none_or(PreparedApp::has_continuation_book);
         self.fonts.register_library_direct(ui, include_serif_bold)?;
         self.fonts_registered = true;
-        // Pre-render the static Library chrome off-screen into RetainedScene
-        // (zero /dev/fb0 or EPDC writes) so Slint's renderer and glyph shaping
-        // pipeline warm up before Frame #1 submits.
-        ui.global::<State>().set_booting(false);
-        let prewarmed = platform.prewarm_startup_render();
-        if prewarmed {
-            aidoku_kindle::reader_timing::mark("startup_scene_prewarmed");
-        } else {
-            ui.global::<State>().set_booting(true);
-            platform.preallocate_startup_scene();
-        }
+        // Preallocate the retained Frame #1 buffer while the background SQLite
+        // worker finishes preparation, then render the live Library shelf once
+        // after attachment instead of drawing a throwaway empty scene twice.
+        platform.preallocate_startup_scene();
 
         while self.prepared.is_none() {
             if self.cancelled.load(Ordering::Acquire)
                 || crate::STOP_REQUESTED.load(Ordering::Acquire)
                 || !crate::bootstrap_lifecycle::startup_speculation_allowed()
             {
-                if prewarmed {
-                    ui.global::<State>().set_booting(true);
-                    platform.invalidate_prewarmed_scene();
-                }
                 return Ok(false);
             }
             match self.receiver.recv_timeout(Duration::from_millis(20)) {
                 Ok(event) => self.accept_event(event)?,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if prewarmed {
-                        ui.global::<State>().set_booting(true);
-                        platform.invalidate_prewarmed_scene();
-                    }
                     return Err(anyhow!("Startup preparation ended without state"));
                 }
             }
         }
         if !crate::bootstrap_lifecycle::startup_speculation_allowed() {
-            if prewarmed {
-                ui.global::<State>().set_booting(true);
-                platform.invalidate_prewarmed_scene();
-            }
             return Ok(false);
         }
         // Let an already-running background LIPC toolbar session finish rather

@@ -13,6 +13,9 @@ const BUNDLED_FONT_FILES: &[&str] = &[
     "StartupSansSC-Regular.otf",
     "StartupSansSC-Bold.otf",
     "StartupSerifSC-Bold.otf",
+    "StartupLiterata-Regular.ttf",
+    "StartupLiterata-SemiBold.ttf",
+    "StartupLiterata-Bold.ttf",
 ];
 
 const NAV_ICON_PATHS: &[&str] = &[

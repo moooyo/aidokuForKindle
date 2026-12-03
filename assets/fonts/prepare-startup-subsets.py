@@ -121,7 +121,7 @@ def build_subset(
     options.notdef_glyph = True
     options.notdef_outline = True
     options.recommended_glyphs = True
-    options.hinting = False
+    options.hinting = source_gz.endswith(".ttf.gz")
     subsetter = subset.Subsetter(options=options)
     avail = set(font.getBestCmap())
     subsetter.populate(unicodes=points & avail)
@@ -160,6 +160,7 @@ def build_subset(
 def main() -> None:
     ui = collect_ui_codepoints()
     common = ui | collect_kana_and_gb2312_level1()
+    numbers = set(range(0x20, 0x7F)) | {0x00B7, 0x2013, 0x2014, 0x2026}
     entries = [
         build_subset(
             "NotoSansSC-Regular.otf.gz",
@@ -190,6 +191,36 @@ def main() -> None:
             700,
             common,
             "NotoSerifCJK-LICENSE.txt",
+        ),
+        build_subset(
+            "Literata-Regular.ttf.gz",
+            "StartupLiterata-Regular.ttf.gz",
+            "Aidoku Startup Numbers",
+            "Regular",
+            "AidokuStartupNumbers-Regular",
+            400,
+            numbers,
+            "Literata-OFL.txt",
+        ),
+        build_subset(
+            "Literata-SemiBold.ttf.gz",
+            "StartupLiterata-SemiBold.ttf.gz",
+            "Aidoku Startup Numbers",
+            "SemiBold",
+            "AidokuStartupNumbers-SemiBold",
+            600,
+            numbers,
+            "Literata-OFL.txt",
+        ),
+        build_subset(
+            "Literata-Bold.ttf.gz",
+            "StartupLiterata-Bold.ttf.gz",
+            "Aidoku Startup Numbers",
+            "Bold",
+            "AidokuStartupNumbers-Bold",
+            700,
+            numbers,
+            "Literata-OFL.txt",
         ),
     ]
     manifest = {

@@ -14,6 +14,7 @@ use slint::{ComponentHandle, Model, fontique_010::fontique};
 const STARTUP_FAMILY: &str = "BiliComics Startup";
 const STARTUP_SANS_FAMILY: &str = "Aidoku Startup Sans";
 const STARTUP_SERIF_FAMILY: &str = "Aidoku Startup Serif";
+const STARTUP_NUMBERS_FAMILY: &str = "Aidoku Startup Numbers";
 const LOCALE_FALLBACK_FAMILY: &str = "Aidoku Locale Fallback";
 
 include!(concat!(env!("OUT_DIR"), "/startup_font_coverage.rs"));
@@ -24,6 +25,12 @@ static STARTUP_SANS_BOLD_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSansSC-Bold.otf"));
 static STARTUP_SERIF_BOLD_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSerifSC-Bold.otf"));
+static STARTUP_NUMBERS_REGULAR_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-Regular.ttf"));
+static STARTUP_NUMBERS_SEMIBOLD_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-SemiBold.ttf"));
+static STARTUP_NUMBERS_BOLD_BYTES: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-Bold.ttf"));
 /// `(family, weight, library_first_frame, bytes)`.
 /// Faces with `library_first_frame == false` (`NotoSansSC` 500, `NotoSerifSC` 400
 /// and 900; ~17 MB uncompressed OTF) are unused on the initial Library shelf
@@ -106,7 +113,11 @@ pub struct Fonts {
     deferred_pending: bool,
     using_startup_sans: bool,
     using_startup_serif: bool,
+    using_startup_numbers: bool,
     startup_serif_registered: bool,
+    startup_numbers_regular_registered: bool,
+    startup_numbers_bold_registered: bool,
+    locale_fallback_wired: bool,
 }
 
 impl Fonts {
@@ -179,11 +190,11 @@ impl Fonts {
         Ok(self.registered == BUNDLED_FONTS.len())
     }
 
-    /// Register the compact pixel-identical startup CJK subsets and small
-    /// first-frame numeral/fallback faces for Library Frame #1. The complete
-    /// Noto CJK families are registered right after Frame #1 submits via
-    /// `register_deferred_direct()`, or earlier via `ensure_frame1_coverage()`
-    /// if any visible Frame #1 label contains a codepoint outside the subset.
+    /// Register the compact pixel-identical startup CJK and numeral subsets
+    /// required for Library Frame #1. Complete Noto CJK, full Literata, and
+    /// `LocaleFallback.otf` are deferred until immediately after Frame #1
+    /// submits via `register_deferred_direct()`, or promoted earlier via
+    /// `ensure_frame1_coverage()` when any visible Frame #1 label needs them.
     pub fn register_library_direct(
         &mut self,
         ui: &AppWindow,
@@ -206,21 +217,23 @@ impl Fonts {
         }
         self.using_startup_serif = true;
 
-        for (index, &(family, weight, library_first_frame, bytes)) in
-            BUNDLED_FONTS.iter().enumerate()
-        {
-            if !library_first_frame
-                || family == "Noto Sans CJK SC"
-                || family == "Noto Serif CJK SC"
-            {
-                continue;
-            }
-            let bit = 1u16 << index;
-            if self.registered_mask & bit == 0 {
-                register_face(Arc::new(bytes), family, weight)?;
-                self.registered_mask |= bit;
-            }
+        // StatusBar time/battery always renders in weight 600. Weights 400 and
+        // 700 are registered lazily when continuation/pager/unread widgets exist.
+        register_face(
+            Arc::new(STARTUP_NUMBERS_SEMIBOLD_BYTES),
+            STARTUP_NUMBERS_FAMILY,
+            600.0,
+        )?;
+        if include_serif_bold {
+            register_face(
+                Arc::new(STARTUP_NUMBERS_REGULAR_BYTES),
+                STARTUP_NUMBERS_FAMILY,
+                400.0,
+            )?;
+            self.startup_numbers_regular_registered = true;
         }
+        self.using_startup_numbers = true;
+
         self.deferred_pending = true;
         #[cfg(feature = "startup-stage-diagnostics")]
         {
@@ -228,28 +241,59 @@ impl Fonts {
             startup_transition(StartupTransition::FontsReceived);
         }
         aidoku_kindle::reader_timing::mark("fonts_loaded");
-        self.publish_families_named(ui, STARTUP_SANS_FAMILY, STARTUP_SERIF_FAMILY);
+        self.publish_families_named(
+            ui,
+            STARTUP_SANS_FAMILY,
+            STARTUP_SERIF_FAMILY,
+            STARTUP_NUMBERS_FAMILY,
+        );
+        Ok(())
+    }
+
+    fn ensure_locale_fallback(&mut self) -> Result<()> {
+        let index = BUNDLED_FONTS.len() - 1;
+        let (family, weight, _, bytes) = BUNDLED_FONTS[index];
+        debug_assert_eq!(family, LOCALE_FALLBACK_FAMILY);
+        let bit = 1u16 << index;
+        if self.registered_mask & bit == 0 {
+            register_face(Arc::new(bytes), family, weight)?;
+            self.registered_mask |= bit;
+        }
+        if !self.locale_fallback_wired {
+            wire_locale_fallback();
+            self.locale_fallback_wired = true;
+        }
         Ok(())
     }
 
     /// Inspect live Library Frame #1 strings and promote any family to the full
-    /// Noto CJK face before Frame #1 renders if a visible title or custom label
-    /// contains a codepoint outside the compact startup subset.
+    /// Noto CJK / Literata / LocaleFallback face before Frame #1 renders if a
+    /// visible title, locale, pager, or custom label requires it.
     pub fn ensure_frame1_coverage(&mut self, ui: &AppWindow) -> Result<()> {
-        if !self.using_startup_sans && !self.using_startup_serif {
+        if !self.using_startup_sans && !self.using_startup_serif && !self.using_startup_numbers {
             return Ok(());
         }
         let state = ui.global::<State>();
+        let books = state.get_books();
+        let mut any_unread = false;
+        let mut need_locale_fallback =
+            !matches!(state.get_language().as_str(), "zh-CN" | "en" | "");
+
         if self.using_startup_sans {
             let mut sans_covered = true;
-            let books = state.get_books();
             for index in 0..books.row_count() {
                 if let Some(book) = books.row_data(index) {
-                    if !covers_text(STARTUP_SANS_REGULAR_RANGES, book.title.as_str())
-                        || !covers_text(STARTUP_SANS_REGULAR_RANGES, book.display_title.as_str())
+                    if book.unread > 0 {
+                        any_unread = true;
+                    }
+                    if sans_covered
+                        && (!covers_text(STARTUP_SANS_REGULAR_RANGES, book.title.as_str())
+                            || !covers_text(
+                                STARTUP_SANS_REGULAR_RANGES,
+                                book.display_title.as_str(),
+                            ))
                     {
                         sans_covered = false;
-                        break;
                     }
                 }
             }
@@ -290,41 +334,74 @@ impl Fonts {
                         self.registered_mask |= bit;
                     }
                 }
+                need_locale_fallback = true;
                 ui.global::<Theme>().set_sans("Noto Sans CJK SC".into());
                 self.using_startup_sans = false;
             }
-        }
-        if self.using_startup_serif {
-            let current = state.get_current_book();
-            if !current.id.is_empty() && !state.get_selection_mode() {
-                if covers_text(STARTUP_SERIF_BOLD_RANGES, current.title.as_str()) {
-                    if !self.startup_serif_registered {
-                        register_face(
-                            Arc::new(STARTUP_SERIF_BOLD_BYTES),
-                            STARTUP_SERIF_FAMILY,
-                            700.0,
-                        )?;
-                        self.startup_serif_registered = true;
-                    }
-                } else {
-                    let index = 4usize;
-                    let (family, weight, _, bytes) = BUNDLED_FONTS[index];
-                    let bit = 1u16 << index;
-                    if self.registered_mask & bit == 0 {
-                        register_face(Arc::new(bytes), family, weight)?;
-                        self.registered_mask |= bit;
-                    }
-                    ui.global::<Theme>().set_serif("Noto Serif CJK SC".into());
-                    self.using_startup_serif = false;
+        } else {
+            for index in 0..books.row_count() {
+                if books.row_data(index).is_some_and(|book| book.unread > 0) {
+                    any_unread = true;
+                    break;
                 }
             }
+        }
+
+        let current = state.get_current_book();
+        let has_continuation = !current.id.is_empty() && !state.get_selection_mode();
+        if self.using_startup_serif && has_continuation {
+            if covers_text(STARTUP_SERIF_BOLD_RANGES, current.title.as_str()) {
+                if !self.startup_serif_registered {
+                    register_face(
+                        Arc::new(STARTUP_SERIF_BOLD_BYTES),
+                        STARTUP_SERIF_FAMILY,
+                        700.0,
+                    )?;
+                    self.startup_serif_registered = true;
+                }
+            } else {
+                let index = 4usize;
+                let (family, weight, _, bytes) = BUNDLED_FONTS[index];
+                let bit = 1u16 << index;
+                if self.registered_mask & bit == 0 {
+                    register_face(Arc::new(bytes), family, weight)?;
+                    self.registered_mask |= bit;
+                }
+                need_locale_fallback = true;
+                ui.global::<Theme>().set_serif("Noto Serif CJK SC".into());
+                self.using_startup_serif = false;
+            }
+        }
+
+        if self.using_startup_numbers {
+            let multi_page = state.get_page_count() > 1;
+            if (has_continuation || multi_page) && !self.startup_numbers_regular_registered {
+                register_face(
+                    Arc::new(STARTUP_NUMBERS_REGULAR_BYTES),
+                    STARTUP_NUMBERS_FAMILY,
+                    400.0,
+                )?;
+                self.startup_numbers_regular_registered = true;
+            }
+            if (multi_page || any_unread) && !self.startup_numbers_bold_registered {
+                register_face(
+                    Arc::new(STARTUP_NUMBERS_BOLD_BYTES),
+                    STARTUP_NUMBERS_FAMILY,
+                    700.0,
+                )?;
+                self.startup_numbers_bold_registered = true;
+            }
+        }
+
+        if need_locale_fallback {
+            self.ensure_locale_fallback()?;
         }
         Ok(())
     }
 
     /// Register any bundled faces deferred across Library Frame #1 and promote
-    /// startup font families to the complete Noto CJK families without
-    /// re-counting font initialization.
+    /// startup font families to the complete Noto CJK and Literata families
+    /// without re-counting font initialization.
     pub fn register_deferred_direct(&mut self, ui: &AppWindow) -> Result<()> {
         if !self.deferred_pending {
             return Ok(());
@@ -336,6 +413,10 @@ impl Fonts {
                 self.registered_mask |= bit;
             }
         }
+        if !self.locale_fallback_wired {
+            wire_locale_fallback();
+            self.locale_fallback_wired = true;
+        }
         if self.using_startup_sans {
             ui.global::<Theme>().set_sans("Noto Sans CJK SC".into());
             self.using_startup_sans = false;
@@ -344,6 +425,10 @@ impl Fonts {
             ui.global::<Theme>().set_serif("Noto Serif CJK SC".into());
             self.using_startup_serif = false;
         }
+        if self.using_startup_numbers {
+            ui.global::<Theme>().set_numbers("Literata".into());
+            self.using_startup_numbers = false;
+        }
         self.registered = BUNDLED_FONTS.len();
         self.deferred_pending = false;
         aidoku_kindle::reader_timing::mark("fonts_deferred_registered");
@@ -351,7 +436,7 @@ impl Fonts {
     }
 
     /// Publish the complete family set only after every requested weight exists.
-    pub fn finish(&self, ui: &AppWindow) -> Result<()> {
+    pub fn finish(&mut self, ui: &AppWindow) -> Result<()> {
         ensure!(
             self.registered == BUNDLED_FONTS.len(),
             "Bundled font registration is not complete"
@@ -360,31 +445,35 @@ impl Fonts {
         Ok(())
     }
 
-    fn publish_families(&self, ui: &AppWindow) {
-        self.publish_families_named(ui, "Noto Sans CJK SC", "Noto Serif CJK SC");
+    fn publish_families(&mut self, ui: &AppWindow) {
+        if !self.locale_fallback_wired {
+            wire_locale_fallback();
+            self.locale_fallback_wired = true;
+        }
+        self.publish_families_named(ui, "Noto Sans CJK SC", "Noto Serif CJK SC", "Literata");
     }
 
-    fn publish_families_named(&self, ui: &AppWindow, sans: &str, serif: &str) {
-        {
-            let mut collection = slint::fontique_010::shared_collection();
-            let fallback = collection.family_id(LOCALE_FALLBACK_FAMILY);
-            if let Some(fallback) = fallback {
-                for tag in [*b"Hani", *b"Hira", *b"Kana", *b"Latn", *b"Zyyy"] {
-                    let script = fontique::Script::from_bytes(tag);
-                    collection.append_fallbacks(script, std::iter::once(fallback));
-                    for locale in ["zh-CN", "zh-TW", "ja"] {
-                        collection.append_fallbacks((script, locale), std::iter::once(fallback));
-                    }
-                }
-            }
-        }
+    fn publish_families_named(&self, ui: &AppWindow, sans: &str, serif: &str, numbers: &str) {
         ui.global::<Theme>().set_sans(sans.into());
         ui.global::<Theme>().set_serif(serif.into());
-        ui.global::<Theme>().set_numbers("Literata".into());
+        ui.global::<Theme>().set_numbers(numbers.into());
         crate::FONT_INITIALIZATIONS.fetch_add(1, Ordering::AcqRel);
         #[cfg(feature = "startup-stage-diagnostics")]
         startup_transition(StartupTransition::FontsRegistered);
         aidoku_kindle::reader_timing::mark("fonts_registered");
+    }
+}
+
+fn wire_locale_fallback() {
+    let mut collection = slint::fontique_010::shared_collection();
+    if let Some(fallback) = collection.family_id(LOCALE_FALLBACK_FAMILY) {
+        for tag in [*b"Hani", *b"Hira", *b"Kana", *b"Latn", *b"Zyyy"] {
+            let script = fontique::Script::from_bytes(tag);
+            collection.append_fallbacks(script, std::iter::once(fallback));
+            for locale in ["zh-CN", "zh-TW", "ja"] {
+                collection.append_fallbacks((script, locale), std::iter::once(fallback));
+            }
+        }
     }
 }
 
@@ -600,6 +689,21 @@ mod tests {
             (STARTUP_SANS_REGULAR_BYTES, STARTUP_SANS_FAMILY, 400.0_f32),
             (STARTUP_SANS_BOLD_BYTES, STARTUP_SANS_FAMILY, 700.0_f32),
             (STARTUP_SERIF_BOLD_BYTES, STARTUP_SERIF_FAMILY, 700.0_f32),
+            (
+                STARTUP_NUMBERS_REGULAR_BYTES,
+                STARTUP_NUMBERS_FAMILY,
+                400.0_f32,
+            ),
+            (
+                STARTUP_NUMBERS_SEMIBOLD_BYTES,
+                STARTUP_NUMBERS_FAMILY,
+                600.0_f32,
+            ),
+            (
+                STARTUP_NUMBERS_BOLD_BYTES,
+                STARTUP_NUMBERS_FAMILY,
+                700.0_f32,
+            ),
         ] {
             let registered = collection.register_fonts(fontique::Blob::new(Arc::new(bytes)), None);
             assert!(

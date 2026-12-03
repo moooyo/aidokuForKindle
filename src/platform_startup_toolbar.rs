@@ -218,11 +218,70 @@ impl StartupToolbar {
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
 fn query(cancelled: &dyn Fn() -> bool) -> Option<(bool, u8)> {
+    if cancelled() {
+        return None;
+    }
+    if let Some(sample) = query_sysfs() {
+        crate::reader_timing::mark("startup_toolbar_sysfs_hit");
+        return Some(sample);
+    }
     // Non-blocking background probe: allow enough budget for cold-cache
     // liblipc dlopen + D-Bus connect so `view()` receives the snapshot without
     // falling back to synchronous LIPC on the UI thread.
     let deadline = Instant::now() + Duration::from_millis(400);
     query_helper(deadline, cancelled).or_else(|| query_stock(deadline, cancelled))
+}
+
+#[cfg(any(test, all(feature = "kindle", target_os = "linux")))]
+fn query_sysfs_from(power_root: &std::path::Path, net_root: &std::path::Path) -> Option<(bool, u8)> {
+    use std::fs;
+
+    let mut battery: Option<u8> = None;
+    let entries = fs::read_dir(power_root).ok()?;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(kind) = fs::read_to_string(dir.join("type")) else {
+            continue;
+        };
+        if !kind.trim().eq_ignore_ascii_case("battery") {
+            continue;
+        }
+        let Ok(raw_cap) = fs::read_to_string(dir.join("capacity")) else {
+            continue;
+        };
+        let Ok(value) = raw_cap.trim().parse::<u8>() else {
+            continue;
+        };
+        if value > 100 {
+            continue;
+        }
+        match battery {
+            None => battery = Some(value),
+            Some(prev) if prev != value => return None,
+            Some(_) => {}
+        }
+    }
+    let battery = battery?;
+
+    let wlan = net_root.join("wlan0");
+    let operstate = fs::read_to_string(wlan.join("operstate")).ok()?;
+    let connected = match operstate.trim() {
+        "up" => {
+            let carrier = fs::read_to_string(wlan.join("carrier")).ok()?;
+            carrier.trim() == "1"
+        }
+        "down" => false,
+        _ => return None,
+    };
+    Some((connected, battery))
+}
+
+#[cfg(all(feature = "kindle", target_os = "linux"))]
+fn query_sysfs() -> Option<(bool, u8)> {
+    query_sysfs_from(
+        std::path::Path::new("/sys/class/power_supply"),
+        std::path::Path::new("/sys/class/net"),
+    )
 }
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
@@ -269,6 +328,9 @@ fn parse_radio_status(wifi: &str, battery: &str) -> Option<(bool, u8)> {
 #[cfg(all(feature = "kindle", target_os = "linux"))]
 pub(super) fn read_now() -> (bool, u8) {
     use crate::native_query::Property;
+    if let Some(sample) = query_sysfs() {
+        return sample;
+    }
     if let Some(sample) = query_helper(Instant::now() + Duration::from_millis(250), &|| false) {
         return sample;
     }
@@ -384,5 +446,37 @@ mod tests {
         assert_eq!(parse_radio_status("NA", "77"), Some((false, 77)));
         assert_eq!(parse_radio_status("unexpected", "42"), None);
         assert_eq!(parse_radio_status("idle", "?"), None);
+    }
+
+    #[test]
+    fn sysfs_probe_matches_scribe_battery_and_wlan_states() {
+        let dir = tempfile::tempdir().unwrap();
+        let power = dir.path().join("power_supply");
+        let net = dir.path().join("net");
+        std::fs::create_dir_all(power.join("bd71827_bat")).unwrap();
+        std::fs::create_dir_all(power.join("bq256xx-battery")).unwrap();
+        std::fs::create_dir_all(power.join("bd71827_ac")).unwrap();
+        std::fs::create_dir_all(net.join("wlan0")).unwrap();
+        std::fs::write(power.join("bd71827_bat/type"), "Battery\n").unwrap();
+        std::fs::write(power.join("bd71827_bat/capacity"), "50\n").unwrap();
+        std::fs::write(power.join("bq256xx-battery/type"), "Battery\n").unwrap();
+        std::fs::write(power.join("bd71827_ac/type"), "Mains\n").unwrap();
+        std::fs::write(net.join("wlan0/operstate"), "up\n").unwrap();
+        std::fs::write(net.join("wlan0/carrier"), "1\n").unwrap();
+        assert_eq!(query_sysfs_from(&power, &net), Some((true, 50)));
+
+        std::fs::write(net.join("wlan0/carrier"), "0\n").unwrap();
+        assert_eq!(query_sysfs_from(&power, &net), Some((false, 50)));
+
+        std::fs::write(net.join("wlan0/operstate"), "down\n").unwrap();
+        assert_eq!(query_sysfs_from(&power, &net), Some((false, 50)));
+
+        std::fs::write(net.join("wlan0/operstate"), "dormant\n").unwrap();
+        assert_eq!(query_sysfs_from(&power, &net), None);
+
+        std::fs::write(net.join("wlan0/operstate"), "up\n").unwrap();
+        std::fs::write(net.join("wlan0/carrier"), "1\n").unwrap();
+        std::fs::write(power.join("bq256xx-battery/capacity"), "48\n").unwrap();
+        assert_eq!(query_sysfs_from(&power, &net), None);
     }
 }
