@@ -85,6 +85,23 @@ impl LogManager {
         })
     }
 
+    pub fn open_deferred(canonical_data_dir: &Path, enabled: bool) -> Self {
+        let root = canonical_data_dir.join("logs");
+        let exports = canonical_data_dir.join("exports").join("logs");
+        Self {
+            state: Arc::new(Mutex::new(LogState {
+                root,
+                exports,
+                enabled,
+            })),
+        }
+    }
+
+    pub fn ensure_initialized(&self) -> Result<()> {
+        let state = self.lock()?;
+        ensure_directory(&state.root)
+    }
+
     pub fn set_enabled(&self, enabled: bool) -> Result<()> {
         self.lock()?.enabled = enabled;
         Ok(())

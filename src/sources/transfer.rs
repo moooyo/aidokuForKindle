@@ -591,7 +591,9 @@ impl TransferCoordinator {
             .background
             .checked_add(limits.foreground)
             .context("Transfer limits exceed the platform capacity")?;
-        fs::create_dir_all(data_root).context("Create the transfer data root")?;
+        if !data_root.is_dir() {
+            fs::create_dir_all(data_root).context("Create the transfer data root")?;
+        }
         let root = data_root
             .canonicalize()
             .context("Resolve the transfer data root")?;

@@ -71,18 +71,20 @@ impl Store {
         }
         let connection = Connection::open(path).context("Open application database")?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.pragma_update(None, "recursive_triggers", "ON")?;
         // The Kindle userstore is fuse.fsp. Avoid WAL's shared-memory index
         // and the WAL-reset race in the bundled SQLite 3.50.2. Short rollback
         // transactions also keep the UI and download connections compatible.
-        connection.pragma_update(None, "mmap_size", 0)?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA recursive_triggers = ON;
+             PRAGMA mmap_size = 0;
+             PRAGMA synchronous = FULL;",
+        )?;
         let journal_mode: String =
             connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         if !journal_mode.eq_ignore_ascii_case("delete") {
             connection.pragma_update(None, "journal_mode", "DELETE")?;
         }
-        connection.pragma_update(None, "synchronous", "FULL")?;
         if !schema_already_initialized(&connection)? {
             connection.execute_batch(
                 "BEGIN IMMEDIATE;
@@ -843,6 +845,15 @@ impl Store {
         );
         self.connection.execute("INSERT INTO preferences (key, document) VALUES ('application', ?1) ON CONFLICT(key) DO UPDATE SET document = excluded.document WHERE preferences.document<>excluded.document", [encode(preferences)?])?;
         Ok(())
+    }
+
+    pub fn has_any_sources(&self) -> Result<bool> {
+        let exists: i64 = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sources LIMIT 1)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(exists != 0)
     }
 
     pub fn sources(&self) -> Result<Vec<SourceConfig>> {

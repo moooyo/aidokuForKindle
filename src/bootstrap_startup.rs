@@ -331,6 +331,30 @@ impl Startup {
             // Use the idle wait before App::prepare() finishes to allocate and
             // fault the 4.6 MB retained framebuffer scene out of Frame #1 render.
             platform.preallocate_startup_scene();
+            let mut prefault_error: Option<anyhow::Error> = None;
+            Fonts::prefault_library_direct(|| {
+                if prefault_error.is_some()
+                    || self.prepared.is_some()
+                    || self.cancelled.load(Ordering::Acquire)
+                    || crate::STOP_REQUESTED.load(Ordering::Acquire)
+                    || !crate::bootstrap_lifecycle::startup_speculation_allowed()
+                {
+                    return true;
+                }
+                while let Ok(event) = self.receiver.try_recv() {
+                    if let Err(error) = self.accept_event(event) {
+                        prefault_error = Some(error);
+                        return true;
+                    }
+                    if self.prepared.is_some() {
+                        return true;
+                    }
+                }
+                false
+            });
+            if let Some(error) = prefault_error {
+                return Err(error);
+            }
         }
 
         while self.prepared.is_none() {

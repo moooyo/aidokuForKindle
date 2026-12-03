@@ -40,11 +40,15 @@ impl App {
         let Some(ui) = self.ui.upgrade() else {
             return Ok(());
         };
+        let startup_library_view =
+            self.route == "library" && matches!(self.startup_stage, Some(startup::AttachStage::View));
         crate::localization::apply_ui_labels(&ui);
         crate::startup_icons::sync(&ui, self.platform.profile().is_scribe());
         let state = ui.global::<State>();
         extended_preferences::sync(&state, &self.prefs);
-        self.sync_tracking_accounts_state();
+        if !startup_library_view {
+            self.sync_tracking_accounts_state();
+        }
         self.sync_base_view(&state);
         self.sync_dither_preview(&ui)?;
         self.sync_presented_reader_dithering();
@@ -68,17 +72,29 @@ impl App {
         let show_settings = self.route == "settings";
         let show_current_cover = show_library || self.route == "detail";
         if show_library || show_settings {
+            let strings = ui.global::<crate::ui::Strings>();
             for (id, name) in self.store.builtin_category_names()? {
-                let name = if name == id { tr(&id) } else { name };
                 match id.as_str() {
-                    "reading" => state.set_category_reading_name(name.into()),
-                    "planned" => state.set_category_planned_name(name.into()),
-                    "completed" => state.set_category_completed_name(name.into()),
+                    "reading" => state.set_category_reading_name(if name == id {
+                        strings.get_reading()
+                    } else {
+                        name.into()
+                    }),
+                    "planned" => state.set_category_planned_name(if name == id {
+                        strings.get_planned()
+                    } else {
+                        name.into()
+                    }),
+                    "completed" => state.set_category_completed_name(if name == id {
+                        strings.get_completed()
+                    } else {
+                        name.into()
+                    }),
                     _ => {}
                 }
             }
         }
-        let context = load_non_reader_context(&self.store, &self.route, large, self.options.demo)?;
+        let context = load_non_reader_context(&self.store, &self.route, self.options.demo)?;
         if context.has_source_snapshot {
             self.capture_server_configurations(&context.sources);
             self.sync_server_configuration_state();
@@ -105,10 +121,8 @@ impl App {
                 counts.updated as i32
             });
         }
-        if show_history || show_library && large {
-            state.set_chapter_update_count(context.daily_update_count as i32);
-        }
         if show_history {
+            state.set_chapter_update_count(context.daily_update_count as i32);
             state.set_weekly_read_count(context.weekly_read_count as i32);
         }
         state.set_library_filter(self.library_filter);
@@ -1000,13 +1014,17 @@ impl App {
         state.set_has_warmth(profile.has_warmth());
         state.set_has_orientation(profile.has_orientation());
         state.set_device_name(profile.name().into());
-        state.set_device_description(
-            tr(&format!(
-                "device_{}_description",
-                profile.id().replace('-', "_")
-            ))
-            .into(),
-        );
+        if !(self.route == "library"
+            && matches!(self.startup_stage, Some(startup::AttachStage::View)))
+        {
+            state.set_device_description(
+                tr(&format!(
+                    "device_{}_description",
+                    profile.id().replace('-', "_")
+                ))
+                .into(),
+            );
+        }
         let effective = self.effective_reader_preferences();
         state.set_reading_direction(if self.route == "reader" {
             effective.reading_direction.clone().into()
@@ -1964,7 +1982,6 @@ fn apply_history_layout(rows: &mut [HistoryItem], large: bool) {
 fn load_non_reader_context(
     store: &Store,
     route: &str,
-    large: bool,
     demo: bool,
 ) -> Result<NonReaderViewContext> {
     let mut context = NonReaderViewContext::default();
@@ -1980,19 +1997,13 @@ fn load_non_reader_context(
     if route == "library" {
         context.library_counts = Some(store.library_counts()?);
     }
-    if route == "history" || route == "library" && large {
+    if route == "history" {
         let today = view_today(demo);
-        if route == "history" {
-            for date in history_update_days(today) {
-                context.daily_update_count += store.daily_update_count(&date.to_string())?;
-            }
-        } else {
-            context.daily_update_count = store.daily_update_count(&today.to_string())?;
+        for date in history_update_days(today) {
+            context.daily_update_count += store.daily_update_count(&date.to_string())?;
         }
-        if route == "history" {
-            let (start, end) = view_week_bounds(today, demo);
-            context.weekly_read_count = store.weekly_read_count(start, end)?;
-        }
+        let (start, end) = view_week_bounds(today, demo);
+        context.weekly_read_count = store.weekly_read_count(start, end)?;
     }
     Ok(context)
 }
@@ -3843,7 +3854,7 @@ mod reader_metadata_tests {
             let fixture = fixture(book_count)?;
             for route in ["settings", "sources", "catalog", "search"] {
                 let trace = SqlTrace::new(fixture.store.test_connection())?;
-                let context = load_non_reader_context(&fixture.store, route, true, false)?;
+                let context = load_non_reader_context(&fixture.store, route, false)?;
                 let statistics = trace.statistics();
                 drop(trace);
                 assert!(context.library_counts.is_none());

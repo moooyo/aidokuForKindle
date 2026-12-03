@@ -13,6 +13,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -98,6 +102,7 @@ pub struct BackupManager {
     root: PathBuf,
     staging: PathBuf,
     rollbacks: PathBuf,
+    deferred_init: Arc<AtomicBool>,
 }
 
 /// A checked, private copy retained while the user reviews a restore. The
@@ -156,7 +161,39 @@ impl BackupManager {
             root,
             staging,
             rollbacks,
+            deferred_init: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// Construct a `BackupManager` from an already-canonicalized data root
+    /// without touching the filesystem on startup. Subdirectories are created
+    /// lazily during post-frame startup maintenance or on first backup action.
+    pub fn open_deferred(canonical_data_root: PathBuf) -> Self {
+        let root = canonical_data_root.join("backups");
+        let staging = root.join("staging");
+        let rollbacks = root.join("rollback");
+        Self {
+            data_root: canonical_data_root,
+            root,
+            staging,
+            rollbacks,
+            deferred_init: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub fn ensure_initialized(&self) -> Result<()> {
+        if !self.deferred_init.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        ensure!(
+            self.data_root.is_dir(),
+            "The application data directory is missing"
+        );
+        ensure_directory(&self.root)?;
+        ensure_directory(&self.staging)?;
+        ensure_directory(&self.rollbacks)?;
+        self.deferred_init.store(false, Ordering::Release);
+        Ok(())
     }
 
     pub fn directory(&self) -> &Path {
@@ -641,6 +678,7 @@ impl BackupManager {
     }
 
     fn validate_layout(&self) -> Result<()> {
+        self.ensure_initialized()?;
         for path in [&self.data_root, &self.root, &self.staging, &self.rollbacks] {
             let metadata =
                 fs::symlink_metadata(path).context("Inspect the backup directory layout")?;
@@ -1461,5 +1499,20 @@ mod tests {
         symlink(outside.path(), &manager.root).unwrap();
         assert!(manager.create().is_err());
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn deferred_backup_manager_defers_directory_creation_until_needed() {
+        let directory = tempfile::tempdir().unwrap();
+        let _store = fixture(directory.path());
+        let canonical = directory.path().canonicalize().unwrap();
+        let manager = BackupManager::open_deferred(canonical);
+        assert!(!manager.root.exists());
+        assert!(!manager.staging.exists());
+        assert!(!manager.rollbacks.exists());
+        assert!(manager.list().unwrap().is_empty());
+        assert!(manager.root.is_dir());
+        assert!(manager.staging.is_dir());
+        assert!(manager.rollbacks.is_dir());
     }
 }

@@ -166,10 +166,14 @@ impl App {
         } else {
             options.data_dir.clone()
         };
-        fs::create_dir_all(&data_dir).context("Create the application data directory")?;
+        if !data_dir.is_dir() {
+            fs::create_dir_all(&data_dir).context("Create the application data directory")?;
+        }
         let database = data_dir.join("library.sqlite3");
         let store = Store::open(&database)?;
+        crate::reader_timing::mark("startup_store_opened");
         let disk_cache = crate::cache::CacheManager::open_startup(&data_dir)?;
+        crate::reader_timing::mark("startup_cache_opened");
         if options.demo {
             crate::demo::seed_for_screen(
                 &store,
@@ -177,7 +181,7 @@ impl App {
                 normalize_route(&options.initial_screen),
             )?;
         }
-        if store.sources()?.is_empty() {
+        if !store.has_any_sources()? {
             for source in default_sources() {
                 store.save_source(&source)?;
             }
@@ -194,11 +198,15 @@ impl App {
             true,
         )?;
         crate::resident::prepare(&options);
-        let network_control = crate::sources::NetworkControl::open(&data_dir)?;
+        let canonical_data_dir = data_dir
+            .canonicalize()
+            .context("Resolve the application data directory")?;
+        let network_control = crate::sources::NetworkControl::open(&canonical_data_dir)?;
         // Preparation must also be safe when powerd parks an unfinished boot.
         // The UI opens this gate only while it owns an active display.
         network_control.suspend();
         let mut prefs = store.preferences()?;
+        crate::reader_timing::mark("startup_prefs_loaded");
         if options.landscape {
             prefs.landscape = true;
             prefs.reverse_landscape = false;
@@ -239,7 +247,7 @@ impl App {
             metadata(false)?
         };
         let data_management =
-            data_management::DataManagementState::open(&data_dir, prefs.write_logs)?;
+            data_management::DataManagementState::open_deferred(canonical_data_dir, prefs.write_logs);
         crate::reader_timing::mark("application_prepared");
         Ok((
             PreparedApp {
@@ -262,9 +270,10 @@ impl App {
         self.startup_stage.is_some()
     }
 
-    /// Run deferred startup cache reconciliation and budget pruning once
-    /// Library Frame #1 has been handed off to the EPDC driver.
+    /// Run deferred startup cache reconciliation, backup/log directory setup,
+    /// and budget pruning once Library Frame #1 has been handed off to EPDC.
     pub fn finish_startup_maintenance(&self) {
+        self.data_management.finish_startup_maintenance();
         if let Err(error) = self.disk_cache.finish_startup_maintenance() {
             eprintln!("aidoku: deferred cache maintenance failed: {error:#}");
         }

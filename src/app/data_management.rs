@@ -35,6 +35,27 @@ impl DataManagementState {
         })
     }
 
+    pub fn open_deferred(canonical_data_dir: PathBuf, write_logs: bool) -> Self {
+        let logs = LogManager::open_deferred(&canonical_data_dir, write_logs);
+        let manager = BackupManager::open_deferred(canonical_data_dir);
+        Self {
+            manager,
+            logs,
+            backups: Vec::new(),
+            backup_list_requested: false,
+            backup_list_loaded: false,
+            pending_restore: None,
+            inflight: None,
+            last_export: None,
+            last_message: String::new(),
+        }
+    }
+
+    pub fn finish_startup_maintenance(&self) {
+        let _ = self.manager.ensure_initialized();
+        let _ = self.logs.ensure_initialized();
+    }
+
     /// Release the slot before discarding lifecycle-stale job messages.
     pub fn finish_job(&mut self, id: u64) -> bool {
         if self.inflight == Some(id) {
