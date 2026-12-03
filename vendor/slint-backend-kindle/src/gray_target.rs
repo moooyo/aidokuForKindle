@@ -221,11 +221,13 @@ impl RetainedScene {
         }
         let x0 = (pw - sw) / 2;
         let y0 = (ph - sh) / 2;
-        if y0 > 0 {
-            dst[..y0 * pw].fill(paper);
+        let top_end = if !rotate_180 { y0 } else { ph - y0 - sh };
+        let bottom_start = if !rotate_180 { y0 + sh } else { ph - y0 };
+        if top_end > 0 {
+            dst[..top_end * pw].fill(paper);
         }
-        if y0 + sh < ph {
-            dst[(y0 + sh) * pw..].fill(paper);
+        if bottom_start < ph {
+            dst[bottom_start * pw..].fill(paper);
         }
         let right_margin = pw - x0 - sw;
         for row in 0..sh {

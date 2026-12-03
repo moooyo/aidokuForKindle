@@ -237,7 +237,7 @@ impl SourceProof {
         }
         // CacheManager freshly hashes external bytes and applies its validated
         // private-artifact identity checks to atomically published cache files.
-        let Ok(checksum) = cache.fingerprint(&path) else {
+        let Ok(checksum) = cache.fingerprint_canonical(&path, &metadata) else {
             return Ok(false);
         };
         imaging::check_decode_cancelled()?;

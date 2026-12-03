@@ -254,6 +254,116 @@ impl GrayRenderer {
             mode_changed,
         }
     }
+
+    /// Stream a centered 8-bit grayscale frame directly to `write_line` in a
+    /// single pass without copying through the 4.6 MB intermediate `RetainedScene`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_direct_gray_frame(
+        &mut self,
+        src: &[u8],
+        src_w: u32,
+        src_h: u32,
+        panel: (u32, u32),
+        paper: u8,
+        rotate_180: bool,
+        mode: GrayMode,
+        mut write_line: impl FnMut(usize, Range<usize>, &[u8]),
+    ) -> Option<FrameWrite> {
+        let (sw, sh, pw, ph) = (
+            src_w as usize,
+            src_h as usize,
+            panel.0 as usize,
+            panel.1 as usize,
+        );
+        if sw == 0 || sh == 0 || sw > pw || sh > ph || src.len() < sw * sh {
+            return None;
+        }
+        let mode_changed = mode != self.applied_mode;
+        let passthrough = !mode.dark_mode && !mode.black_and_white;
+        let paper_out = mode.grayscale(paper);
+        let x0 = (pw - sw) / 2;
+        let y0 = (ph - sh) / 2;
+        let right_margin = pw - x0 - sw;
+
+        if passthrough && !rotate_180 {
+            if y0 > 0 || y0 + sh < ph || x0 > 0 || right_margin > 0 {
+                self.line.resize(pw, paper_out);
+                self.line[..pw].fill(paper_out);
+            }
+            for row in 0..y0 {
+                write_line(row, 0..pw, &self.line[..pw]);
+            }
+            for row in 0..sh {
+                let dst_y = y0 + row;
+                let src_row = &src[row * sw..(row + 1) * sw];
+                if x0 > 0 {
+                    write_line(dst_y, 0..x0, &self.line[..x0]);
+                }
+                write_line(dst_y, x0..x0 + sw, src_row);
+                if right_margin > 0 {
+                    write_line(dst_y, x0 + sw..pw, &self.line[..right_margin]);
+                }
+            }
+            for row in y0 + sh..ph {
+                write_line(row, 0..pw, &self.line[..pw]);
+            }
+        } else {
+            self.line.resize(pw, paper_out);
+            let paper_top_end = if !rotate_180 { y0 } else { ph - y0 - sh };
+            let paper_bottom_start = if !rotate_180 { y0 + sh } else { ph - y0 };
+            if paper_top_end > 0 || paper_bottom_start < ph {
+                self.line[..pw].fill(paper_out);
+                for row in 0..paper_top_end {
+                    write_line(row, 0..pw, &self.line[..pw]);
+                }
+                for row in paper_bottom_start..ph {
+                    write_line(row, 0..pw, &self.line[..pw]);
+                }
+            }
+            let left_pad = if !rotate_180 { x0 } else { right_margin };
+            let right_start = left_pad + sw;
+            for row in 0..sh {
+                let dst_y = if !rotate_180 {
+                    y0 + row
+                } else {
+                    ph - 1 - (y0 + row)
+                };
+                if left_pad > 0 {
+                    self.line[..left_pad].fill(paper_out);
+                }
+                let src_row = &src[row * sw..(row + 1) * sw];
+                let dst_span = &mut self.line[left_pad..right_start];
+                if !rotate_180 {
+                    for (dst, &v) in dst_span.iter_mut().zip(src_row) {
+                        *dst = mode.grayscale(v);
+                    }
+                } else if passthrough {
+                    for (dst, &v) in dst_span.iter_mut().zip(src_row.iter().rev()) {
+                        *dst = v;
+                    }
+                } else {
+                    for (dst, &v) in dst_span.iter_mut().zip(src_row.iter().rev()) {
+                        *dst = mode.grayscale(v);
+                    }
+                }
+                if right_start < pw {
+                    self.line[right_start..pw].fill(paper_out);
+                }
+                write_line(dst_y, 0..pw, &self.line[..pw]);
+            }
+        }
+
+        self.applied_mode = mode;
+        Some(FrameWrite {
+            region: Some(PhysicalRect {
+                x: 0,
+                y: 0,
+                width: panel.0,
+                height: panel.1,
+            }),
+            mode_changed,
+        })
+    }
 }
 
 fn clip(rect: PhysicalRect, panel: (u32, u32)) -> Option<PhysicalRect> {
@@ -564,5 +674,69 @@ mod tests {
         );
         panel.draw(&mut renderer, &rgb, full(2, 1), mode);
         assert_eq!(panel.visible(), [0, 235]);
+    }
+
+    #[test]
+    fn direct_gray_frame_matches_retained_scene_across_modes_margins_and_rotation() {
+        for (sw, sh, pw, ph, paper) in [
+            (6u32, 5u32, 6u32, 5u32, 0xffu8),
+            (3, 4, 7, 6, 0xff),
+            (4, 2, 7, 5, 0x11),
+        ] {
+            let src: Vec<u8> = (0..(sw * sh) as usize)
+                .map(|i| ((i * 37 + 13) % 256) as u8)
+                .collect();
+            for rotate_180 in [false, true] {
+                for dark_mode in [false, true] {
+                    for black_and_white in [false, true] {
+                        let mode = GrayMode {
+                            dark_mode,
+                            black_and_white,
+                        };
+                        let mut ref_scene = RetainedScene::new((pw * ph) as usize, true);
+                        assert!(ref_scene.write_direct_gray(
+                            &src, sw, sh, pw, ph, paper, rotate_180
+                        ));
+                        let mut ref_panel = Panel::new(pw as usize, ph as usize);
+                        let mut ref_renderer = GrayRenderer::new(pw as usize, GrayMode::default());
+                        let ref_out = ref_renderer.write_scene_frame(
+                            ref_scene.pixels(),
+                            (pw, ph),
+                            full(pw, ph),
+                            mode,
+                            |row, columns, pixels| {
+                                let start = row * ref_panel.stride + columns.start;
+                                ref_panel.bytes[start..start + pixels.len()]
+                                    .copy_from_slice(pixels);
+                            },
+                        );
+
+                        let mut cand_panel = Panel::new(pw as usize, ph as usize);
+                        let mut cand_renderer = GrayRenderer::new(pw as usize, GrayMode::default());
+                        let cand_out = cand_renderer
+                            .write_direct_gray_frame(
+                                &src,
+                                sw,
+                                sh,
+                                (pw, ph),
+                                paper,
+                                rotate_180,
+                                mode,
+                                |row, columns, pixels| {
+                                    let start = row * cand_panel.stride + columns.start;
+                                    cand_panel.bytes[start..start + pixels.len()]
+                                        .copy_from_slice(pixels);
+                                },
+                            )
+                            .unwrap();
+
+                        assert_eq!(ref_out.region, cand_out.region);
+                        assert_eq!(ref_out.mode_changed, cand_out.mode_changed);
+                        assert_eq!(ref_panel.bytes, cand_panel.bytes);
+                        cand_panel.assert_padding_untouched();
+                    }
+                }
+            }
+        }
     }
 }

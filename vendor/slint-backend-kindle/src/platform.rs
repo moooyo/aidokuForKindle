@@ -1022,6 +1022,7 @@ impl Platform for KindlePlatform {
                 None
             };
             let mut handled_direct = false;
+            let mut direct_write_frame: Option<(DirectGrayFrame, bool)> = None;
             if let Some(frame) = direct_candidate {
                 let needs_direct_blit = direct_gray_drawn_gen != Some(frame.generation)
                     || rotation_changed
@@ -1029,15 +1030,29 @@ impl Platform for KindlePlatform {
                     || force_full
                     || pending.requests_full_or_rect();
                 if needs_direct_blit {
-                    if scene.write_direct_gray(
-                        frame.pixels.as_ref().as_ref(),
-                        frame.width,
-                        frame.height,
-                        panel_width,
-                        panel_height,
-                        frame.paper,
-                        render_rotation == 180,
-                    ) {
+                    let rotate_180 = render_rotation == 180;
+                    // Only mirror into RetainedScene when hardware Y4 fallback
+                    // might need canonical scene pixels after submission; normal
+                    // monochrome page turns stream straight to /dev/fb0 in one pass.
+                    let needs_canonical_scene =
+                        frame_buffer.current_dithering_status().hardware_y4_requested;
+                    let valid = if needs_canonical_scene {
+                        scene.write_direct_gray(
+                            frame.pixels.as_ref().as_ref(),
+                            frame.width,
+                            frame.height,
+                            panel_width,
+                            panel_height,
+                            frame.paper,
+                            rotate_180,
+                        )
+                    } else {
+                        let expected = (frame.width as usize).saturating_mul(frame.height as usize);
+                        frame.width > 0
+                            && frame.height > 0
+                            && frame.pixels.as_ref().as_ref().len() >= expected
+                    };
+                    if valid {
                         did_draw = true;
                         dirty_region = Some(PhysicalRect {
                             x: 0,
@@ -1048,6 +1063,9 @@ impl Platform for KindlePlatform {
                         direct_gray_active = true;
                         direct_gray_drawn_gen = Some(frame.generation);
                         handled_direct = true;
+                        if !needs_canonical_scene {
+                            direct_write_frame = Some((frame, rotate_180));
+                        }
                     }
                 } else if direct_gray_active {
                     // Direct Gray8 frame is already current on screen; avoid letting
@@ -1139,13 +1157,36 @@ impl Platform for KindlePlatform {
             }
             let settle_elapsed = settle_started.map_or(Duration::ZERO, |start| start.elapsed());
             let write_started = measure_frame.then(Instant::now);
-            let written = gray_renderer.write_scene_frame(
-                scene.pixels(),
-                (panel_width, panel_height),
-                dirty_region,
-                output_mode,
-                |row, columns, pixels| frame_buffer.write_line(row, columns, pixels),
-            );
+            let written = if let Some((frame, rotate_180)) = direct_write_frame.as_ref() {
+                gray_renderer
+                    .write_direct_gray_frame(
+                        frame.pixels.as_ref().as_ref(),
+                        frame.width,
+                        frame.height,
+                        (panel_width, panel_height),
+                        frame.paper,
+                        *rotate_180,
+                        output_mode,
+                        |row, columns, pixels| frame_buffer.write_line(row, columns, pixels),
+                    )
+                    .unwrap_or_else(|| {
+                        gray_renderer.write_scene_frame(
+                            scene.pixels(),
+                            (panel_width, panel_height),
+                            dirty_region,
+                            output_mode,
+                            |row, columns, pixels| frame_buffer.write_line(row, columns, pixels),
+                        )
+                    })
+            } else {
+                gray_renderer.write_scene_frame(
+                    scene.pixels(),
+                    (panel_width, panel_height),
+                    dirty_region,
+                    output_mode,
+                    |row, columns, pixels| frame_buffer.write_line(row, columns, pixels),
+                )
+            };
             let write_elapsed = write_started.map_or(Duration::ZERO, |start| start.elapsed());
             let frame_sequence = written.region.map(|_| {
                 self.lifecycle

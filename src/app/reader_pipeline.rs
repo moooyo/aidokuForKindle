@@ -92,7 +92,11 @@ impl ReaderImageFrame {
         ])
     }
 
-    fn into_job_result(self, prepared: bool) -> JobResult {
+    fn into_job_result(
+        self,
+        prepared: bool,
+        prepared_leases: Option<Vec<crate::cache::CacheLease>>,
+    ) -> JobResult {
         JobResult::ReaderImage {
             chapter_id: self.chapter_id,
             page: self.page,
@@ -109,6 +113,7 @@ impl ReaderImageFrame {
             second_path: self.second_path,
             paths: self.paths,
             prepared,
+            prepared_leases,
         }
     }
 }
@@ -536,6 +541,7 @@ impl App {
                 second_path,
                 paths,
                 prepared: false,
+                prepared_leases: None,
             })
         })?;
         self.reader_inflight = Some(id);
@@ -598,7 +604,7 @@ impl App {
                     raster.promote(&cache)?;
                 }
                 crate::reader_timing::record("prepared_frame_hit", timing);
-                Ok(frame.image.into_job_result(true))
+                Ok(frame.image.into_job_result(true, Some(frame._leases)))
             },
         )?;
         self.reader_inflight = Some(id);

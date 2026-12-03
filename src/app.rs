@@ -139,6 +139,7 @@ enum JobResult {
         second_path: Option<PathBuf>,
         paths: Vec<CachedPage>,
         prepared: bool,
+        prepared_leases: Option<Vec<crate::cache::CacheLease>>,
     },
     ReaderPreparationStale,
     Prefetched(reader_pipeline::Prefetched),
@@ -1174,6 +1175,7 @@ impl App {
                 second_path,
                 paths,
                 prepared,
+                prepared_leases,
             } => {
                 let raw_paths = paths
                     .iter()
@@ -1215,16 +1217,21 @@ impl App {
                             self.reader_next_frame_hits =
                                 self.reader_next_frame_hits.saturating_add(1);
                         }
-                        let mut leases = Vec::new();
-                        for path in std::iter::once(&first_path)
-                            .chain(second_path.iter())
-                            .chain(raw_paths.iter())
-                        {
-                            if let Ok(lease) = self.disk_cache.lease_path(path) {
-                                leases.push(lease);
+                        self.displayed_image_leases = match prepared_leases {
+                            Some(leases) => leases,
+                            None => {
+                                let mut leases = Vec::new();
+                                for path in std::iter::once(&first_path)
+                                    .chain(second_path.iter())
+                                    .chain(raw_paths.iter())
+                                {
+                                    if let Ok(lease) = self.disk_cache.lease_path(path) {
+                                        leases.push(lease);
+                                    }
+                                }
+                                leases
                             }
-                        }
-                        self.displayed_image_leases = leases;
+                        };
                         if let Some(reader) = self.reader.as_mut() {
                             reader.set_wide_page(wide, wide_half);
                         }

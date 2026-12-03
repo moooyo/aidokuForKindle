@@ -357,6 +357,7 @@ impl DerefMut for CacheStateGuard<'_> {
 
 struct CacheInner {
     data_dir: PathBuf,
+    local_root: PathBuf,
     root: PathBuf,
     state: FairMutex<CacheSlot>,
 }
@@ -583,9 +584,11 @@ impl CacheManager {
             return Ok(manager);
         }
         let requested_root = data_dir.join("cache/shared-v1");
+        let local_root = data_dir.join("local");
         if defer_maintenance {
             let inner = Arc::new(CacheInner {
                 data_dir: data_dir.clone(),
+                local_root,
                 root: requested_root,
                 state: FairMutex::new(CacheSlot::Deferred {
                     data_dir: data_dir.clone(),
@@ -598,6 +601,7 @@ impl CacheManager {
         let (root, state) = initialize_cache_state(&data_dir, &requested_root, config, false)?;
         let inner = Arc::new(CacheInner {
             data_dir: data_dir.clone(),
+            local_root,
             root,
             state: FairMutex::new(CacheSlot::Ready(state)),
         });
@@ -1215,7 +1219,17 @@ impl CacheManager {
     }
 
     pub fn fingerprint(&self, path: &Path) -> Result<String> {
-        Ok(self.fingerprint_inner(path, 0)?.0)
+        Ok(self.fingerprint_inner(path, None, 0)?.0)
+    }
+
+    /// Fingerprint an already-canonicalized path with freshly fetched metadata,
+    /// avoiding duplicate `canonicalize`/`metadata` syscalls inside `SourceProof::verify`.
+    pub(crate) fn fingerprint_canonical(
+        &self,
+        canonical: &Path,
+        metadata: &fs::Metadata,
+    ) -> Result<String> {
+        Ok(self.fingerprint_inner(canonical, Some((canonical, metadata)), 0)?.0)
     }
 
     /// Fingerprint a source path and, when an external file is freshly hashed
@@ -1226,10 +1240,15 @@ impl CacheManager {
         path: &Path,
         max_capture: u64,
     ) -> Result<(String, Option<Vec<u8>>)> {
-        self.fingerprint_inner(path, max_capture)
+        self.fingerprint_inner(path, None, max_capture)
     }
 
-    fn fingerprint_inner(&self, path: &Path, max_capture: u64) -> Result<(String, Option<Vec<u8>>)> {
+    fn fingerprint_inner(
+        &self,
+        path: &Path,
+        preverified: Option<(&Path, &fs::Metadata)>,
+        max_capture: u64,
+    ) -> Result<(String, Option<Vec<u8>>)> {
         if let Some((kind, key)) = self.managed_id(path) {
             if self.lookup(kind, &key)?.is_some() {
                 if let Some(entry) = self.lock()?.load_entry(&cache_id(kind, &key))? {
@@ -1238,12 +1257,19 @@ impl CacheManager {
             }
             bail!("The cached source is missing or invalid");
         }
-        let canonical = fs::canonicalize(path).context("Resolve a source fingerprint")?;
-        let fingerprint = metadata_fingerprint(&fs::metadata(&canonical)?);
-        // Managed artifacts and private staging files are published atomically.
-        // External sources have no immutability contract: metadata is only a
-        // change detector around the checksum read, never a content identity.
-        if canonical.starts_with(&self.inner.root) {
+        let (canonical, fingerprint) = match preverified {
+            Some((canonical, meta)) => (canonical.to_path_buf(), metadata_fingerprint(meta)),
+            None => {
+                let canonical = fs::canonicalize(path).context("Resolve a source fingerprint")?;
+                let fingerprint = metadata_fingerprint(&fs::metadata(&canonical)?);
+                (canonical, fingerprint)
+            }
+        };
+        // Managed cache artifacts and app-owned imported chapters (`data_dir/local`)
+        // are published privately by the app; reuse their memoized SHA-256 while
+        // `(dev, ino, len, mtime)` is unchanged. Arbitrary external sources always
+        // re-hash every byte on verification.
+        if canonical.starts_with(&self.inner.root) || canonical.starts_with(&self.inner.local_root) {
             if let Some(value) = self
                 .lock()?
                 .external
