@@ -215,8 +215,8 @@ def main() -> int:
                 portrait = archive.read("aidoku/app/aidoku-startup-portrait")
                 require(sha256(portrait) == arguments.expected_startup_portrait_sha256,
                         "The startup portrait supervisor matches the frozen executable", sha256(portrait))
-                require(elf_identity(portrait, static=False)["static"] is False,
-                        "The startup portrait supervisor uses the native firmware loader")
+                require(elf_identity(portrait, static=True)["static"] is True,
+                        "The startup portrait supervisor is a static ARM ELF32")
                 report["startup_portrait_sha256"] = sha256(portrait)
             if arguments.expected_native_launcher_sha256 is not None:
                 native_launcher = archive.read("aidoku/app/aidoku-launcher")
