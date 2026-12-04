@@ -17,6 +17,21 @@ fail() { printf 'aidoku-catalog: %s\n' "$*" >&2; exit 1; }
 regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
 digest() { regular "$1" || return 1; catalog_line=$(sha256sum "$1") || return 1; printf '%s\n' "${catalog_line%% *}"; }
 hex() { [ "${#1}" -eq 64 ] && case "$1" in *[!0-9a-f]*) false ;; *) true ;; esac; }
+safe_dir() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    catalog_meta=$(stat -c '%u:%g:%a' "$1") || return 1
+    catalog_uid=${catalog_meta%%:*}; catalog_rest=${catalog_meta#*:}
+    catalog_gid=${catalog_rest%%:*}; catalog_mode=${catalog_rest#*:}
+    [ "$catalog_uid" = 0 ] || return 1
+    case "$catalog_mode" in
+        755|2755) return 0 ;;
+        775|2775)
+            catalog_parent_gid=$(stat -c '%g' "${1%/*}") || return 1
+            [ "$catalog_gid" = 0 ] || [ "$catalog_gid" = "$catalog_parent_gid" ]
+            ;;
+        *) return 1 ;;
+    esac
+}
 managed() {
     catalog_parent=${1%/*}; catalog_component=${catalog_parent##*/}
     [ "${catalog_parent%/*}" = "$CATALOG_ROOT" ] && [ "${1##*/}" = aidoku-library-dispatch ] || return 1
@@ -63,12 +78,12 @@ catalog_version=$catalog_dispatch_sha
 hex "$catalog_version" || fail 'Invalid runtime version.'
 catalog_destination=$CATALOG_ROOT/v1-$catalog_version
 if [ -e "$CATALOG_ROOT" ] || [ -L "$CATALOG_ROOT" ]; then
-    [ -d "$CATALOG_ROOT" ] && [ ! -L "$CATALOG_ROOT" ] && [ "$(stat -c '%u:%a' "$CATALOG_ROOT")" = 0:755 ] || fail 'The shared runtime root is unsafe.'
+    safe_dir "$CATALOG_ROOT" || fail 'The shared runtime root is unsafe.'
 else
     mkdir -m 755 "$CATALOG_ROOT"
 fi
 if [ -e "$catalog_destination" ] || [ -L "$catalog_destination" ]; then
-    [ -d "$catalog_destination" ] && [ ! -L "$catalog_destination" ] && [ "$(stat -c '%u:%a' "$catalog_destination")" = 0:755 ] || fail 'The immutable runtime directory is unsafe.'
+    safe_dir "$catalog_destination" || fail 'The immutable runtime directory is unsafe.'
 else
     mkdir -m 755 "$catalog_destination"
 fi

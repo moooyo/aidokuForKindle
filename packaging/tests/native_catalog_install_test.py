@@ -127,6 +127,39 @@ class CatalogInstallTests(unittest.TestCase):
         self.assertEqual(list(external.iterdir()), [])
         self.assertEqual(self.command(), str(self.legacy))
 
+    def test_setgid_and_parent_group_writable_runtime_dirs_are_accepted(self):
+        # Kindle's /var/local is setgid and group-writable; upgrades must accept
+        # root-owned runtime directories that inherit setgid or parent-group write.
+        self.root.chmod(0o2775)
+        self.runtime.mkdir()
+        self.runtime.chmod(0o2755)
+        self.execute()
+        first = Path(self.command())
+        self.runtime.chmod(0o2775)
+        first.parent.chmod(0o2775)
+        self.execute()
+        self.assertEqual(Path(self.command()), first)
+        self.populate_payload(b"version-two")
+        self.execute()
+        self.assertNotEqual(Path(self.command()), first)
+
+    def test_world_writable_runtime_directory_is_rejected(self):
+        self.runtime.mkdir()
+        self.runtime.chmod(0o777)
+        self.execute(success=False)
+        self.assertEqual(self.command(), str(self.legacy))
+
+    def test_foreign_group_writable_runtime_directory_is_rejected(self):
+        if os.geteuid() != 0:
+            self.skipTest("Requires root to assign a foreign group")
+        self.runtime.mkdir()
+        parent_gid = self.root.stat().st_gid
+        foreign_gid = 65534 if parent_gid != 65534 else 100
+        os.chown(self.runtime, 0, foreign_gid)
+        self.runtime.chmod(0o2775)
+        self.execute(success=False)
+        self.assertEqual(self.command(), str(self.legacy))
+
     def test_upgrade_keeps_previous_runtime_for_active_workers(self):
         self.execute()
         original = Path(self.command())
