@@ -113,10 +113,10 @@ pub fn observe(
         if ui.global::<State>().get_booting() {
             return;
         }
+        let app = application.upgrade().and_then(|slot| slot.borrow().clone());
         if library_log_pending.get() && frame.submitted {
-            let projection = application
-                .upgrade()
-                .and_then(|slot| slot.borrow().clone())
+            let projection = app
+                .as_ref()
                 .and_then(|app| app.borrow().startup_library_log_projection());
             log_first_library(
                 &library_log_pending,
@@ -127,6 +127,52 @@ pub fn observe(
                 #[cfg(not(feature = "startup-stage-diagnostics"))]
                 reader_timing::startup_library_submitted,
             );
+        }
+        // Record Frame #1 submission timing before post-submit deferred font
+        // registration and startup maintenance run on the same callback.
+        if reader_timing::enabled()
+            && let Some(app) = app.as_ref()
+        {
+            if frame.submitted {
+                app.borrow_mut().observe_import_presentation(frame);
+            }
+            if !(covers_settled.get() && library_input_ready.get())
+                && let Some(covers) = app.borrow().startup_cover_projection()
+            {
+                if frame.submitted {
+                    if first_library.get().is_none() {
+                        first_library.set(Some(frame.sequence));
+                        reader_timing::startup_frame(
+                            "startup_library_frame_submitted",
+                            frame,
+                            Some(covers),
+                        );
+                    }
+                    reader_timing::startup_frame(
+                        "startup_cover_frame_submitted",
+                        frame,
+                        Some(covers),
+                    );
+                    if !covers.2 && !covers_settled.replace(true) {
+                        reader_timing::startup_frame(
+                            "startup_visible_covers_settled",
+                            frame,
+                            Some(covers),
+                        );
+                    }
+                } else if !frame.input_blocked
+                    && first_library
+                        .get()
+                        .is_some_and(|first| frame.sequence >= first)
+                    && !library_input_ready.replace(true)
+                {
+                    reader_timing::startup_frame(
+                        "startup_library_input_ready",
+                        frame,
+                        Some(covers),
+                    );
+                }
+            }
         }
         if frame.submitted && platform.release_startup_render_priority() {
             reader_timing::mark("startup_background_covers_admitted");
@@ -139,9 +185,10 @@ pub fn observe(
             if let Some(startup) = startup.upgrade() {
                 startup.borrow_mut().finish_deferred_fonts(&ui);
             }
-            if let Some(app) = application.upgrade().and_then(|slot| slot.borrow().clone()) {
+            if let Some(app) = app {
                 app.borrow().finish_startup_maintenance();
-                app.borrow_mut().begin_startup_cover_publication(last_cover_grace);
+                app.borrow_mut()
+                    .begin_startup_cover_publication(last_cover_grace);
             }
             let ui = ui.as_weak();
             let platform = observed_platform.clone();
@@ -157,42 +204,6 @@ pub fn observe(
                     ui.global::<Commands>().invoke_job_ready();
                 }
             });
-        }
-        if !reader_timing::enabled() {
-            return;
-        }
-        let Some(app) = application.upgrade().and_then(|slot| slot.borrow().clone()) else {
-            return;
-        };
-        if frame.submitted {
-            app.borrow_mut().observe_import_presentation(frame);
-        }
-        if covers_settled.get() && library_input_ready.get() {
-            return;
-        }
-        let Some(covers) = app.borrow().startup_cover_projection() else {
-            return;
-        };
-        if frame.submitted {
-            if first_library.get().is_none() {
-                first_library.set(Some(frame.sequence));
-                reader_timing::startup_frame(
-                    "startup_library_frame_submitted",
-                    frame,
-                    Some(covers),
-                );
-            }
-            reader_timing::startup_frame("startup_cover_frame_submitted", frame, Some(covers));
-            if !covers.2 && !covers_settled.replace(true) {
-                reader_timing::startup_frame("startup_visible_covers_settled", frame, Some(covers));
-            }
-        } else if !frame.input_blocked
-            && first_library
-                .get()
-                .is_some_and(|first| frame.sequence >= first)
-            && !library_input_ready.replace(true)
-        {
-            reader_timing::startup_frame("startup_library_input_ready", frame, Some(covers));
         }
     });
 }
