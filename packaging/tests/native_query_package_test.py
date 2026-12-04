@@ -62,6 +62,13 @@ class QueryPackageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             VERIFIER.elf_identity(data, static=False)
 
+    def test_expected_inputs_include_libjpeg_turbo_license_notices(self):
+        inputs = VERIFIER.expected_inputs(ROOT)
+        for name in ("LICENSE.md", "README.ijg", "AIDOKU_PROVENANCE.md"):
+            key = f"aidoku/licenses/libjpeg-turbo/{name}"
+            self.assertIn(key, inputs)
+            self.assertTrue(inputs[key].is_file(), f"Missing source notice: {inputs[key]}")
+
 
 if __name__ == "__main__":
     unittest.main()
