@@ -4,7 +4,7 @@ import { Strings } from "strings.slint";
 // The yielding startup screen follows BiliComics. Existing localized masks
 // preserve all Aidoku locales before the complete UI font bundle is available.
 export component StartupActivity inherits Rectangle {
-    property <bool> scene-dark: State.startup-dark != State.native-scene-inverted;
+    property <bool> scene-dark: State.startup-dark;
     background: root.scene-dark ? #000 : #fff;
     property <color> ink: root.scene-dark ? #fff : #000;
     property <length> content-top: max(24px, root.height / 2 - 150px);

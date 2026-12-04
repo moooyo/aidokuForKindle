@@ -202,27 +202,6 @@ fn resize_with_plan_budget(
     )
 }
 
-#[allow(dead_code)]
-pub(super) fn resize_region_gray(
-    source: &GrayImage,
-    width: u32,
-    height: u32,
-    left: f64,
-    top: f64,
-    region_width: f64,
-    region_height: f64,
-) -> Result<GrayImage> {
-    resize_region_with_plan_budget(
-        source,
-        SourceCrop::full(source),
-        width,
-        height,
-        HORIZONTAL_PLAN_BYTES,
-        Some((left, top, region_width, region_height)),
-        None,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn resize_cropped_region_gray_with_post(
     source: &GrayImage,

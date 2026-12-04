@@ -137,7 +137,6 @@ pub(crate) struct InteractionState {
     /// Downloaded, unread, tracked, completed; -1 excludes, 0 ignores, 1 includes.
     pub library_filters: [i8; 4],
     pub settings_section: String,
-    pub reader_toc_tab: String,
     pub show_tap_zones: bool,
     pub repositories: Vec<RepositoryRecord>,
     pub active_repository_url: String,
@@ -253,7 +252,6 @@ impl Default for InteractionState {
             library_ascending: false,
             library_filters: [0; 4],
             settings_section: String::new(),
-            reader_toc_tab: "chapters".into(),
             show_tap_zones: false,
             repositories: Vec::new(),
             active_repository_url: String::new(),
@@ -301,10 +299,6 @@ impl InteractionState {
         ensure!(
             self.settings_section.len() <= 64,
             "The settings section is too long"
-        );
-        ensure!(
-            matches!(self.reader_toc_tab.as_str(), "chapters" | "bookmarks"),
-            "Unknown reader table-of-contents tab"
         );
         ensure!(
             self.repositories.len() <= 128,

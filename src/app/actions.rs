@@ -1002,7 +1002,6 @@ impl App {
             return 3;
         }
         match self.modal_context.as_str() {
-            "reader-toc" => self.reader_toc_page_size(),
             "repository-list" => {
                 if self.platform.profile().is_scribe() {
                     6
@@ -1072,9 +1071,6 @@ impl App {
                     "reader-picture" => "picture",
                     "reader-brightness" => "brightness",
                     "reader-orientation" => "orientation",
-                    "reader-layout" => "layout",
-                    "reader-more" => "more",
-                    "reader-toc" => "toc",
                     _ => "",
                 }
                 .into()
@@ -1120,7 +1116,6 @@ impl App {
                     .iter()
                     .map(|value| i32::from(*value)),
             ));
-            state.set_reader_toc_tab(self.interactions.reader_toc_tab.clone().into());
             state.set_show_tap_zones(self.interactions.show_tap_zones);
             state.set_settings_section(
                 if self.platform.profile().is_scribe()
@@ -1650,14 +1645,6 @@ impl App {
         ) {
             self.pending_wide_navigation = 0;
         }
-        if action == "toc-tab" {
-            if !matches!(value, "chapters" | "bookmarks") {
-                bail!("Unknown reader table-of-contents tab");
-            }
-            self.interactions.reader_toc_tab = value.into();
-            self.interactions.save(&self.store)?;
-            return self.open_reader_toc();
-        }
         if action == "tap-zones" {
             self.interactions.show_tap_zones = !self.interactions.show_tap_zones;
             self.interactions.save(&self.store)?;
@@ -1694,14 +1681,7 @@ impl App {
         }
         if matches!(
             action,
-            "mode"
-                | "picture"
-                | "brightness"
-                | "orientation"
-                | "layout"
-                | "more"
-                | "toc"
-                | "page-actions"
+            "mode" | "picture" | "brightness" | "orientation" | "page-actions"
         ) {
             return self.open_reader_panel(action);
         }
@@ -1720,10 +1700,6 @@ impl App {
                 page: session.page,
                 created_at: chrono::Utc::now().timestamp(),
             })?;
-            if self.modal_context == "reader-toc" && self.interactions.reader_toc_tab == "bookmarks"
-            {
-                self.open_reader_toc()?;
-            }
             return Ok(());
         }
         let delta = match action {
@@ -3198,32 +3174,7 @@ impl App {
                         id: id.clone().into(),
                         title: title.clone().into(),
                         value: value.clone().into(),
-                        group: if self.modal_context == "reader-toc" {
-                            id.strip_prefix("chapter:")
-                                .and_then(|id| {
-                                    self.reader.as_ref().and_then(|reader| {
-                                        reader
-                                            .chapters()
-                                            .iter()
-                                            .find(|chapter| chapter.id == id)
-                                            .map(|chapter| {
-                                                if chapter.id == reader.current_chapter().id {
-                                                    "current"
-                                                } else if chapter.read {
-                                                    "read"
-                                                } else if chapter.downloaded {
-                                                    "downloaded"
-                                                } else {
-                                                    ""
-                                                }
-                                            })
-                                    })
-                                })
-                                .unwrap_or("")
-                                .into()
-                        } else {
-                            "".into()
-                        },
+                        group: "".into(),
                         enabled: !self.choice_disabled.contains(id),
                     }),
             ));
@@ -3508,9 +3459,6 @@ impl App {
             "picture" => "reader-picture",
             "brightness" => "reader-brightness",
             "orientation" => "reader-orientation",
-            "layout" => "reader-layout",
-            "more" => "reader-more",
-            "toc" => "reader-toc",
             _ => "",
         };
         if !context.is_empty() && !self.modal.is_empty() && self.modal_context == context {
@@ -3582,28 +3530,6 @@ impl App {
                     ),
                 ],
             ),
-            "layout" => self.show_choices(
-                &tr("page_layout"),
-                "reader-layout",
-                vec![
-                    (
-                        "layout:single".into(),
-                        tr("single_page"),
-                        check(self.interactions.page_layout_mode == "single"),
-                    ),
-                    (
-                        "layout:double".into(),
-                        tr("double_page"),
-                        check(self.interactions.page_layout_mode == "double"),
-                    ),
-                    (
-                        "layout:automatic".into(),
-                        tr("automatic"),
-                        check(self.interactions.page_layout_mode == "automatic"),
-                    ),
-                ],
-            ),
-            "toc" => self.open_reader_toc(),
             "page-actions" => self.show_choices(
                 &tr("page_actions"),
                 "page-actions",
@@ -3613,143 +3539,8 @@ impl App {
                     ("reload-page".into(), tr("reload"), String::new()),
                 ],
             ),
-            "more" => self.show_choices(
-                &tr("more"),
-                "reader-more",
-                vec![
-                    (
-                        "show-tap-zones".into(),
-                        tr("show_tap_zones"),
-                        check(self.interactions.show_tap_zones),
-                    ),
-                    (
-                        "reverse-tap".into(),
-                        tr("reverse_tap"),
-                        check(
-                            self.prefs.reverse_taps
-                                || matches!(self.prefs.tap_layout.as_str(), "reverse" | "reversed"),
-                        ),
-                    ),
-                    ("refresh-now".into(), tr("manual_refresh"), String::new()),
-                ],
-            ),
             _ => Ok(()),
         }
-    }
-
-    pub(crate) fn reader_toc_page_size(&self) -> usize {
-        if self.platform.profile().is_scribe() {
-            6
-        } else {
-            5
-        }
-    }
-
-    fn open_reader_toc(&mut self) -> Result<()> {
-        let book = self.current_book()?;
-        let rows: Vec<(String, String, String)> = if self.interactions.reader_toc_tab == "bookmarks"
-        {
-            self.store
-                .bookmarks(&book.id)?
-                .into_iter()
-                .map(|bookmark| {
-                    (
-                        format!("bookmark:{}|{}", bookmark.chapter_id, bookmark.page),
-                        self.reader
-                            .as_ref()
-                            .and_then(|reader| {
-                                reader
-                                    .chapters()
-                                    .iter()
-                                    .find(|chapter| chapter.id == bookmark.chapter_id)
-                            })
-                            .map(|chapter| {
-                                format!(
-                                    "{}{}{} · {}",
-                                    tr("chapter_prefix"),
-                                    chapter.number,
-                                    tr("chapter_suffix"),
-                                    chapter.title
-                                )
-                            })
-                            .unwrap_or_else(|| tr("bookmark")),
-                        format!("{} {}", bookmark.page, tr("pages_unit")),
-                    )
-                })
-                .collect()
-        } else {
-            self.store
-                .chapters(&book.id)?
-                .into_iter()
-                .map(|chapter| {
-                    let value = if chapter.id
-                        == self
-                            .ui
-                            .upgrade()
-                            .map(|ui| ui.global::<State>().get_current_chapter_id().to_string())
-                            .unwrap_or_default()
-                    {
-                        self.ui
-                            .upgrade()
-                            .map(|ui| {
-                                let state = ui.global::<State>();
-                                format!(
-                                    "{} / {}",
-                                    state.get_reader_page(),
-                                    state.get_reader_total()
-                                )
-                            })
-                            .unwrap_or_default()
-                    } else if chapter.read {
-                        tr("read")
-                    } else if chapter.downloaded {
-                        tr("downloaded")
-                    } else {
-                        String::new()
-                    };
-                    (
-                        format!("chapter:{}", chapter.id),
-                        format!(
-                            "{}{}{} · {}",
-                            tr("chapter_prefix"),
-                            chapter.number,
-                            tr("chapter_suffix"),
-                            chapter.title
-                        ),
-                        value,
-                    )
-                })
-                .collect()
-        };
-        let displayed = self
-            .displayed_reader
-            .as_ref()
-            .map(|frame| (frame.session.chapter_id.clone(), frame.session.page))
-            .or_else(|| {
-                self.reader
-                    .as_ref()
-                    .map(|reader| (reader.current_chapter().id.clone(), reader.page))
-            });
-        let target = displayed.map(|(chapter, page)| {
-            if self.interactions.reader_toc_tab == "bookmarks" {
-                format!("bookmark:{chapter}|{page}")
-            } else {
-                format!("chapter:{chapter}")
-            }
-        });
-        let page = target
-            .and_then(|target| rows.iter().position(|(id, _, _)| id == &target))
-            .map(|index| index / self.reader_toc_page_size())
-            .unwrap_or(0);
-        self.show_choices(&tr("table_of_contents"), "reader-toc", rows)?;
-        self.panel_page = page.min(
-            self.choice_total
-                .div_ceil(self.reader_toc_page_size())
-                .max(1)
-                - 1,
-        );
-        self.sync_choice_rows();
-        Ok(())
     }
 
     pub(crate) fn open_setting(&mut self, id: &str) -> Result<()> {

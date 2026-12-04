@@ -412,7 +412,6 @@ impl App {
         snapshot["migration_status"] = json!(state.get_migration_status().to_string());
 
         snapshot["reader_panel"] = json!(state.get_reader_panel().to_string());
-        snapshot["reader_toc_tab"] = json!(state.get_reader_toc_tab().to_string());
         snapshot["show_tap_zones"] = json!(state.get_show_tap_zones());
         snapshot["reader_image_ready"] = json!(state.get_reader_image_ready());
         snapshot["reader_image_height"] =

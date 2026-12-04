@@ -14,7 +14,7 @@ use std::{
 };
 
 use aidoku_kindle::{cache::CacheManager, render_cache};
-pub use aidoku_kindle::{domain, imaging, tr};
+pub use aidoku_kindle::{domain, imaging, reader_timing, tr};
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, ValueEnum};
 use domain::{Book, CachedPageUpdate, Chapter, DownloadJob, Page, Progress, cached_page_identity};
@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 #[path = "../src/store.rs"]
 mod store;
 

@@ -255,7 +255,6 @@ pub struct Platform {
     startup_render_pending: Cell<bool>,
     applied_lighting: Cell<Option<(u8, u8)>>,
     deferred_startup_lighting: Cell<Option<(u8, u8)>>,
-    scene_inverted: Cell<bool>,
     reader_hardware_y4_requested: Cell<bool>,
     reader_display: Cell<Option<crate::display::DisplayMode>>,
     reader_content_only: Cell<bool>,
@@ -299,7 +298,6 @@ impl Platform {
             startup_render_pending: Cell::new(false),
             applied_lighting: Cell::new(None),
             deferred_startup_lighting: Cell::new(None),
-            scene_inverted: Cell::new(false),
             reader_hardware_y4_requested: Cell::new(false),
             reader_display: Cell::new(None),
             reader_content_only: Cell::new(false),
@@ -374,11 +372,6 @@ impl Platform {
             return;
         }
         let _ = (startup_costs, observer);
-    }
-
-    /// The accepted software output transform, independent of hardware polarity.
-    pub fn scene_is_inverted(&self) -> bool {
-        self.scene_inverted.get()
     }
 
     /// Hardware identity and native framebuffer support are independent of the UI profile.
@@ -1180,7 +1173,6 @@ impl Platform {
                 .render_handle()
                 .set_dark_mode(false)
                 .context("Keep native content pixels uninverted")?;
-            self.scene_inverted.set(false);
         }
         let brightness = preferences.brightness.min(24);
         let warmth = preferences.warmth.min(24);
@@ -1986,7 +1978,7 @@ fn native_time() -> String {
 #[cfg(any(test, all(feature = "kindle", target_os = "linux")))]
 #[cfg(unix)]
 fn format_unix_local_hhmm() -> Option<String> {
-    let mut now: libc::time_t = 0;
+    let mut now = 0;
     // SAFETY: passing a valid stack pointer to time(2).
     if unsafe { libc::time(&mut now) } == -1 {
         return None;

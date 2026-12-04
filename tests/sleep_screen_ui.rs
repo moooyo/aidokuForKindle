@@ -172,21 +172,6 @@ fn save_evidence(
     Ok(())
 }
 
-fn projected_controls(
-    pixels: &SharedPixelBuffer<Rgba8Pixel>,
-    native_inverted: bool,
-) -> SharedPixelBuffer<Rgba8Pixel> {
-    let mut result = pixels.clone();
-    if native_inverted {
-        for pixel in result.make_mut_slice() {
-            pixel.r = 255 - pixel.r;
-            pixel.g = 255 - pixel.g;
-            pixel.b = 255 - pixel.b;
-        }
-    }
-    result
-}
-
 fn assert_readable_reader_controls(
     pixels: &SharedPixelBuffer<Rgba8Pixel>,
     large: bool,
@@ -749,26 +734,15 @@ fn sleep_screen_preserves_complete_covers_text_and_retained_reader_at_all_layout
                 let state = ui.global::<State>();
                 state.set_booting(true);
                 state.set_startup_dark(dark);
-                state.set_native_scene_inverted(false);
-                let before_transform = snapshot(&ui)?;
-                state.set_native_scene_inverted(true);
-                let after_transform = projected_controls(&snapshot(&ui)?, true);
+                let startup = snapshot(&ui)?;
+                let corner = &startup.as_slice()[0];
                 ensure!(
-                    before_transform.width() == after_transform.width()
-                        && before_transform.height() == after_transform.height()
-                        && before_transform
-                            .as_slice()
-                            .iter()
-                            .zip(after_transform.as_slice())
-                            .all(|(a, b)| a.r.abs_diff(b.r) <= 1
-                                && a.g.abs_diff(b.g) <= 1
-                                && a.b.abs_diff(b.b) <= 1),
-                    "The single startup scene must retain its visible colors when native inversion activates"
+                    paper(corner, dark),
+                    "The startup scene background must match the requested dark preference"
                 );
                 startup_color_reports.push(json!({"layout": layout, "requested_dark": dark,
-                    "native_inversion_activation_preserves_visible_scene": true}));
+                    "matches_requested_polarity": true}));
                 state.set_booting(false);
-                state.set_native_scene_inverted(false);
             }
             for night_mode in [false, true] {
                 let name = format!(

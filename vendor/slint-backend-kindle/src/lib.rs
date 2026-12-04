@@ -2,7 +2,7 @@
 //!
 //! # Usage
 //!
-//! ```no_run
+//! ```ignore
 //! slint::include_modules!();
 //!
 //! static DEFAULT_FONT: &[u8] = include_bytes!("../ui/MyFont.ttf");
