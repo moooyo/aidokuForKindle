@@ -239,7 +239,7 @@ class NativeLauncherParityTests(launcher_test.LauncherTests):
         app_pid = int((self.lock / "application-pid").read_text().strip())
         app_env = Path(f"/proc/{app_pid}/environ").read_bytes().decode("utf-8", "replace")
         self.assertNotIn("AIDOKU_HOT_PAGES_PATH=", app_env)
-        self.assertNotIn("AIDOKU_HOT_PAGES_UPGRADE_ONLY=", app_env)
+        self.assertNotIn("AIDOKU_HOT_PAGES_RECORDED_FLAGS=", app_env)
         self.stop_launcher()
         self.assert_recovered()
 

@@ -419,6 +419,7 @@ static void start_application(struct launcher_state *st, bool resume) {
     if (st->app_generation == 1) wait_for_observer(st);
 
     start_display_preprobes(st);
+    if (st->app_generation == 1) start_hot_pages_prefetch(st);
     launcher_diag_mark(st, "portrait_begin");
 
     bool use_native = startup_portrait_native_enabled(st);
@@ -984,7 +985,6 @@ static void worker_main(struct launcher_state *st) {
     start_observer(st);
     (void)write_record_direct(st, "nonce", st->nonce);
     (void)write_record_direct(st, "epoch", "0");
-    start_hot_pages_prefetch(st);
     start_application(st, false);
 
     char line_buf[2048];

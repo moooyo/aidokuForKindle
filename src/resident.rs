@@ -20,11 +20,12 @@ pub(crate) fn library_session() -> bool {
 }
 
 pub(crate) fn prepare(options: &AppOptions) {
-    if options.demo || options.resume || options.initial_screen != "library" || !library_session() {
-        return;
-    }
-    if options.startup_options.resident_seconds != 45 {
-        discard(&options.data_dir);
+    if options.demo
+        || options.resume
+        || options.initial_screen != "library"
+        || options.startup_options.resident_seconds != 45
+        || !library_session()
+    {
         return;
     }
     if let Ok(Some((_peer, blob))) = transport::take(&options.data_dir) {
@@ -33,6 +34,17 @@ pub(crate) fn prepare(options: &AppOptions) {
             return;
         }
         reader_timing::mark("resident_library_handoff_rejected");
+    }
+}
+
+pub(crate) fn discard_if_disabled(options: &AppOptions) {
+    if !options.demo
+        && !options.resume
+        && options.initial_screen == "library"
+        && options.startup_options.resident_seconds != 45
+        && library_session()
+    {
+        discard(&options.data_dir);
     }
 }
 

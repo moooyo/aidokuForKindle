@@ -14,32 +14,41 @@ mod imp {
     const PAGE_SIZE: usize = 4096;
     const MERGE_GAP_BYTES: usize = 16 * 1024;
     const UPGRADE_MERGE_GAP_BYTES: usize = 0; // avoid double-expanding already-prefetched gaps
-    const MAX_COLD_RESIDENT_PAGES: usize = 2560; // 10 MiB; reject warm/post-copy page cache
+    const MAX_COLD_RESIDENT_PAGES: usize = 3072; // 12 MiB; reject warm/post-copy page cache
     const MAX_RECORDED_RANGES: usize = 512;
-    const MAX_RECORDED_BYTES: usize = 10 * 1024 * 1024;
+    const MAX_RECORDED_BYTES: usize = 12 * 1024 * 1024;
 
-    pub(super) fn maybe_record(has_continuation: bool) {
+    fn resolve_record_plan(flags: u8, recorded_flags: Option<u8>) -> Option<(u8, usize)> {
+        let flags = flags & 0b11;
+        match recorded_flags.filter(|&v| v <= 3) {
+            Some(recorded) => {
+                if (flags & !recorded) == 0 {
+                    return None;
+                }
+                Some((recorded | flags, UPGRADE_MERGE_GAP_BYTES))
+            }
+            None => Some((flags, MERGE_GAP_BYTES)),
+        }
+    }
+
+    pub(super) fn maybe_record(flags: u8) {
         let Some(out_path) = std::env::var_os("AIDOKU_HOT_PAGES_PATH") else {
             return;
         };
         let Some(stamp) = std::env::var("AIDOKU_HOT_PAGES_STAMP").ok() else {
             return;
         };
-        let upgrade_only =
-            std::env::var_os("AIDOKU_HOT_PAGES_UPGRADE_ONLY").as_deref() == Some("1".as_ref());
-        if upgrade_only && !has_continuation {
+        let recorded_flags = std::env::var("AIDOKU_HOT_PAGES_RECORDED_FLAGS")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok());
+        let Some((effective_flags, merge_gap)) = resolve_record_plan(flags, recorded_flags) else {
             return;
-        }
-        let merge_gap = if upgrade_only {
-            UPGRADE_MERGE_GAP_BYTES
-        } else {
-            MERGE_GAP_BYTES
         };
         let _ = record_for_file(
             Path::new("/proc/self/exe"),
             Path::new(&out_path),
             &stamp,
-            has_continuation,
+            effective_flags,
             merge_gap,
         );
     }
@@ -48,7 +57,7 @@ mod imp {
         exe_path: &Path,
         out_path: &Path,
         stamp: &str,
-        has_continuation: bool,
+        flags: u8,
         merge_gap: usize,
     ) -> std::io::Result<bool> {
         if stamp.is_empty()
@@ -78,10 +87,7 @@ mod imp {
         }
 
         let mut payload = String::with_capacity(64 + ranges.len() * 20);
-        payload.push_str(&format!(
-            "v1 {stamp} {len} {}\n",
-            u8::from(has_continuation)
-        ));
+        payload.push_str(&format!("v1 {stamp} {len} {}\n", flags & 0b11));
         for (off, rlen) in ranges {
             payload.push_str(&format!("{off:x} {rlen:x}\n"));
         }
@@ -202,19 +208,38 @@ mod imp {
             // Touching via read ensures pages are resident (16 pages <= 3072).
             let _ = fs::read(&exe).unwrap();
             let wrote =
-                record_for_file(&exe, &out, "65536:123|100:123", true, MERGE_GAP_BYTES).unwrap();
+                record_for_file(&exe, &out, "65536:123|100:123", 3, MERGE_GAP_BYTES).unwrap();
             assert!(wrote);
             let content = fs::read_to_string(&out).unwrap();
             let mut lines = content.lines();
-            assert_eq!(lines.next(), Some("v1 65536:123|100:123 65536 1"));
+            assert_eq!(lines.next(), Some("v1 65536:123|100:123 65536 3"));
             assert_eq!(lines.next(), Some("0 10000"));
+        }
+
+        #[test]
+        fn resolve_record_plan_upgrades_only_when_new_bits_appear() {
+            assert_eq!(resolve_record_plan(0, None), Some((0, MERGE_GAP_BYTES)));
+            assert_eq!(resolve_record_plan(1, Some(1)), None);
+            assert_eq!(resolve_record_plan(0, Some(1)), None);
+            assert_eq!(
+                resolve_record_plan(2, Some(1)),
+                Some((3, UPGRADE_MERGE_GAP_BYTES))
+            );
+            assert_eq!(
+                resolve_record_plan(3, Some(1)),
+                Some((3, UPGRADE_MERGE_GAP_BYTES))
+            );
+            assert_eq!(resolve_record_plan(3, Some(3)), None);
         }
     }
 }
 
-pub fn maybe_record(has_continuation: bool) {
+pub const FLAG_CONTINUATION: u8 = 1 << 0;
+pub const FLAG_CJK: u8 = 1 << 1;
+
+pub fn maybe_record(flags: u8) {
     #[cfg(target_os = "linux")]
-    imp::maybe_record(has_continuation);
+    imp::maybe_record(flags);
     #[cfg(not(target_os = "linux"))]
-    let _ = has_continuation;
+    let _ = flags;
 }

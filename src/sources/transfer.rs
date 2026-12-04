@@ -472,6 +472,10 @@ impl NetworkControl {
         Self::open_with_limits(data_root, DownloadLimits::default())
     }
 
+    pub(crate) fn open_canonical(canonical_root: PathBuf) -> Result<Self> {
+        Ok(TransferCoordinator::open_canonical(canonical_root, DownloadLimits::default())?.control())
+    }
+
     pub fn open_with_limits(data_root: impl AsRef<Path>, limits: DownloadLimits) -> Result<Self> {
         Ok(TransferCoordinator::open(data_root.as_ref(), limits)?.control())
     }
@@ -582,21 +586,30 @@ impl NetworkControl {
 static COORDINATORS: OnceLock<Mutex<HashMap<PathBuf, Weak<TransferCoordinator>>>> = OnceLock::new();
 
 impl TransferCoordinator {
-    pub(super) fn open(data_root: &Path, limits: DownloadLimits) -> Result<Arc<Self>> {
+    fn validate_limits(limits: DownloadLimits) -> Result<usize> {
         ensure!(
             limits.background > 0 && limits.foreground > 0,
             "Transfer limits must reserve positive background and foreground capacity"
         );
-        let total = limits
+        limits
             .background
             .checked_add(limits.foreground)
-            .context("Transfer limits exceed the platform capacity")?;
+            .context("Transfer limits exceed the platform capacity")
+    }
+
+    pub(super) fn open(data_root: &Path, limits: DownloadLimits) -> Result<Arc<Self>> {
+        Self::validate_limits(limits)?;
         if !data_root.is_dir() {
             fs::create_dir_all(data_root).context("Create the transfer data root")?;
         }
         let root = data_root
             .canonicalize()
             .context("Resolve the transfer data root")?;
+        Self::open_canonical(root, limits)
+    }
+
+    pub(super) fn open_canonical(root: PathBuf, limits: DownloadLimits) -> Result<Arc<Self>> {
+        let total = Self::validate_limits(limits)?;
         let mut registry = lock(COORDINATORS.get_or_init(|| Mutex::new(HashMap::new())));
         registry.retain(|_, coordinator| coordinator.strong_count() > 0);
         if let Some(coordinator) = registry.get(&root).and_then(Weak::upgrade) {

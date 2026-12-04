@@ -210,7 +210,8 @@ impl App {
         let canonical_data_dir = data_dir
             .canonicalize()
             .context("Resolve the application data directory")?;
-        let network_control = crate::sources::NetworkControl::open(&canonical_data_dir)?;
+        let network_control =
+            crate::sources::NetworkControl::open_canonical(canonical_data_dir.clone())?;
         // Preparation must also be safe when powerd parks an unfinished boot.
         // The UI opens this gate only while it owns an active display.
         network_control.suspend();
@@ -282,6 +283,7 @@ impl App {
     /// Run deferred startup cache reconciliation, backup/log directory setup,
     /// and budget pruning once Library Frame #1 has been handed off to EPDC.
     pub fn finish_startup_maintenance(&self) {
+        crate::resident::discard_if_disabled(&self.options);
         self.downloads.activate_deferred();
         self.data_management.finish_startup_maintenance();
         if let Err(error) = self.disk_cache.finish_startup_maintenance() {

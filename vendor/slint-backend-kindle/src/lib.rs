@@ -375,10 +375,17 @@ impl KindleBackend<Scheduled> {
 /// afterward once any background startup workers have been launched.
 pub fn stage_default_font(font_data: &[u8]) -> Result<(), slint::PlatformError> {
     let path = std::env::temp_dir().join("slint-kindle-default.ttf");
-    let already_staged = std::fs::metadata(&path)
+    let exe_modified = std::fs::metadata("/proc/self/exe")
         .ok()
-        .is_some_and(|meta| meta.len() == font_data.len() as u64)
-        && std::fs::read(&path).ok().as_deref() == Some(font_data);
+        .and_then(|meta| meta.modified().ok());
+    let already_staged = std::fs::metadata(&path).ok().is_some_and(|meta| {
+        meta.is_file()
+            && meta.len() == font_data.len() as u64
+            && match (exe_modified, meta.modified().ok()) {
+                (Some(exe_t), Some(font_t)) => font_t >= exe_t,
+                _ => true,
+            }
+    });
     if !already_staged {
         std::fs::write(&path, font_data).map_err(|e| {
             slint::PlatformError::Other(format!("failed to stage default font: {e}"))

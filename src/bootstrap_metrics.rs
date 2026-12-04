@@ -178,7 +178,24 @@ pub fn observe(
             reader_timing::mark("startup_background_covers_admitted");
             // Capture the exact cold-boot Frame #1 page residency before
             // deferred font registration or maintenance touches extra pages.
-            crate::hot_pages::maybe_record(!ui.global::<State>().get_current_book().id.is_empty());
+            let state = ui.global::<State>();
+            let current = state.get_current_book();
+            let mut hot_flags = 0u8;
+            if !current.id.is_empty() {
+                hot_flags |= crate::hot_pages::FLAG_CONTINUATION;
+            }
+            let has_non_ascii_titles = !current.title.as_str().is_ascii()
+                || {
+                    let books = state.get_books();
+                    (0..slint::Model::row_count(&books)).any(|i| {
+                        slint::Model::row_data(&books, i)
+                            .is_some_and(|b| !b.title.as_str().is_ascii())
+                    })
+                };
+            if has_non_ascii_titles {
+                hot_flags |= crate::hot_pages::FLAG_CJK;
+            }
+            crate::hot_pages::maybe_record(hot_flags);
             // Frame #1 is already handed off to EPDC; register the 3 deferred
             // non-Library bundled faces now while the panel runs its GC16 refresh
             // so every face is ready before the initial input barrier opens.

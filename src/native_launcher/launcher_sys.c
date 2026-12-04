@@ -555,6 +555,8 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
 #define HOT_PAGES_MAX_RANGES 512
 #define HOT_PAGES_MAX_FILE_BYTES 32768
 #define HOT_PAGES_MAX_TOTAL_BYTES (12ULL * 1024ULL * 1024ULL)
+#define HOT_PAGES_DB_MAX_BYTES (4ULL * 1024ULL * 1024ULL)
+#define HOT_PAGES_HELPER_MAX_BYTES (512ULL * 1024ULL)
 #define HOT_PAGES_IOPRIO_CLASS_SHIFT 13
 #define HOT_PAGES_IOPRIO_WHO_PROCESS 1
 #define HOT_PAGES_IOPRIO_CLASS_RT 1
@@ -600,120 +602,194 @@ static bool sample_pages_resident(int fd, uint64_t file_size,
     return true;
 }
 
+static bool sample_prefix_resident(int fd, uint64_t file_size) {
+    if (file_size == 0) return true;
+    size_t map_len = (file_size < 4096ULL) ? (size_t)file_size : 4096U;
+    void *m = mmap(NULL, map_len, PROT_READ, MAP_SHARED, fd, 0);
+    if (m == MAP_FAILED) return false;
+    unsigned char vec = 0;
+    int rc = mincore(m, map_len, &vec);
+    munmap(m, map_len);
+    return (rc == 0 && (vec & 1) != 0);
+}
+
+static void prefetch_fd_prefix(int fd, uint64_t limit, char *buf, size_t bufsz) {
+    uint64_t off = 0;
+    uint64_t rem = limit;
+    while (rem > 0) {
+        size_t chunk = (rem > bufsz) ? bufsz : (size_t)rem;
+        ssize_t n = pread(fd, buf, chunk, (off_t)off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        off += (uint64_t)n;
+        rem -= (uint64_t)n;
+    }
+}
+
+static int open_prefetch_db(const struct launcher_state *st, uint64_t *out_limit) {
+    *out_limit = 0;
+    if (!st->data_dir[0]) return -1;
+    char db_path[PATH_MAX];
+    if (!join_path(db_path, st->data_dir, "library.sqlite3")) return -1;
+    int fd = open(db_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat dst;
+    if (fstat(fd, &dst) != 0 || !S_ISREG(dst.st_mode) || dst.st_size <= 0) {
+        close(fd);
+        return -1;
+    }
+    uint64_t sz = (uint64_t)dst.st_size;
+    *out_limit = (sz > HOT_PAGES_DB_MAX_BYTES) ? HOT_PAGES_DB_MAX_BYTES : sz;
+    return fd;
+}
+
 void start_hot_pages_prefetch(struct launcher_state *st) {
     unsetenv("AIDOKU_HOT_PAGES_PATH");
     unsetenv("AIDOKU_HOT_PAGES_STAMP");
-    unsetenv("AIDOKU_HOT_PAGES_UPGRADE_ONLY");
+    unsetenv("AIDOKU_HOT_PAGES_RECORDED_FLAGS");
 
     const char *toggle = getenv("AIDOKU_HOT_PAGES_PREFETCH");
     if (toggle && (strcmp(toggle, "0") == 0 || strcmp(toggle, "off") == 0 ||
                    strcmp(toggle, "false") == 0 || strcmp(toggle, "no") == 0))
         return;
-    if (!st->cache_root[0] || !st->cache_stamp[0]) return;
 
     char hot_path[PATH_MAX], aidoku_path[PATH_MAX];
-    if (!join_path(hot_path, st->cache_root, "hot-pages.v1") ||
-        !join_path(aidoku_path, st->app_dir, "aidoku"))
-        return;
-
-    struct stat ast;
-    if (stat(aidoku_path, &ast) != 0 || !S_ISREG(ast.st_mode) || ast.st_size <= 0)
-        return;
-    uint64_t aidoku_size = (uint64_t)ast.st_size;
+    bool have_cache = st->cache_root[0] && st->cache_stamp[0] &&
+                      join_path(hot_path, st->cache_root, "hot-pages.v1") &&
+                      join_path(aidoku_path, st->app_dir, "aidoku");
 
     struct hot_range ranges[HOT_PAGES_MAX_RANGES];
     size_t range_count = 0;
     bool valid = false;
-    bool has_cont = false;
+    int recorded_flags = 0;
+    uint64_t aidoku_size = 0;
 
-    int hfd = open(hot_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (hfd >= 0) {
-        struct stat hst;
-        if (fstat(hfd, &hst) == 0 && S_ISREG(hst.st_mode) && hst.st_size > 0 && hst.st_size <= HOT_PAGES_MAX_FILE_BYTES) {
-            char *buf = malloc(HOT_PAGES_MAX_FILE_BYTES + 1);
-            size_t len = 0;
-            if (buf && read_all_bounded(hfd, buf, HOT_PAGES_MAX_FILE_BYTES, &len)) {
-                buf[len] = '\0';
-                char *nl = strchr(buf, '\n');
-                if (nl) {
-                    *nl = '\0';
-                    /* Header: "v1 <stamp> <size> <0|1>" */
-                    if (strncmp(buf, "v1 ", 3) == 0) {
-                        char *p_stamp = buf + 3;
-                        char *sp1 = strchr(p_stamp, ' ');
-                        if (sp1) {
-                            *sp1 = '\0';
-                            char *p_size = sp1 + 1;
-                            char *sp2 = strchr(p_size, ' ');
-                            if (sp2) {
-                                *sp2 = '\0';
-                                char *p_cont = sp2 + 1;
-                                uint64_t parsed_size = 0;
-                                if (strcmp(p_stamp, st->cache_stamp) == 0 &&
-                                    parse_u64_strict(p_size, strlen(p_size), &parsed_size) &&
-                                    parsed_size == aidoku_size &&
-                                    (strcmp(p_cont, "0") == 0 || strcmp(p_cont, "1") == 0)) {
-                                    has_cont = (p_cont[0] == '1');
-                                    bool ok = true;
-                                    uint64_t total_bytes = 0;
-                                    char *cur = nl + 1;
-                                    while (*cur) {
-                                        char *line_end = strchr(cur, '\n');
-                                        if (line_end) *line_end = '\0';
-                                        if (*cur != '\0') {
-                                            if (range_count >= HOT_PAGES_MAX_RANGES) { ok = false; break; }
-                                            char *sep = strchr(cur, ' ');
-                                            uint64_t roff = 0, rlen = 0;
-                                            if (!sep ||
-                                                !parse_hex_u64_strict(cur, (size_t)(sep - cur), &roff) ||
-                                                !parse_hex_u64_strict(sep + 1, strlen(sep + 1), &rlen) ||
-                                                rlen == 0 || roff >= aidoku_size ||
-                                                rlen > aidoku_size - roff ||
-                                                rlen > HOT_PAGES_MAX_TOTAL_BYTES - total_bytes) {
-                                                ok = false;
-                                                break;
+    if (have_cache) {
+        struct stat ast;
+        if (stat(aidoku_path, &ast) == 0 && S_ISREG(ast.st_mode) && ast.st_size > 0) {
+            aidoku_size = (uint64_t)ast.st_size;
+            int hfd = open(hot_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            if (hfd >= 0) {
+                struct stat hst;
+                if (fstat(hfd, &hst) == 0 && S_ISREG(hst.st_mode) && hst.st_size > 0 && hst.st_size <= HOT_PAGES_MAX_FILE_BYTES) {
+                    char *buf = malloc(HOT_PAGES_MAX_FILE_BYTES + 1);
+                    size_t len = 0;
+                    if (buf && read_all_bounded(hfd, buf, HOT_PAGES_MAX_FILE_BYTES, &len)) {
+                        buf[len] = '\0';
+                        char *nl = strchr(buf, '\n');
+                        if (nl) {
+                            *nl = '\0';
+                            /* Header: "v1 <stamp> <size> <0..3>" */
+                            if (strncmp(buf, "v1 ", 3) == 0) {
+                                char *p_stamp = buf + 3;
+                                char *sp1 = strchr(p_stamp, ' ');
+                                if (sp1) {
+                                    *sp1 = '\0';
+                                    char *p_size = sp1 + 1;
+                                    char *sp2 = strchr(p_size, ' ');
+                                    if (sp2) {
+                                        *sp2 = '\0';
+                                        char *p_flags = sp2 + 1;
+                                        uint64_t parsed_size = 0;
+                                        if (strcmp(p_stamp, st->cache_stamp) == 0 &&
+                                            parse_u64_strict(p_size, strlen(p_size), &parsed_size) &&
+                                            parsed_size == aidoku_size &&
+                                            p_flags[0] >= '0' && p_flags[0] <= '3' && p_flags[1] == '\0') {
+                                            recorded_flags = p_flags[0] - '0';
+                                            bool ok = true;
+                                            uint64_t total_bytes = 0;
+                                            char *cur = nl + 1;
+                                            while (*cur) {
+                                                char *line_end = strchr(cur, '\n');
+                                                if (line_end) *line_end = '\0';
+                                                if (*cur != '\0') {
+                                                    if (range_count >= HOT_PAGES_MAX_RANGES) { ok = false; break; }
+                                                    char *sep = strchr(cur, ' ');
+                                                    uint64_t roff = 0, rlen = 0;
+                                                    if (!sep ||
+                                                        !parse_hex_u64_strict(cur, (size_t)(sep - cur), &roff) ||
+                                                        !parse_hex_u64_strict(sep + 1, strlen(sep + 1), &rlen) ||
+                                                        rlen == 0 || roff >= aidoku_size ||
+                                                        rlen > aidoku_size - roff ||
+                                                        rlen > HOT_PAGES_MAX_TOTAL_BYTES - total_bytes) {
+                                                        ok = false;
+                                                        break;
+                                                    }
+                                                    ranges[range_count].off = roff;
+                                                    ranges[range_count].len = rlen;
+                                                    range_count++;
+                                                    total_bytes += rlen;
+                                                }
+                                                if (!line_end) break;
+                                                cur = line_end + 1;
                                             }
-                                            ranges[range_count].off = roff;
-                                            ranges[range_count].len = rlen;
-                                            range_count++;
-                                            total_bytes += rlen;
+                                            valid = ok && (range_count > 0);
                                         }
-                                        if (!line_end) break;
-                                        cur = line_end + 1;
                                     }
-                                    valid = ok && (range_count > 0);
                                 }
                             }
                         }
                     }
+                    free(buf);
                 }
+                close(hfd);
             }
-            free(buf);
+        } else {
+            have_cache = false;
         }
-        close(hfd);
     }
 
-    if (!valid) {
-        setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
-        setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
-        return;
+    int afd = -1;
+    if (valid) {
+        afd = open(aidoku_path, O_RDONLY | O_CLOEXEC);
+        if (afd < 0) {
+            valid = false;
+        } else if (sample_pages_resident(afd, aidoku_size, ranges, range_count)) {
+            /* Skip prefetch AND upgrade recording on warm starts where hot pages are
+             * already in RAM so deferred fonts/decoders from prior runs never pollute
+             * hot-pages.v1. */
+            close(afd);
+            return;
+        }
     }
 
-    int afd = open(aidoku_path, O_RDONLY | O_CLOEXEC);
-    if (afd < 0) return;
-
-    /* Skip prefetch AND upgrade recording on warm starts where hot pages are
-     * already in RAM so deferred fonts/decoders from prior runs never pollute
-     * hot-pages.v1. */
-    if (sample_pages_resident(afd, aidoku_size, ranges, range_count)) {
-        close(afd);
-        return;
+    if (have_cache) {
+        if (!valid) {
+            setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
+            setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
+        } else if (recorded_flags < 3) {
+            char flags_buf[4];
+            snprintf(flags_buf, sizeof(flags_buf), "%d", recorded_flags);
+            setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
+            setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
+            setenv("AIDOKU_HOT_PAGES_RECORDED_FLAGS", flags_buf, 1);
+        }
     }
 
-    if (!has_cont) {
-        setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
-        setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
-        setenv("AIDOKU_HOT_PAGES_UPGRADE_ONLY", "1", 1);
+    uint64_t db_limit = 0;
+    int dbfd = open_prefetch_db(st, &db_limit);
+    if (dbfd >= 0 && !valid && sample_prefix_resident(dbfd, db_limit)) {
+        close(dbfd);
+        dbfd = -1;
+    }
+
+    if (afd < 0 && dbfd < 0) return;
+
+    int pfd = -1;
+    uint64_t p_limit = 0;
+    char portrait_path[PATH_MAX];
+    if (join_path(portrait_path, st->app_dir, "aidoku-startup-portrait")) {
+        pfd = open(portrait_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (pfd >= 0) {
+            struct stat pst;
+            if (fstat(pfd, &pst) == 0 && S_ISREG(pst.st_mode) && pst.st_size > 0) {
+                uint64_t sz = (uint64_t)pst.st_size;
+                p_limit = (sz > HOT_PAGES_HELPER_MAX_BYTES) ? HOT_PAGES_HELPER_MAX_BYTES : sz;
+            } else {
+                close(pfd);
+                pfd = -1;
+            }
+        }
     }
 
     pid_t pid = fork();
@@ -734,24 +810,36 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
         const size_t bufsz = 512U * 1024U;
         char *buf = malloc(bufsz);
         if (buf) {
-            for (size_t i = 0; i < range_count; ++i) {
-                uint64_t off = ranges[i].off;
-                uint64_t rem = ranges[i].len;
-                while (rem > 0) {
-                    size_t chunk = (rem > bufsz) ? bufsz : (size_t)rem;
-                    ssize_t n = pread(afd, buf, chunk, (off_t)off);
-                    if (n < 0 && errno == EINTR) continue;
-                    if (n <= 0) break;
-                    off += (uint64_t)n;
-                    rem -= (uint64_t)n;
+            if (pfd >= 0) {
+                prefetch_fd_prefix(pfd, p_limit, buf, bufsz);
+            }
+            if (dbfd >= 0) {
+                prefetch_fd_prefix(dbfd, db_limit, buf, bufsz);
+            }
+            if (afd >= 0) {
+                for (size_t i = 0; i < range_count; ++i) {
+                    uint64_t off = ranges[i].off;
+                    uint64_t rem = ranges[i].len;
+                    while (rem > 0) {
+                        size_t chunk = (rem > bufsz) ? bufsz : (size_t)rem;
+                        ssize_t n = pread(afd, buf, chunk, (off_t)off);
+                        if (n < 0 && errno == EINTR) continue;
+                        if (n <= 0) break;
+                        off += (uint64_t)n;
+                        rem -= (uint64_t)n;
+                    }
                 }
             }
             free(buf);
         }
-        close(afd);
+        if (pfd >= 0) close(pfd);
+        if (dbfd >= 0) close(dbfd);
+        if (afd >= 0) close(afd);
         _exit(0);
     }
-    close(afd);
+    if (pfd >= 0) close(pfd);
+    if (dbfd >= 0) close(dbfd);
+    if (afd >= 0) close(afd);
     if (pid > 0) st->prefetch_pid = pid;
 }
 
