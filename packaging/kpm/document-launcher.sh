@@ -9,4 +9,12 @@ umask 077
 LOG_DIR=/mnt/us/aidoku/data/logs
 mkdir -p "$LOG_DIR"
 exec </dev/null >>"$LOG_DIR/kpm-entry.log" 2>&1
+if [ "${AIDOKU_LAUNCHER_MODE:-native}" != shell ]; then
+    if [ "${AIDOKU_VAR_LOCAL_CACHE:-1}" != 0 ] &&
+        [ -x /var/local/aidoku-app-cache/app/aidoku-launcher ] && [ ! -L /var/local/aidoku-app-cache/app/aidoku-launcher ]; then
+        exec /var/local/aidoku-app-cache/app/aidoku-launcher --library
+    elif [ -x /mnt/us/aidoku/app/aidoku-launcher ] && [ ! -L /mnt/us/aidoku/app/aidoku-launcher ]; then
+        exec /mnt/us/aidoku/app/aidoku-launcher --library
+    fi
+fi
 exec sh /mnt/us/aidoku/launch.sh --library

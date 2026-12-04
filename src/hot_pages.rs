@@ -12,9 +12,9 @@ mod imp {
     };
 
     const PAGE_SIZE: usize = 4096;
-    const MERGE_GAP_BYTES: usize = 32 * 1024;
+    const MERGE_GAP_BYTES: usize = 16 * 1024;
     const MAX_COLD_RESIDENT_PAGES: usize = 3072; // 12 MiB; reject warm/post-copy page cache
-    const MAX_RECORDED_RANGES: usize = 256;
+    const MAX_RECORDED_RANGES: usize = 512;
     const MAX_RECORDED_BYTES: usize = 12 * 1024 * 1024;
 
     pub(super) fn maybe_record(has_continuation: bool) {
@@ -176,12 +176,12 @@ mod imp {
             let mut vec = vec![0u8; 40];
             vec[0] = 1;
             vec[1] = 1;
-            // Gap of 4 pages (16 KiB) <= 32 KiB -> merged
+            // Gap of 4 pages (16 KiB) <= 16 KiB -> merged
             vec[6] = 1;
-            // Gap of 12 pages (48 KiB) > 32 KiB -> separate range
+            // Gap of 12 pages (48 KiB) > 16 KiB -> separate range
             vec[19] = 1;
             vec[20] = 1;
-            let ranges = merge_resident_ranges(&vec, 20 * 4096 + 123, 32 * 1024);
+            let ranges = merge_resident_ranges(&vec, 20 * 4096 + 123, MERGE_GAP_BYTES);
             assert_eq!(ranges, vec![(0, 7 * 4096), (19 * 4096, 4096 + 123)]);
         }
 

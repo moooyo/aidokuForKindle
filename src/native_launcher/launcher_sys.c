@@ -15,6 +15,7 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -552,8 +553,14 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
 
 /* ---- Self-learning mincore(2) cold-start hot-page prefetcher ---- */
 
-#define HOT_PAGES_MAX_RANGES 256
+#define HOT_PAGES_MAX_RANGES 512
+#define HOT_PAGES_MAX_FILE_BYTES 32768
 #define HOT_PAGES_MAX_TOTAL_BYTES (12ULL * 1024ULL * 1024ULL)
+#define HOT_PAGES_IOPRIO_CLASS_SHIFT 13
+#define HOT_PAGES_IOPRIO_WHO_PROCESS 1
+#define HOT_PAGES_IOPRIO_CLASS_RT 1
+#define HOT_PAGES_IOPRIO_CLASS_BE 2
+#define HOT_PAGES_IOPRIO_VALUE(cls, data) (((cls) << HOT_PAGES_IOPRIO_CLASS_SHIFT) | (data))
 
 struct hot_range {
     uint64_t off;
@@ -623,10 +630,10 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
     int hfd = open(hot_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (hfd >= 0) {
         struct stat hst;
-        if (fstat(hfd, &hst) == 0 && S_ISREG(hst.st_mode) && hst.st_size > 0 && hst.st_size <= 16384) {
-            char buf[16385];
+        if (fstat(hfd, &hst) == 0 && S_ISREG(hst.st_mode) && hst.st_size > 0 && hst.st_size <= HOT_PAGES_MAX_FILE_BYTES) {
+            char *buf = malloc(HOT_PAGES_MAX_FILE_BYTES + 1);
             size_t len = 0;
-            if (read_all_bounded(hfd, buf, sizeof(buf) - 1, &len)) {
+            if (buf && read_all_bounded(hfd, buf, HOT_PAGES_MAX_FILE_BYTES, &len)) {
                 buf[len] = '\0';
                 char *nl = strchr(buf, '\n');
                 if (nl) {
@@ -682,6 +689,7 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
                     }
                 }
             }
+            free(buf);
         }
         close(hfd);
     }
@@ -712,7 +720,16 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
         if (st->lock_fd >= 0) close(st->lock_fd);
         if (st->sig_pipe[0] >= 0) close(st->sig_pipe[0]);
         if (st->sig_pipe[1] >= 0) close(st->sig_pipe[1]);
-        const size_t bufsz = 256U * 1024U;
+#ifdef SYS_ioprio_set
+        /* Keep bulk sequential eMMC DMA reads ahead of 4 KiB CFQ ping-pong;
+         * fall back silently to BE/0 or default priority when unprivileged. */
+        if (syscall(SYS_ioprio_set, HOT_PAGES_IOPRIO_WHO_PROCESS, 0,
+                    HOT_PAGES_IOPRIO_VALUE(HOT_PAGES_IOPRIO_CLASS_RT, 0)) != 0) {
+            (void)syscall(SYS_ioprio_set, HOT_PAGES_IOPRIO_WHO_PROCESS, 0,
+                          HOT_PAGES_IOPRIO_VALUE(HOT_PAGES_IOPRIO_CLASS_BE, 0));
+        }
+#endif
+        const size_t bufsz = 512U * 1024U;
         char *buf = malloc(bufsz);
         if (buf) {
             for (size_t i = 0; i < range_count; ++i) {
