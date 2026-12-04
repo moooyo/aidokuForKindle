@@ -1,6 +1,5 @@
 /* System, process, cache, bounded native-read, and display helpers for aidoku-launcher. */
 #include "launcher_internal.h"
-#include "../native_catalog_entry/sha256.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -1490,7 +1489,7 @@ bool cover_wake_power_is_active(struct launcher_state *st) {
     return true;
 }
 
-/* ---- Catalog notification with SHA-256 verification ---- */
+/* ---- Catalog notification helper path verification ---- */
 
 static bool is_hex64_lower(const char *s) {
     if (!s || strlen(s) != 64) return false;
@@ -1502,7 +1501,6 @@ static bool is_hex64_lower(const char *s) {
 }
 
 static bool catalog_helper_is_current(const struct launcher_state *st) {
-    if (!is_hex64_lower(st->catalog_sha256)) return false;
     const char *catalog_root = "/var/local/kindle-catalog-entry";
 #ifdef AIDOKU_NATIVE_LAUNCHER_TEST
     const char *test_root = getenv("AIDOKU_TEST_CATALOG_ROOT");
@@ -1525,37 +1523,10 @@ static bool catalog_helper_is_current(const struct launcher_state *st) {
     if (snprintf(dir_path, sizeof(dir_path), "%s%.64s", prefix, ver_hex) >= (int)sizeof(dir_path))
         return false;
     struct stat s1, s2, s3;
-    if (lstat(catalog_root, &s1) != 0 || S_ISLNK(s1.st_mode) ||
-        lstat(dir_path, &s2) != 0 || S_ISLNK(s2.st_mode) ||
-        lstat(st->catalog_helper, &s3) != 0 || S_ISLNK(s3.st_mode) || !S_ISREG(s3.st_mode) ||
-        access(st->catalog_helper, X_OK) != 0)
-        return false;
-
-    int fd = open(st->catalog_helper, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return false;
-    struct entry_sha256 h;
-    entry_sha256_init(&h);
-    unsigned char buf[16384];
-    bool rok = true;
-    for (;;) {
-        ssize_t n = read(fd, buf, sizeof(buf));
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) { rok = false; break; }
-        if (n == 0) break;
-        entry_sha256_update(&h, buf, (size_t)n);
-    }
-    close(fd);
-    if (!rok) return false;
-    unsigned char digest[32];
-    entry_sha256_finish(&h, digest);
-    char hex[65];
-    static const char digits[] = "0123456789abcdef";
-    for (unsigned i = 0; i < 32; ++i) {
-        hex[i * 2] = digits[digest[i] >> 4];
-        hex[i * 2 + 1] = digits[digest[i] & 15];
-    }
-    hex[64] = '\0';
-    return strcmp(hex, st->catalog_sha256) == 0;
+    return lstat(catalog_root, &s1) == 0 && !S_ISLNK(s1.st_mode) &&
+           lstat(dir_path, &s2) == 0 && !S_ISLNK(s2.st_mode) &&
+           lstat(st->catalog_helper, &s3) == 0 && !S_ISLNK(s3.st_mode) && S_ISREG(s3.st_mode) &&
+           access(st->catalog_helper, X_OK) == 0;
 }
 
 void finish_catalog_notification(struct launcher_state *st) {

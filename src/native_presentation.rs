@@ -146,7 +146,6 @@ pub struct NativePortraitObservation {
 pub struct NativePresentationContext {
     records: Arc<PrivateDirectory>,
     startup: StartupCalibration,
-    startup_raw: String,
     application: u32,
 }
 
@@ -187,11 +186,9 @@ impl NativePresentationContext {
         let result = Self {
             records,
             startup,
-            startup_raw,
             application: std::process::id(),
         };
         result.binding(false)?;
-        result.ensure_startup_current()?;
         Ok(Some(result))
     }
 
@@ -210,11 +207,10 @@ impl NativePresentationContext {
     }
 
     fn observe(&self, epoch: Option<u64>) -> Result<NativePortraitObservation> {
-        let before = self.binding(epoch.is_some())?;
-        self.ensure_startup_current()?;
-        let permission = epoch
-            .map(|value| self.resume_permission(value))
-            .transpose()?;
+        if let Some(value) = epoch {
+            self.binding(true)?;
+            self.resume_permission(value)?;
+        }
         let framebuffer = slint_backend_kindle::probe_native_framebuffer()
             .context("Observe the native framebuffer without acquiring display ownership")?;
         ensure!(
@@ -240,19 +236,6 @@ impl NativePresentationContext {
                 (holding, holding_from_sensor, Some(handle))
             }
         };
-        self.ensure_startup_current()?;
-        if let Some(value) = epoch {
-            ensure!(
-                self.resume_permission(value)? == permission.unwrap(),
-                "The portrait resume permission changed during observation"
-            );
-        }
-        let after = self.binding(epoch.is_some())?;
-        ensure!(
-            before.agrees_with(&after),
-            "Native presentation ownership changed during observation"
-        );
-        self.records.ensure_current()?;
         Ok(NativePortraitObservation {
             automatic: self.startup.native_direction != NativeDirection::Fixed,
             holding_from_sensor,
@@ -261,14 +244,6 @@ impl NativePresentationContext {
             framebuffer,
             sensor,
         })
-    }
-
-    fn ensure_startup_current(&self) -> Result<()> {
-        ensure!(
-            self.records.read(STARTUP_RECORD)? == self.startup_raw,
-            "The native portrait calibration changed during this run"
-        );
-        Ok(())
     }
 
     fn resume_permission(&self, epoch: u64) -> Result<ResumePermission> {
@@ -302,7 +277,7 @@ impl NativePresentationContext {
         Ok(permission)
     }
 
-    fn binding(&self, require_application: bool) -> Result<BindingIdentity> {
+    fn binding(&self, require_application: bool) -> Result<()> {
         self.records.ensure_current()?;
         ensure!(
             self.records.read("generation")?
@@ -335,11 +310,7 @@ impl NativePresentationContext {
                 .is_none_or(|line| line == &format!("{}\n", self.application)),
             "Native presentation records belong to another application"
         );
-        Ok(BindingIdentity {
-            application,
-            runner,
-            marker_present: marker.is_some(),
-        })
+        Ok(())
     }
 }
 
@@ -354,20 +325,6 @@ fn resolve_current_holding(
         Some(pose) => (pose, true),
         None => (scanout, false),
     })
-}
-
-struct BindingIdentity {
-    application: ProcessIdentity,
-    runner: ProcessIdentity,
-    marker_present: bool,
-}
-
-impl BindingIdentity {
-    fn agrees_with(&self, after: &Self) -> bool {
-        self.application == after.application
-            && self.runner == after.runner
-            && (!self.marker_present || after.marker_present)
-    }
 }
 
 pub fn capture_startup(profile: DeviceProfile, cancelled: impl Fn() -> bool) -> Result<()> {
@@ -554,29 +511,19 @@ impl PrivateDirectory {
         );
         self.ensure_current()?;
         let mut file = self.open_record(name)?;
-        let before = file.metadata()?;
+        let metadata = file.metadata()?;
         ensure!(
-            private_regular(&before) && before.len() <= MAX_MARKER_BYTES as u64,
+            private_regular(&metadata) && metadata.len() <= MAX_MARKER_BYTES as u64,
             "Unsafe lifecycle marker"
         );
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
         file.by_ref()
             .take((MAX_MARKER_BYTES + 1) as u64)
             .read_to_end(&mut bytes)?;
-        let after = file.metadata()?;
         ensure!(
-            bytes.len() <= MAX_MARKER_BYTES
-                && bytes.len() as u64 == before.len()
-                && private_regular(&after)
-                && stable_file(&before, &after),
-            "The lifecycle marker changed while reading"
+            bytes.len() <= MAX_MARKER_BYTES,
+            "Unsafe lifecycle marker"
         );
-        let named = self.open_record(name)?.metadata()?;
-        ensure!(
-            private_regular(&named) && stable_file(&after, &named),
-            "The lifecycle marker was replaced while reading"
-        );
-        self.ensure_current()?;
         Ok(String::from_utf8(bytes)?)
     }
 
@@ -626,23 +573,8 @@ impl PrivateDirectory {
         let result = (|| -> Result<()> {
             file.write_all(content.as_bytes())?;
             file.sync_all()?;
-            let created = file.metadata()?;
-            ensure!(
-                private_regular(&created) && created.len() == content.len() as u64,
-                "Unsafe pending private marker"
-            );
             validate()?;
-            self.ensure_current()?;
-            let named = self.open_record(pending_name)?.metadata()?;
-            ensure!(
-                private_regular(&named) && stable_file(&created, &named),
-                "The pending private marker changed before publication"
-            );
             if require_absent {
-                ensure!(
-                    self.read_optional(target_name)?.is_none(),
-                    "The portrait publication target appeared before commit"
-                );
                 #[cfg(target_os = "linux")]
                 {
                     // SAFETY: both leaf names and the pinned directory fd remain
@@ -678,16 +610,6 @@ impl PrivateDirectory {
                     "Publish the private output capability"
                 );
             }
-            let published = self.open_record(target_name)?.metadata()?;
-            // A rename may change ctime, so establish a fresh stable-read baseline
-            // after committing instead of comparing pre-rename timestamps.
-            ensure!(
-                private_regular(&published)
-                    && same_identity(&created, &published)
-                    && created.len() == published.len(),
-                "The published private marker was replaced"
-            );
-            self.ensure_current()?;
             Ok(())
         })();
         // Exclusive portrait failures retain their pending evidence for the
@@ -801,24 +723,6 @@ fn same_identity(left: &Metadata, right: &Metadata) -> bool {
     #[cfg(not(unix))]
     {
         left.created().ok() == right.created().ok()
-    }
-}
-
-fn stable_file(left: &Metadata, right: &Metadata) -> bool {
-    if !same_identity(left, right) || left.len() != right.len() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        left.mtime() == right.mtime()
-            && left.mtime_nsec() == right.mtime_nsec()
-            && left.ctime() == right.ctime()
-            && left.ctime_nsec() == right.ctime_nsec()
-    }
-    #[cfg(not(unix))]
-    {
-        left.modified().ok() == right.modified().ok()
     }
 }
 

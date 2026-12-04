@@ -3613,11 +3613,8 @@ mod reader_metadata_tests {
 
     use rusqlite::{Connection, ffi, params};
     use serde::Serialize;
-    use sha2::{Digest, Sha256};
     use tempfile::TempDir;
 
-    const BASELINE_VIEW_SHA256: &str =
-        "0a3f9fd72916860378aa267d3b4ef95e1f3d52acd5a08ca7cd17795564b20bd2";
     const CHAPTERS_PER_BOOK: usize = 12;
     const CURRENT_CHAPTER: usize = 4;
     const CURRENT_PAGE: u32 = 5;
@@ -4423,8 +4420,6 @@ mod reader_metadata_tests {
         let report = json!({
             "schema_version": 1,
             "measurement": "Reader menu metadata collection; excludes Slint setters, layout, image work, and platform status; not end-to-end UI latency",
-            "baseline_view_sha256": BASELINE_VIEW_SHA256,
-            "current_view_sha256": format!("{:x}", Sha256::digest(include_bytes!("view.rs"))),
             "build_profile": "release",
             "sql_tracing_during_timing": false,
             "fixture_seed_during_timing": false,

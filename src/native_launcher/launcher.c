@@ -941,7 +941,6 @@ static void worker_main(struct launcher_state *st) {
     launcher_diag_mark(st, "worker_enter");
 
     unsetenv("AIDOKU_CATALOG_NOTIFY_HELPER");
-    unsetenv("AIDOKU_CATALOG_NOTIFY_SHA256");
 
     if (mkdir(st->lock_dir, 0700) != 0)
         fail_early(st, "Another Aidoku launcher owns the display lock.");
@@ -1093,15 +1092,12 @@ int main(int argc, char **argv) {
 
     if (is_library || is_foreground) {
         const char *ch = getenv("AIDOKU_CATALOG_NOTIFY_HELPER");
-        const char *cs = getenv("AIDOKU_CATALOG_NOTIFY_SHA256");
-        if (ch && *ch && cs && *cs) {
+        if (ch && *ch) {
             snprintf(st.catalog_helper, sizeof(st.catalog_helper), "%s", ch);
-            snprintf(st.catalog_sha256, sizeof(st.catalog_sha256), "%s", cs);
             st.catalog_notify_pending = true;
         }
     } else {
         unsetenv("AIDOKU_CATALOG_NOTIFY_HELPER");
-        unsetenv("AIDOKU_CATALOG_NOTIFY_SHA256");
     }
 
     if (st.home_dir[0] != '/' || st.lock_dir[0] != '/')

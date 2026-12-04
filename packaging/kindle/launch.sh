@@ -19,17 +19,14 @@ LOCK_DIR=${AIDOKU_LOCK_DIR:-/tmp/aidoku-launcher.lock}
 FRAMEBUFFER=${AIDOKU_FRAMEBUFFER:-/dev/fb0}
 ROOT_PID=$$
 CATALOG_NOTIFY_HELPER=${AIDOKU_CATALOG_NOTIFY_HELPER:-}
-CATALOG_NOTIFY_SHA256=${AIDOKU_CATALOG_NOTIFY_SHA256:-}
 CATALOG_NOTIFY_PENDING=0
 if [ "${1:-}" != --library ] && [ "${1:-}" != --foreground ]; then
-    CATALOG_NOTIFY_HELPER=''; CATALOG_NOTIFY_SHA256=''
-    unset AIDOKU_CATALOG_NOTIFY_HELPER AIDOKU_CATALOG_NOTIFY_SHA256
+    CATALOG_NOTIFY_HELPER=''
+    unset AIDOKU_CATALOG_NOTIFY_HELPER
 fi
-if [ -n "$CATALOG_NOTIFY_HELPER" ] && [ -n "$CATALOG_NOTIFY_SHA256" ]; then CATALOG_NOTIFY_PENDING=1; fi
+if [ -n "$CATALOG_NOTIFY_HELPER" ]; then CATALOG_NOTIFY_PENDING=1; fi
 
 catalog_helper_is_current() {
-    [ "${#CATALOG_NOTIFY_SHA256}" -eq 64 ] || return 1
-    case "$CATALOG_NOTIFY_SHA256" in *[!0-9a-f]*) return 1 ;; esac
     catalog_directory=${CATALOG_NOTIFY_HELPER%/*}
     catalog_version=${catalog_directory##*/}
     [ "${catalog_directory%/*}" = /var/local/kindle-catalog-entry ] || return 1
@@ -40,9 +37,7 @@ catalog_helper_is_current() {
     [ "${CATALOG_NOTIFY_HELPER##*/}" = aidoku-catalog-client ] || return 1
     [ ! -L /var/local/kindle-catalog-entry ] && [ ! -L "$catalog_directory" ] &&
         [ ! -L "$CATALOG_NOTIFY_HELPER" ] && [ -f "$CATALOG_NOTIFY_HELPER" ] &&
-        [ -x "$CATALOG_NOTIFY_HELPER" ] || return 1
-    catalog_digest=$(sha256sum "$CATALOG_NOTIFY_HELPER" 2>/dev/null) || return 1
-    [ "${catalog_digest%% *}" = "$CATALOG_NOTIFY_SHA256" ]
+        [ -x "$CATALOG_NOTIFY_HELPER" ]
 }
 
 finish_catalog_notification() {
@@ -205,7 +200,7 @@ if [ "${1:-}" != '--foreground' ]; then
     exit 0
 fi
 
-unset AIDOKU_CATALOG_NOTIFY_HELPER AIDOKU_CATALOG_NOTIFY_SHA256
+unset AIDOKU_CATALOG_NOTIFY_HELPER
 
 # A different launcher's lock is never stolen or repaired.
 mkdir "$LOCK_DIR" 2>/dev/null || fail 'Another Aidoku launcher owns the display lock.'

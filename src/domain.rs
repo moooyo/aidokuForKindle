@@ -90,7 +90,7 @@ pub struct Bookmark {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct SourceConfig {
     pub id: String,
     pub name: String,

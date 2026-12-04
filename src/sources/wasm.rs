@@ -459,7 +459,11 @@ impl WasmSource {
     }
 
     fn update_manga(&mut self, book: &Book, details: bool, chapters: bool) -> Result<abi::Manga> {
-        let manga = self.cached_manga(book)?;
+        let previous = self.read_cached_manga(&book.remote_id)?;
+        let manga = match &previous {
+            Some((cached, _)) => cached.clone(),
+            None => Self::fallback_manga(book),
+        };
         let updated: abi::Manga = self.with_arguments(|source, arguments| {
             let descriptor = source.store.data_mut().put_encoded(&manga)?;
             arguments.push(descriptor);
@@ -476,20 +480,11 @@ impl WasmSource {
             updated.key == book.remote_id,
             "The source changed the manga identity; source key migration is required"
         );
-        self.cache_manga(&updated)
+        self.cache_manga_with_previous(&updated, previous)
     }
 
-    fn cached_manga(&self, book: &Book) -> Result<abi::Manga> {
-        let path = self.manga_path(&book.remote_id);
-        if path.exists() {
-            let bytes = fs::read(path).context("Read cached source metadata")?;
-            ensure!(
-                bytes.len() <= MAX_BUFFER,
-                "Cached source metadata exceeds its limit"
-            );
-            return serde_json::from_slice(&bytes).context("Decode cached source metadata");
-        }
-        Ok(abi::Manga {
+    fn fallback_manga(book: &Book) -> abi::Manga {
+        abi::Manga {
             key: book.remote_id.clone(),
             title: book.title.clone(),
             cover: Some(book.cover.clone()),
@@ -497,22 +492,44 @@ impl WasmSource {
             description: Some(book.description.clone()),
             tags: Some(book.tags.clone()),
             ..abi::Manga::default()
-        })
+        }
+    }
+
+    fn read_cached_manga(&self, key: &str) -> Result<Option<(abi::Manga, Vec<u8>)>> {
+        let path = self.manga_path(key);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context("Read cached source metadata"),
+        };
+        ensure!(
+            bytes.len() <= MAX_BUFFER,
+            "Cached source metadata exceeds its limit"
+        );
+        let manga = serde_json::from_slice(&bytes).context("Decode cached source metadata")?;
+        Ok(Some((manga, bytes)))
+    }
+
+    fn cached_manga(&self, book: &Book) -> Result<abi::Manga> {
+        Ok(self
+            .read_cached_manga(&book.remote_id)?
+            .map(|(manga, _)| manga)
+            .unwrap_or_else(|| Self::fallback_manga(book)))
     }
 
     fn cache_manga(&self, manga: &abi::Manga) -> Result<abi::Manga> {
+        let previous = self.read_cached_manga(&manga.key)?;
+        self.cache_manga_with_previous(manga, previous)
+    }
+
+    fn cache_manga_with_previous(
+        &self,
+        manga: &abi::Manga,
+        previous: Option<(abi::Manga, Vec<u8>)>,
+    ) -> Result<abi::Manga> {
         let mut manga = manga.clone();
         let path = self.manga_path(&manga.key);
-        let mut previous_bytes = None;
-        if path.exists() {
-            let bytes = fs::read(&path).context("Read previous source metadata")?;
-            ensure!(
-                bytes.len() <= MAX_BUFFER,
-                "Cached source metadata exceeds its limit"
-            );
-            let previous: abi::Manga =
-                serde_json::from_slice(&bytes).context("Decode previous source metadata")?;
-            previous_bytes = Some(bytes);
+        let previous_bytes = if let Some((previous, bytes)) = previous {
             // Catalog entries are often sparse. They must not erase the raw
             // chapter metadata needed by get_page_list after a later search.
             if manga.title.is_empty() {
@@ -545,7 +562,10 @@ impl WasmSource {
             if manga.status == abi::MangaStatus::Unknown {
                 manga.status = previous.status;
             }
-        }
+            Some(bytes)
+        } else {
+            None
+        };
         let bytes = serde_json::to_vec(&manga).context("Encode cached source metadata")?;
         ensure!(
             bytes.len() <= MAX_BUFFER,

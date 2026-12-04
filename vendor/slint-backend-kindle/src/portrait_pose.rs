@@ -144,8 +144,8 @@ fn query_bits<const N: usize>(file: &File, event: u8) -> io::Result<[libc::c_ulo
     }
 }
 
-fn inspect_sensor(file: &File) -> io::Result<Option<[u8; NAME_BYTES]>> {
-    if !file.metadata()?.file_type().is_char_device() {
+fn inspect_sensor(file: &File, check_char_device: bool) -> io::Result<Option<[u8; NAME_BYTES]>> {
+    if check_char_device && !file.metadata()?.file_type().is_char_device() {
         return Ok(None);
     }
     let event_bits = query_bits::<1>(file, 0)?;
@@ -218,7 +218,7 @@ pub(crate) fn open_native_portrait_sensor() -> io::Result<Option<(File, [u8; NAM
                     break;
                 }
             };
-            let name = match inspect_sensor(&file) {
+            let name = match inspect_sensor(&file, false) {
                 Ok(Some(name)) => name,
                 _ => {
                     current = false;
@@ -248,7 +248,7 @@ pub(crate) fn open_native_portrait_sensor() -> io::Result<Option<(File, [u8; NAM
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        if let Some(name) = inspect_sensor(&file).map_err(|error| {
+        if let Some(name) = inspect_sensor(&file, true).map_err(|error| {
             io::Error::new(
                 error.kind(),
                 format!("inspect native portrait sensor {path}: {error}"),

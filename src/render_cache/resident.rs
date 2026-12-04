@@ -22,11 +22,11 @@ const MAX_COVERS: usize = 6;
 const MAX_WIDTH: u32 = 376;
 const MAX_HEIGHT: u32 = 514;
 const STAGING_LIFETIME: Duration = Duration::from_secs(45);
-const MAGIC: &[u8; 8] = b"AKCVR\0\0\x01";
+const MAGIC: &[u8; 8] = b"AKCVR\0\0\x02";
 type Fingerprint = [u8; 32];
+type FileStamp = [u8; 56];
 const PREFIX: usize = MAGIC.len() + 32 + 1;
-const RECORD: usize = 32 + 64 + 32 + 4 + 4;
-const SEAL: usize = 32;
+const RECORD: usize = 32 + 56 + 4 + 4;
 
 // The ordinary startup path pays no extra file reads, hashing or locks.
 // The decoded-cache mutex owns all changes to both the slot and this hint.
@@ -35,8 +35,7 @@ static STAGING_GENERATION: AtomicUsize = AtomicUsize::new(0);
 
 struct Entry {
     render: Fingerprint,
-    checksum: [u8; 64],
-    artifact: Fingerprint,
+    artifact: FileStamp,
     image: GrayImage,
 }
 
@@ -71,28 +70,33 @@ fn render_digest(key: &RenderKey) -> Option<Fingerprint> {
 }
 
 #[cfg(target_os = "linux")]
-fn file_stamp(meta: &fs::Metadata) -> Option<Fingerprint> {
+fn file_stamp(meta: &fs::Metadata) -> Option<FileStamp> {
     use std::os::unix::fs::MetadataExt;
     if !meta.is_file() {
         return None;
     }
-    let mut hash = Sha256::new();
-    hash.update(meta.dev().to_le_bytes());
-    hash.update(meta.ino().to_le_bytes());
-    hash.update(meta.len().to_le_bytes());
-    hash.update(meta.ctime().to_le_bytes());
-    hash.update(meta.ctime_nsec().to_le_bytes());
-    hash.update(meta.mtime().to_le_bytes());
-    hash.update(meta.mtime_nsec().to_le_bytes());
-    Some(hash.finalize().into())
+    let mut stamp = [0u8; 56];
+    let fields: [u64; 7] = [
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.ctime() as u64,
+        meta.ctime_nsec() as u64,
+        meta.mtime() as u64,
+        meta.mtime_nsec() as u64,
+    ];
+    for (slot, value) in stamp.chunks_exact_mut(8).zip(fields) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+    Some(stamp)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn file_stamp(_: &fs::Metadata) -> Option<Fingerprint> {
+fn file_stamp(_: &fs::Metadata) -> Option<FileStamp> {
     None
 }
 
-fn artifact_stamp(path: &Path) -> Option<Fingerprint> {
+fn artifact_stamp(path: &Path) -> Option<FileStamp> {
     file_stamp(&fs::symlink_metadata(path).ok()?)
 }
 
@@ -144,7 +148,6 @@ pub fn capture(data_dir: &Path) -> Option<Vec<u8>> {
                 (
                     entry.access,
                     key.render.clone(),
-                    entry.checksum.clone(),
                     entry.page.cache_path.clone(),
                     entry.page.image.clone(),
                 )
@@ -153,15 +156,12 @@ pub fn capture(data_dir: &Path) -> Option<Vec<u8>> {
     });
     candidates.sort_unstable_by_key(|item| std::cmp::Reverse(item.0));
     let mut records = Vec::new();
-    let mut length = PREFIX + SEAL;
-    for (_, key, checksum, path, image) in candidates {
+    let mut length = PREFIX;
+    for (_, key, path, image) in candidates {
         let Some(artifact) = artifact_stamp(&path) else {
             continue;
         };
         let Some(render) = render_digest(&key) else {
-            continue;
-        };
-        let Ok(checksum) = <[u8; 64]>::try_from(checksum.as_bytes()) else {
             continue;
         };
         let size = RECORD + image.as_raw().len();
@@ -169,7 +169,7 @@ pub fn capture(data_dir: &Path) -> Option<Vec<u8>> {
             continue;
         }
         length += size;
-        records.push((render, checksum, artifact, image));
+        records.push((render, artifact, image));
         if records.len() == MAX_COVERS {
             break;
         }
@@ -182,16 +182,13 @@ pub fn capture(data_dir: &Path) -> Option<Vec<u8>> {
     output.extend_from_slice(MAGIC);
     output.extend_from_slice(&owner);
     output.push(records.len() as u8);
-    for (render, checksum, artifact, image) in records {
+    for (render, artifact, image) in records {
         output.extend_from_slice(&render);
-        output.extend_from_slice(&checksum);
         output.extend_from_slice(&artifact);
         output.extend_from_slice(&image.width().to_le_bytes());
         output.extend_from_slice(&image.height().to_le_bytes());
         output.extend_from_slice(image.as_raw());
     }
-    let seal = Sha256::digest(&output);
-    output.extend_from_slice(&seal);
     Some(output)
 }
 
@@ -202,11 +199,10 @@ fn take<const N: usize>(input: &mut &[u8]) -> Option<[u8; N]> {
 }
 
 fn parse(data_dir: &Path, blob: &[u8]) -> Option<Staged> {
-    if !(PREFIX + RECORD + 1 + SEAL..=MAX_BLOB_BYTES).contains(&blob.len()) {
+    if !(PREFIX + RECORD + 1..=MAX_BLOB_BYTES).contains(&blob.len()) {
         return None;
     }
-    let (body, seal) = blob.split_at(blob.len() - SEAL);
-    let mut input = body;
+    let mut input = blob;
     if &take::<8>(&mut input)? != MAGIC {
         return None;
     }
@@ -215,22 +211,18 @@ fn parse(data_dir: &Path, blob: &[u8]) -> Option<Staged> {
         return None;
     }
     let count = usize::from(take::<1>(&mut input)?[0]);
-    if !(1..=MAX_COVERS).contains(&count) || Sha256::digest(body)[..] != *seal {
+    if !(1..=MAX_COVERS).contains(&count) {
         return None;
     }
     let mut entries = Vec::<Entry>::with_capacity(count);
     for _ in 0..count {
         let render = take(&mut input)?;
-        let checksum = take(&mut input)?;
         let artifact = take(&mut input)?;
         let w = u32::from_le_bytes(take(&mut input)?);
         let h = u32::from_le_bytes(take(&mut input)?);
         if !(1..=MAX_WIDTH).contains(&w)
             || !(1..=MAX_HEIGHT).contains(&h)
             || entries.iter().any(|entry| entry.render == render)
-            || !checksum
-                .iter()
-                .all(|c: &u8| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
         {
             return None;
         }
@@ -241,7 +233,6 @@ fn parse(data_dir: &Path, blob: &[u8]) -> Option<Staged> {
         owned.extend_from_slice(pixels);
         entries.push(Entry {
             render,
-            checksum,
             artifact,
             image: GrayImage::from_raw(w, h, owned)?,
         });
@@ -311,7 +302,7 @@ fn live_slot<'a>(state: &'a mut DecodedCache, namespace: &Path) -> Option<&'a mu
 /// never consumes or publishes the pixels; the actual request still validates
 /// the indexed derivative and current source. A late handoff never blocks a
 /// decoder that has already started in the short speculation window.
-pub(super) fn warm_hint(namespace: &Path, key: &RenderKey, path: &Path, checksum: &str) -> bool {
+pub(super) fn warm_hint(namespace: &Path, key: &RenderKey, path: &Path) -> bool {
     if !MAY_HAVE_STAGED.load(Ordering::Acquire) {
         return false;
     }
@@ -322,7 +313,7 @@ pub(super) fn warm_hint(namespace: &Path, key: &RenderKey, path: &Path, checksum
         live_slot(state, namespace)?
             .entries
             .iter()
-            .find(|e| e.render == render && e.checksum == checksum.as_bytes())
+            .find(|e| e.render == render)
             .map(|e| e.artifact)
     });
     if expected.is_some_and(|stamp| artifact_stamp(path) == Some(stamp)) {
@@ -333,10 +324,14 @@ pub(super) fn warm_hint(namespace: &Path, key: &RenderKey, path: &Path, checksum
     }
 }
 
-/// Called only after a normal local-cover request has hashed the source and
+/// Called only after a normal local-cover request has checked the source and
 /// leased its validated derivative. An eviction, replacement or changed render
 /// option falls through to the regular path, including reconstruction.
-pub(super) fn take_verified(key: &DecodedKey, path: &Path, checksum: &str) -> Option<RenderedPage> {
+pub(super) fn take_verified(
+    key: &DecodedKey,
+    path: &Path,
+    fingerprint: &str,
+) -> Option<RenderedPage> {
     if !MAY_HAVE_STAGED.load(Ordering::Acquire) || !eligible(&key.render) {
         return None;
     }
@@ -353,7 +348,6 @@ pub(super) fn take_verified(key: &DecodedKey, path: &Path, checksum: &str) -> Op
             empty_slot(state);
         }
         if entry.artifact != artifact
-            || entry.checksum != checksum.as_bytes()
             || entry.image.width() > key.render.width
             || entry.image.height() > key.render.height
         {
@@ -375,7 +369,7 @@ pub(super) fn take_verified(key: &DecodedKey, path: &Path, checksum: &str) -> Op
         state.remember(
             key.clone(),
             &page,
-            checksum.to_owned(),
+            fingerprint.to_owned(),
             RenderPurpose::LocalCover,
         );
         Some(page)
@@ -507,7 +501,6 @@ mod tests {
             assert_eq!(install(&data, blob), 1);
             assert_eq!(super::super::stats().resident_staged_entries, 1);
             assert!(super::super::stats().resident_staged_bytes <= (MAX_WIDTH * MAX_HEIGHT) as u64);
-            let before = cache.stats().checksum_bytes;
             let (page, events) =
                 crate::reader_timing::capture_test_events(|| cover(&cache, &raw, &opts()));
             assert!(
@@ -518,8 +511,6 @@ mod tests {
                     .any(|e| e["name"] == "cover_resident_pixels_hit")
             );
             assert!(page.cache_hit && page.memory_hit);
-            let checked = cache.stats().checksum_bytes - before;
-            assert!(checked >= fs::metadata(&raw).unwrap().len());
             assert!(page.source_proof.as_ref().unwrap().verify(&cache).unwrap());
             assert_eq!(
                 format!("{:x}", Sha256::digest(page.image.as_raw())),
@@ -534,7 +525,7 @@ mod tests {
             assert_eq!(page.image, disk.image);
             assert_eq!(decodes(), 1);
             eprintln!(
-                "True process handoff: source/derivative bytes checked={checked}; PNG decodes=0 on resident hit, 1 on equivalent disk hit"
+                "True process handoff: PNG decodes=0 on resident hit, 1 on equivalent disk hit"
             );
             return;
         }
@@ -601,14 +592,12 @@ mod tests {
         let replacement = first.cache_path.with_extension("replacement");
         fs::copy(&first.cache_path, &replacement).unwrap();
         fs::rename(replacement, &first.cache_path).unwrap();
-        let before = decodes();
-        let disk = cover(&f.cache, &f.raw, &opts());
-        assert!(disk.cache_hit && !disk.memory_hit);
-        assert_eq!(decodes() - before, 1);
-        assert_eq!(disk.image, first.image);
+        let rebuilt = cover(&f.cache, &f.raw, &opts());
+        assert!(!rebuilt.cache_hit && !rebuilt.memory_hit);
+        assert_eq!(rebuilt.image, first.image);
 
         assert_eq!(install(&f.data, f.snapshot()), 1);
-        fs::write(&disk.cache_path, b"corrupt derivative").unwrap();
+        fs::write(&rebuilt.cache_path, b"corrupt derivative").unwrap();
         let repaired = cover(&f.cache, &f.raw, &opts());
         assert!(!repaired.cache_hit && !repaired.memory_hit);
         assert_eq!(repaired.image, first.image);
@@ -620,12 +609,6 @@ mod tests {
         assert_eq!(rebuilt.image, first.image);
     }
 
-    fn reseal(body: &[u8]) -> Vec<u8> {
-        let mut out = body.to_vec();
-        out.extend_from_slice(&Sha256::digest(body));
-        out
-    }
-
     #[test]
     fn malformed_wrong_version_and_other_namespace_blobs_never_publish() {
         let f = Fixture::new();
@@ -634,35 +617,30 @@ mod tests {
         let other_data = f.data.join("other");
         let _other = open(&other_data);
         assert_eq!(install(&other_data, blob.clone()), 0);
-        let mut corrupt = blob.clone();
-        corrupt[PREFIX + RECORD] ^= 1;
-        assert_eq!(install(&f.data, corrupt), 0);
         let mut invalid = vec![vec![], vec![0; MAX_BLOB_BYTES + 1]];
-        let body = &blob[..blob.len() - SEAL];
         for (index, byte) in [
             (7, 0),
-            (8, body[8] ^ 1),
+            (8, blob[8] ^ 1),
             (PREFIX - 1, 0),
             (PREFIX - 1, 7),
-            (PREFIX + 32, b'/'),
         ] {
-            let mut bad = body.to_vec();
+            let mut bad = blob.clone();
             bad[index] = byte;
-            invalid.push(reseal(&bad));
+            invalid.push(bad);
         }
         for w in [0_u32, 377, u32::MAX] {
-            let mut bad = body.to_vec();
+            let mut bad = blob.clone();
             bad[PREFIX + RECORD - 8..PREFIX + RECORD - 4].copy_from_slice(&w.to_le_bytes());
-            invalid.push(reseal(&bad));
+            invalid.push(bad);
         }
-        invalid.push(reseal(&body[..body.len() - 1]));
-        let mut trailing = body.to_vec();
+        invalid.push(blob[..blob.len() - 1].to_vec());
+        let mut trailing = blob.clone();
         trailing.push(0);
-        invalid.push(reseal(&trailing));
-        let mut duplicate = body.to_vec();
+        invalid.push(trailing);
+        let mut duplicate = blob.clone();
         duplicate[PREFIX - 1] = 2;
-        duplicate.extend_from_slice(&body[PREFIX..]);
-        invalid.push(reseal(&duplicate));
+        duplicate.extend_from_slice(&blob[PREFIX..]);
+        invalid.push(duplicate);
         for bad in invalid {
             assert_eq!(install(&f.data, bad), 0);
         }

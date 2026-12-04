@@ -159,7 +159,6 @@ fn derivative_key(scope: &str, source_digest: &str) -> RenderKey {
 
 fn read_derivative(cache: &crate::cache::CacheManager, path: &Path) -> Result<GrayImage> {
     let _lease = cache.lease_path(path)?;
-    cache.validate_path(path)?;
     decode_cover(&read_cover(path)?)
 }
 
@@ -227,14 +226,6 @@ fn prepare_cover(
             let source_alias = cover_jobs::cover_source_alias(&scope);
             let mut raw = cache.lookup_alias(&source_alias)?;
             if raw.is_none() {
-                for legacy in cover_jobs::legacy_metadata_cover_identities(&book, &configuration)? {
-                    raw = cache.lookup_alias(&cover_jobs::cover_source_alias(&legacy))?;
-                    if raw.is_some() {
-                        break;
-                    }
-                }
-            }
-            if raw.is_none() {
                 // A managed derivative remains usable after ordinary raw eviction.
                 if let Some(path) = cache.lookup_alias(&derivative_alias(&scope))? {
                     if let Ok(gray) = imaging::with_background_decode(Some(&cancellation), || {
@@ -272,20 +263,15 @@ fn prepare_cover(
             (raw.context("The sleep cover source is unavailable")?, scope)
         };
         let _lease = cache.lease_path(&raw)?;
-        cache.validate_path(&raw)?;
-        let encoded = read_cover(&raw)?;
-        let digest = format!("{:x}", Sha256::digest(&encoded));
-        anyhow::ensure!(
-            cache.fingerprint(&raw)? == digest,
-            "The sleep cover source changed during preparation"
-        );
-        let key = derivative_key(&scope, &digest);
+        let fingerprint = cache.fingerprint(&raw)?;
+        let key = derivative_key(&scope, &fingerprint);
         let alias = derivative_alias(&scope);
         imaging::with_background_decode(Some(&cancellation), || {
             let cached = cache.lookup_processed(&key)?;
             let gray = match cached.and_then(|path| read_derivative(cache, &path).ok()) {
                 Some(gray) => gray,
                 None => {
+                    let encoded = read_cover(&raw)?;
                     let gray = decode_cover(&encoded)?;
                     manager
                         .network_control()

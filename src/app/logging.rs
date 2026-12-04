@@ -252,24 +252,28 @@ impl LogManager {
 
 fn ensure_directory(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) => ensure!(
-            metadata.is_dir() && !metadata.file_type().is_symlink(),
-            "An application log directory is not a real directory"
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(path).context("Create an application log directory")?;
-            let metadata = fs::symlink_metadata(path)?;
+        Ok(metadata) => {
             ensure!(
                 metadata.is_dir() && !metadata.file_type().is_symlink(),
-                "The application log directory changed during creation"
+                "An application log directory is not a real directory"
             );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if (metadata.permissions().mode() & 0o777) != 0o700 {
+                    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(path).context("Create an application log directory")?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            }
         }
         Err(error) => return Err(error).context("Inspect an application log directory"),
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }
@@ -308,13 +312,9 @@ fn create_private_file(path: &Path) -> Result<File> {
 }
 
 fn open_log_file(path: &Path, append: bool) -> Result<File> {
-    let exists = file_bytes(path)?.is_some();
     let mut options = OpenOptions::new();
     if append {
-        options.append(true);
-        if !exists {
-            options.create_new(true);
-        }
+        options.append(true).create(true);
     } else {
         options.read(true);
     }
@@ -336,7 +336,9 @@ fn open_log_file(path: &Path, append: bool) -> Result<File> {
             metadata.nlink() == 1,
             "The opened application log has multiple links"
         );
-        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        if (metadata.permissions().mode() & 0o777) != 0o600 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
     }
     Ok(file)
 }

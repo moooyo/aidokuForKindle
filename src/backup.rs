@@ -404,20 +404,35 @@ impl BackupManager {
             regular_file(&original)?.len() == manifest.info.bytes,
             "The backup length changed"
         );
-        ensure!(
-            file_hash(&original, MAX_BACKUP_BYTES)? == manifest.sha256,
-            "The backup checksum does not match"
-        );
         let path = self
             .staging
             .join(format!("{}.sqlite3", fresh_id("aidoku-restore")?));
         let mut output = create_private_file(&path)?;
         let copied: Result<()> = (|| {
             let mut input = open_regular_file(&original)?.take(MAX_BACKUP_BYTES + 1);
-            let bytes = std::io::copy(&mut input, &mut output)?;
+            let mut hash = Sha256::new();
+            let mut buffer = [0_u8; 64 * 1024];
+            let mut bytes = 0_u64;
+            loop {
+                let read = input.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                bytes += read as u64;
+                ensure!(
+                    bytes <= manifest.info.bytes,
+                    "The backup changed while preparing restore"
+                );
+                hash.update(&buffer[..read]);
+                output.write_all(&buffer[..read])?;
+            }
             ensure!(
                 bytes == manifest.info.bytes,
                 "The backup changed while preparing restore"
+            );
+            ensure!(
+                format!("{:x}", hash.finalize()) == manifest.sha256,
+                "The backup checksum does not match"
             );
             output.sync_all()?;
             Ok(())
@@ -434,7 +449,7 @@ impl BackupManager {
             sha256: manifest.sha256,
             schema: manifest.schema,
         };
-        self.validate_prepared(&prepared)?;
+        self.validate_prepared(&prepared, false)?;
         Ok(prepared)
     }
 
@@ -444,7 +459,7 @@ impl BackupManager {
     /// This method deliberately never renames or overwrites the live database.
     pub fn apply_restore(&self, prepared: PreparedRestore) -> Result<RestoreReport> {
         self.validate_layout()?;
-        self.validate_prepared(&prepared)?;
+        self.validate_prepared(&prepared, true)?;
         let rollback = self
             .create_rollback()
             .context("Preserve an automatic rollback backup before restore")?;
@@ -531,7 +546,7 @@ impl BackupManager {
         })
     }
 
-    fn validate_prepared(&self, prepared: &PreparedRestore) -> Result<()> {
+    fn validate_prepared(&self, prepared: &PreparedRestore, verify_hash: bool) -> Result<()> {
         self.validate_layout()?;
         ensure!(
             prepared.data_root == self.data_root,
@@ -545,10 +560,12 @@ impl BackupManager {
             regular_file(&prepared.path)?.len() == prepared.info.bytes,
             "The prepared backup length changed"
         );
-        ensure!(
-            file_hash(&prepared.path, MAX_BACKUP_BYTES)? == prepared.sha256,
-            "The prepared backup checksum changed"
-        );
+        if verify_hash {
+            ensure!(
+                file_hash(&prepared.path, MAX_BACKUP_BYTES)? == prepared.sha256,
+                "The prepared backup checksum changed"
+            );
+        }
         let snapshot = open_snapshot(&prepared.path)?;
         validate_database(&snapshot)?;
         ensure!(
@@ -1195,7 +1212,7 @@ mod tests {
         let prepared = manager.prepare_restore(&backup.id).unwrap();
         let path = prepared.path.clone();
         fs::write(manager.database_path(&backup.id).unwrap(), b"changed later").unwrap();
-        assert!(manager.validate_prepared(&prepared).is_ok());
+        assert!(manager.validate_prepared(&prepared, true).is_ok());
         drop(prepared);
         assert!(!path.exists());
     }

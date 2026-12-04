@@ -210,14 +210,6 @@ static bool same_identity(const struct stat *a, const struct stat *b) {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
 }
 
-static bool stable_file(const struct stat *a, const struct stat *b) {
-    return same_identity(a, b) && a->st_size == b->st_size &&
-           a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
-           a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
-           a->st_ctim.tv_sec == b->st_ctim.tv_sec &&
-           a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
-}
-
 struct private_dir {
     int fd;
     const char *path;
@@ -280,23 +272,14 @@ static enum read_status private_dir_read(const struct private_dir *dir, const ch
     if (!private_dir_current(dir)) return READ_ERROR;
     int fd = openat(dir->fd, leaf, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return errno == ENOENT ? READ_MISSING : READ_ERROR;
-    struct stat before, after, named;
+    struct stat st;
     size_t got = 0;
-    bool ok = fstat(fd, &before) == 0 && private_regular(&before) &&
-              before.st_size >= 0 && (size_t)before.st_size <= MAX_MARKER_BYTES &&
-              (size_t)before.st_size <= capacity &&
-              read_all_bounded(fd, buffer, capacity, &got) &&
-              got == (size_t)before.st_size &&
-              fstat(fd, &after) == 0 && private_regular(&after) &&
-              stable_file(&before, &after);
+    bool ok = fstat(fd, &st) == 0 && private_regular(&st) &&
+              st.st_size >= 0 && (size_t)st.st_size <= MAX_MARKER_BYTES &&
+              (size_t)st.st_size <= capacity &&
+              read_all_bounded(fd, buffer, capacity, &got);
     close(fd);
     if (!ok) return READ_ERROR;
-    int check_fd = openat(dir->fd, leaf, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    if (check_fd < 0) return READ_ERROR;
-    bool named_ok = fstat(check_fd, &named) == 0 && private_regular(&named) &&
-                    stable_file(&after, &named);
-    close(check_fd);
-    if (!named_ok || !private_dir_current(dir)) return READ_ERROR;
     if (!valid_utf8((const unsigned char *)buffer, got)) return READ_ERROR;
     *out_len = got;
     return READ_OK;
@@ -1652,43 +1635,14 @@ static bool publish_calibration_record(const struct lease_context *ctx,
                     O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return false;
 
-    struct stat created, named, published;
     bool ok = write_all_fd(fd, content, content_len) &&
               fsync(fd) == 0 &&
-              fstat(fd, &created) == 0 &&
-              private_regular(&created) &&
-              (size_t)created.st_size == content_len &&
-              lease_still_valid(ctx, initial) &&
-              private_dir_current(&ctx->dir);
+              lease_still_valid(ctx, initial);
     close(fd);
     if (!ok) return false;
 
-    int pfd = openat(ctx->dir.fd, PENDING, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    if (pfd < 0) return false;
-    bool pending_ok = fstat(pfd, &named) == 0 && private_regular(&named) &&
-                      stable_file(&created, &named);
-    close(pfd);
-    if (!pending_ok || !target_is_absent(&ctx->dir, TARGET)) return false;
-
-    if (syscall(SYS_renameat2, ctx->dir.fd, PENDING, ctx->dir.fd, TARGET,
-                (unsigned int)RENAME_NOREPLACE) != 0)
-        return false;
-
-    int tfd = openat(ctx->dir.fd, TARGET, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    if (tfd < 0) return false;
-    bool pub_ok = fstat(tfd, &published) == 0 && private_regular(&published) &&
-                  same_identity(&created, &published) &&
-                  (size_t)published.st_size == content_len;
-    close(tfd);
-    if (!pub_ok || !private_dir_current(&ctx->dir)) return false;
-
-    static char verify_buf[MAX_MARKER_BYTES];
-    size_t verify_len = 0;
-    if (private_dir_read(&ctx->dir, TARGET, verify_buf, sizeof(verify_buf), &verify_len) != READ_OK ||
-        verify_len != content_len || memcmp(verify_buf, content, content_len) != 0)
-        return false;
-
-    return lease_still_valid(ctx, initial) && private_dir_current(&ctx->dir);
+    return syscall(SYS_renameat2, ctx->dir.fd, PENDING, ctx->dir.fd, TARGET,
+                   (unsigned int)RENAME_NOREPLACE) == 0;
 }
 
 static bool publish_done(int dir_fd, const char *done) {

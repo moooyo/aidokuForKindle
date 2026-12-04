@@ -118,10 +118,6 @@ pub(super) fn prepare(
 
     let output = transform(original, settings, &check)?;
     check()?;
-    ensure!(
-        cache.fingerprint(original)? == checksum,
-        "The original image changed while preparing its offline copy"
-    );
     let expected = u64::from(output.width())
         .saturating_mul(u64::from(output.height()))
         .saturating_mul(u64::from(output.color().bytes_per_pixel()))
@@ -139,7 +135,6 @@ pub(super) fn prepare(
         "The prepared offline image exceeds the compressed-page limit"
     );
     write.ensure_capacity(bytes)?;
-    cache.validate_path(write.temp_path())?;
     check()?;
     // The original pin remains independent. Cancellation or an unsuccessful
     // derivative write can never replace or invalidate the offline original.

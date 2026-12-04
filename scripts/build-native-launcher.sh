@@ -9,5 +9,4 @@ mkdir -p "$(dirname "$out")"
     -std=c11 -O2 -Wall -Wextra -Werror -fstack-protector-strong -static -s \
     "$dir/../src/native_launcher/launcher.c" \
     "$dir/../src/native_launcher/launcher_sys.c" \
-    "$dir/../src/native_catalog_entry/sha256.c" \
     -o "$out"

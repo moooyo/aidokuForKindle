@@ -38,7 +38,6 @@ struct launcher_state {
     char cache_stamp[192];
 
     char catalog_helper[PATH_MAX];
-    char catalog_sha256[65];
     bool catalog_notify_pending;
 
     bool diag_enabled;

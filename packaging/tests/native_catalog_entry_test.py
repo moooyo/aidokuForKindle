@@ -268,7 +268,6 @@ class CatalogTests(unittest.TestCase):
         self.assertTrue((self.directory / "client-record").exists())
         handoff = (self.directory / "notification-handoff").read_text()
         self.assertIn("AIDOKU_CATALOG_NOTIFY_HELPER=" + str(self.client), handoff)
-        self.assertIn(hashlib.sha256(self.original_client).hexdigest(), handoff)
 
     def test_unknown_catalog_source_preserves_original_dispatch(self):
         self.policy.write_text("quiet\n")

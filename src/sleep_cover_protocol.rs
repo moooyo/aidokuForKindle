@@ -121,27 +121,19 @@ impl CoverRecords {
         );
         self.ensure_current()?;
         let mut file = self.open_leaf(name)?;
-        let before = file.metadata()?;
+        let metadata = file.metadata()?;
         ensure!(
-            private(&before, false) && before.len() <= MAX_RECORD_BYTES as u64,
+            private(&metadata, false) && metadata.len() <= MAX_RECORD_BYTES as u64,
             "Unsafe private cover record"
         );
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
         Read::by_ref(&mut file)
             .take((MAX_RECORD_BYTES + 1) as u64)
             .read_to_end(&mut bytes)?;
-        let after = file.metadata()?;
-        let named = self.open_leaf(name)?.metadata()?;
         ensure!(
-            bytes.len() as u64 == before.len()
-                && bytes.len() <= MAX_RECORD_BYTES
-                && private(&after, false)
-                && private(&named, false)
-                && stable(&before, &after)
-                && stable(&after, &named),
-            "The private cover record changed while reading"
+            bytes.len() <= MAX_RECORD_BYTES,
+            "Unsafe private cover record"
         );
-        self.ensure_current()?;
         let raw = String::from_utf8(bytes)?;
         ensure!(
             single_record(&raw).is_some(),
@@ -204,14 +196,7 @@ impl CoverRecords {
             let mut file = unsafe { File::from_raw_fd(descriptor) };
             file.write_all(request.line().as_bytes())?;
             file.sync_all()?;
-            let created = file.metadata()?;
             validate()?;
-            self.ensure_current()?;
-            let named = self.open_leaf("sleep-cover-ready.pending")?.metadata()?;
-            ensure!(
-                private(&created, false) && private(&named, false) && stable(&created, &named),
-                "The pending cover acknowledgement changed"
-            );
             ensure!(
                 self.optional("sleep-cover-ready")?.is_none(),
                 "The cover acknowledgement appeared before commit"
@@ -228,14 +213,6 @@ impl CoverRecords {
                 } == 0,
                 "Publish the cover acknowledgement"
             );
-            let published = self.open_leaf("sleep-cover-ready")?.metadata()?;
-            ensure!(
-                private(&published, false)
-                    && same_identity(&created, &published)
-                    && created.len() == published.len(),
-                "The cover acknowledgement was replaced"
-            );
-            self.ensure_current()?;
             return Ok(());
         }
         #[cfg(not(unix))]
@@ -307,24 +284,6 @@ fn same_identity(left: &Metadata, right: &Metadata) -> bool {
     #[cfg(not(unix))]
     {
         left.created().ok() == right.created().ok()
-    }
-}
-
-fn stable(left: &Metadata, right: &Metadata) -> bool {
-    if !same_identity(left, right) || left.len() != right.len() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        left.mtime() == right.mtime()
-            && left.mtime_nsec() == right.mtime_nsec()
-            && left.ctime() == right.ctime()
-            && left.ctime_nsec() == right.ctime_nsec()
-    }
-    #[cfg(not(unix))]
-    {
-        left.modified().ok() == right.modified().ok()
     }
 }
 

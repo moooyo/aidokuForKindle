@@ -29,7 +29,6 @@ static char client_identity[192];
 
 static void clear_notification_handoff(void) {
     unsetenv(ENTRY_NOTIFY_HELPER_ENV);
-    unsetenv(ENTRY_NOTIFY_HASH_ENV);
 }
 
 struct child_record { pid_t parent, group, session; unsigned long long birth; };
@@ -250,8 +249,7 @@ int utimes(const char *path, const struct timeval times[2]) {
             if (update_catalog) {
                 bool updated = run_catalog_client();
                 if (updated && quiet_catalog &&
-                    (setenv(ENTRY_NOTIFY_HELPER_ENV,client_path,1) != 0 ||
-                     setenv(ENTRY_NOTIFY_HASH_ENV,ENTRY_CLIENT_SHA256,1) != 0)) {
+                    setenv(ENTRY_NOTIFY_HELPER_ENV, client_path, 1) != 0) {
                     clear_notification_handoff();
                     updated = false;
                 }

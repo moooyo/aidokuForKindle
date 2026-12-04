@@ -8,7 +8,7 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use super::{Store, query_documents, write_book, write_chapter};
-use crate::domain::{Book, Chapter, DownloadJob};
+use crate::domain::{Book, Chapter, DownloadJob, Progress};
 
 #[path = "migration/matcher.rs"]
 mod matcher;
@@ -105,10 +105,16 @@ impl Store {
             .book(origin_id)?
             .context("The origin manga no longer exists")?;
         validate_target(self, &origin, target, chapters)?;
-        let plan = preview(self, origin_id, target, chapters)?;
         let origin_chapters = self.chapters(origin_id)?;
         let origin_progress = self.progress(origin_id)?;
         let target_progress = self.progress(&target.id)?;
+        let plan = build_plan(
+            self,
+            &origin_chapters,
+            origin_progress.as_ref(),
+            target_progress.as_ref(),
+            chapters,
+        )?;
         if options.preserve_read {
             if origin_chapters.iter().any(|chapter| chapter.read) || origin_progress.is_some() {
                 ensure!(
@@ -324,10 +330,27 @@ fn preview(
         .book(origin_id)?
         .context("The origin manga no longer exists")?;
     validate_target(store, &origin, target, chapters)?;
-    let matched = matcher::match_chapters(&store.chapters(origin_id)?, chapters);
-    let progress = store.progress(origin_id)?;
-    let resume_target_chapter_id = progress
-        .as_ref()
+    let origin_chapters = store.chapters(origin_id)?;
+    let origin_progress = store.progress(origin_id)?;
+    let target_progress = store.progress(&target.id)?;
+    build_plan(
+        store,
+        &origin_chapters,
+        origin_progress.as_ref(),
+        target_progress.as_ref(),
+        chapters,
+    )
+}
+
+fn build_plan(
+    store: &Store,
+    origin_chapters: &[Chapter],
+    origin_progress: Option<&Progress>,
+    target_progress: Option<&Progress>,
+    chapters: &[Chapter],
+) -> Result<MigrationPlan> {
+    let matched = matcher::match_chapters(origin_chapters, chapters);
+    let resume_target_chapter_id = origin_progress
         .and_then(|progress| {
             matched
                 .matches
@@ -335,7 +358,7 @@ fn preview(
                 .find(|pair| pair.origin_chapter_id == progress.chapter_id)
         })
         .map(|pair| pair.target_chapter_id.clone());
-    let needs_target_page_count = if store.progress(&target.id)?.is_none() {
+    let needs_target_page_count = if target_progress.is_none() {
         resume_target_chapter_id
             .as_ref()
             .and_then(|id| chapters.iter().find(|chapter| &chapter.id == id))

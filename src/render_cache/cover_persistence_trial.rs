@@ -60,10 +60,7 @@ fn load_inputs(directory: &Path) -> Result<Vec<Input>> {
         );
         let (reader, metadata) = processed_reader(&path, None)
             .with_context(|| format!("Read production metadata for input {ordinal}"))?;
-        let key = metadata
-            .render_key
-            .clone()
-            .context("The trial input has no complete rendering key")?;
+        let key = metadata.render_key.clone();
         ensure!(
             !key.source_key.is_empty()
                 && key == viewport_key(key.source_key.clone(), &options, false, 0, 1_000)
@@ -121,7 +118,7 @@ fn persist_visit(
             render: input.key.clone(),
         };
         let started = Instant::now();
-        let (path, reserved, encoded, validated, committed) =
+        let (path, fingerprint, reserved, encoded, committed) =
             imaging::without_decode_cancellation(|| {
                 let mut write = cache.begin_processed(&input.key, 0)?;
                 let reserved = Instant::now();
@@ -135,11 +132,9 @@ fn persist_visit(
                     )?,
                 }
                 let encoded = Instant::now();
-                validate_processed(write.temp_path(), &input.key, input.page.image.dimensions())?;
-                let validated = Instant::now();
                 imaging::check_decode_cancelled()?;
-                let path = write.commit()?;
-                Ok((path, reserved, encoded, validated, Instant::now()))
+                let (path, fingerprint) = write.commit_with_fingerprint()?;
+                Ok((path, fingerprint, reserved, encoded, Instant::now()))
             })?;
         let page = RenderedPage {
             image: input.page.image.clone(),
@@ -151,12 +146,11 @@ fn persist_visit(
             source_proof: None,
             retained_raster: None,
         };
-        remember(&cache, key, &page, RenderPurpose::LocalCover);
+        decoded(|state| state.remember(key, &page, fingerprint, RenderPurpose::LocalCover));
         let finished = Instant::now();
         visit.reservation_ns += elapsed_ns(started, reserved);
         visit.encode_ns += elapsed_ns(reserved, encoded);
-        visit.validation_ns += elapsed_ns(encoded, validated);
-        visit.commit_ns += elapsed_ns(validated, committed);
+        visit.commit_ns += elapsed_ns(encoded, committed);
         visit.remember_ns += elapsed_ns(committed, finished);
         visit.total_ns += elapsed_ns(started, finished);
         paths.push(path);

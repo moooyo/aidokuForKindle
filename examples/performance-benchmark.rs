@@ -681,7 +681,6 @@ fn render_delta(before: &render_cache::RenderStats, after: &render_cache::Render
         "processed_decoded_bytes",
         "output_allocations",
         "output_allocated_bytes",
-        "staged_validations",
     ] {
         delta.insert(
             key.into(),

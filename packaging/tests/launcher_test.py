@@ -10,7 +10,6 @@ they do not exercise framebuffer calibration or physical sensor acceptance.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -678,7 +677,6 @@ esac
 ''')
         self.environment.update({
             "AIDOKU_CATALOG_NOTIFY_HELPER": str(helper),
-            "AIDOKU_CATALOG_NOTIFY_SHA256": hashlib.sha256(helper.read_bytes()).hexdigest(),
             "AIDOKU_TEST_CATALOG_BEHAVIOR": behavior,
         })
         return helper
@@ -733,9 +731,11 @@ esac
         self.assertIn("catalog-scan:-i com.lab126.scanner doFullScan 1", self.operations.read_text())
         self.assert_recovered()
 
-    def test_catalog_notification_rejects_modified_helper(self) -> None:
+    def test_catalog_notification_rejects_symlinked_helper(self) -> None:
         helper = self.enable_catalog_notification()
-        helper.write_text(helper.read_text() + "# changed\n")
+        target = helper.with_name("other-client")
+        helper.rename(target)
+        helper.symlink_to(target)
         self.environment.update(AIDOKU_FAKE_EXIT_AFTER="0.4", AIDOKU_FAKE_EXIT_CODE="0")
         self.start_library_entry()
         self.assertEqual(self.complete(), 0)

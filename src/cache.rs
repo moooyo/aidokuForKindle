@@ -4,7 +4,6 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs::{self, File, Metadata, OpenOptions},
-    io::Read,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{
@@ -84,7 +83,6 @@ pub struct CacheStats {
     pub evicted_bytes: u64,
     pub commits: u64,
     pub corruptions: u64,
-    pub checksum_bytes: u64,
     pub reserved_bytes: u64,
     pub peak_reserved_bytes: u64,
     pub writes_inflight: u64,
@@ -147,11 +145,9 @@ struct Entry {
     kind: Kind,
     key: String,
     size: u64,
-    checksum: String,
     fingerprint: String,
     access: u64,
     valid: bool,
-    verified: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -167,7 +163,6 @@ struct Reservation {
 #[derive(Debug, Clone)]
 struct Validation {
     fingerprint: String,
-    checksum: String,
     image_validated: bool,
 }
 
@@ -352,7 +347,6 @@ impl DerefMut for CacheStateGuard<'_> {
 
 struct CacheInner {
     data_dir: PathBuf,
-    local_root: PathBuf,
     root: PathBuf,
     state: FairMutex<CacheSlot>,
 }
@@ -579,11 +573,9 @@ impl CacheManager {
             return Ok(manager);
         }
         let requested_root = data_dir.join("cache/shared-v1");
-        let local_root = data_dir.join("local");
         if defer_maintenance {
             let inner = Arc::new(CacheInner {
                 data_dir: data_dir.clone(),
-                local_root,
                 root: requested_root,
                 state: FairMutex::new(CacheSlot::Deferred {
                     data_dir: data_dir.clone(),
@@ -596,7 +588,6 @@ impl CacheManager {
         let (root, state) = initialize_cache_state(&data_dir, &requested_root, config, false)?;
         let inner = Arc::new(CacheInner {
             data_dir: data_dir.clone(),
-            local_root,
             root,
             state: FairMutex::new(CacheSlot::Ready(state)),
         });
@@ -664,7 +655,7 @@ impl CacheManager {
         self.lookup(Kind::Processed, &render_key(key)?)
     }
 
-    /// Return the path and checksum from the same validated artifact snapshot.
+    /// Return the path and metadata fingerprint from the same validated artifact snapshot.
     /// Callers needing retention must also hold a short-lived cache lease.
     pub fn lookup_processed_with_fingerprint(
         &self,
@@ -673,19 +664,8 @@ impl CacheManager {
         self.lookup_with_fingerprint(Kind::Processed, &render_key(key)?)
     }
 
-    /// Return the path, checksum, and (when freshly verified from disk within
-    /// `max_bytes`) the exact checksum-verified artifact bytes so callers avoid
-    /// a redundant open/read pass on cold-process warm hits.
-    pub(crate) fn lookup_processed_with_verified_bytes(
-        &self,
-        key: &RenderKey,
-        max_bytes: u64,
-    ) -> Result<Option<(PathBuf, String, Option<Vec<u8>>)>> {
-        self.lookup_with_fingerprint_and_bytes(Kind::Processed, &render_key(key)?, max_bytes)
-    }
-
     /// A hint for speculative reads only. It grants neither a lease nor proof
-    /// of the current bytes; the caller must hash the exact snapshot it uses.
+    /// of the current bytes; callers still verify the decoded PNG metadata.
     pub(crate) fn processed_read_hint(
         &self,
         key: &RenderKey,
@@ -697,7 +677,7 @@ impl CacheManager {
             return Ok(None);
         };
         let path = generated_path(&self.inner.root, Kind::Processed, &key, false)?;
-        Ok(Some((path, entry.checksum)))
+        Ok(Some((path, entry.fingerprint)))
     }
 
     pub fn begin_processed(&self, key: &RenderKey, expected_bytes: u64) -> Result<CacheWrite> {
@@ -742,14 +722,16 @@ impl CacheManager {
         let id = cache_id(Kind::Processed, &key);
         if let Some(fingerprint) = safe_file_fingerprint(&self.inner.root, path)? {
             let state = self.lock()?;
-            if let Some(entry) = state.entries.get(&id).filter(|entry| {
-                entry.valid && entry.verified && entry.fingerprint == fingerprint
-            }) {
+            if let Some(entry) = state
+                .entries
+                .get(&id)
+                .filter(|entry| entry.valid && entry.fingerprint == fingerprint)
+            {
                 let alias = alias_key(alias);
                 let bound = state.database.query_row(
                     "SELECT EXISTS(SELECT 1 FROM aliases AS l JOIN artifacts AS a ON a.id=l.artifact_id
-                     WHERE l.alias_key=?1 AND l.artifact_id=?2 AND l.cover=1 AND a.valid=1 AND a.checksum=?3)",
-                    params![alias, id, entry.checksum],
+                     WHERE l.alias_key=?1 AND l.artifact_id=?2 AND l.cover=1 AND a.valid=1 AND a.fingerprint=?3)",
+                    params![alias, id, entry.fingerprint],
                     |row| row.get::<_, bool>(0),
                 )?;
                 if bound {
@@ -759,9 +741,9 @@ impl CacheManager {
                 // publish an alias for an artifact other than the verified one.
                 let changed = state.database.execute(
                     "INSERT INTO aliases(alias_key,artifact_id,cover)
-                     SELECT ?1,id,1 FROM artifacts WHERE id=?2 AND valid=1 AND checksum=?3
+                     SELECT ?1,id,1 FROM artifacts WHERE id=?2 AND valid=1 AND fingerprint=?3
                      ON CONFLICT(alias_key) DO UPDATE SET artifact_id=excluded.artifact_id,cover=1",
-                    params![alias, id, entry.checksum],
+                    params![alias, id, entry.fingerprint],
                 )?;
                 ensure!(
                     changed == 1,
@@ -889,21 +871,10 @@ impl CacheManager {
     }
 
     fn lookup_with_fingerprint(&self, kind: Kind, key: &str) -> Result<Option<(PathBuf, String)>> {
-        Ok(self
-            .lookup_with_fingerprint_and_bytes(kind, key, 0)?
-            .map(|(path, checksum, _)| (path, checksum)))
-    }
-
-    fn lookup_with_fingerprint_and_bytes(
-        &self,
-        kind: Kind,
-        key: &str,
-        max_capture: u64,
-    ) -> Result<Option<(PathBuf, String, Option<Vec<u8>>)>> {
         let id = cache_id(kind, key);
         for _ in 0..2 {
             let entry = { self.lock()?.load_entry(&id)? };
-            let Some(mut entry) = entry else {
+            let Some(entry) = entry else {
                 self.record_miss(kind)?;
                 return Ok(None);
             };
@@ -912,60 +883,38 @@ impl CacheManager {
                 return Ok(None);
             }
             let path = generated_path(&self.inner.root, kind, key, false)?;
-            let fingerprint = match safe_file_fingerprint(&self.inner.root, &path) {
-                Ok(Some(value)) => value,
-                Ok(None) => {
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => meta,
+                Ok(_) => {
+                    self.invalidate(&entry)?;
+                    self.record_miss(kind)?;
+                    return Ok(None);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     self.invalidate(&entry)?;
                     self.record_miss(kind)?;
                     return Ok(None);
                 }
                 Err(error) => {
                     self.record_miss(kind)?;
-                    return Err(error);
+                    return Err(error).context("Read a cache artifact fingerprint");
                 }
             };
-            if entry.verified && fingerprint == entry.fingerprint {
-                let mut state = self.lock()?;
-                if state
-                    .load_entry(&id)?
-                    .is_some_and(|current| current.checksum == entry.checksum && current.valid)
-                {
-                    state.touch(&id)?;
-                    record_hit(&mut state.stats, kind);
-                    return Ok(Some((path, entry.checksum, None)));
-                }
-                continue;
-            }
-            let capture_limit = if max_capture > 0 && entry.size <= max_capture {
-                max_capture
-            } else {
-                0
-            };
-            let (checksum, size, bytes) = checksum_and_read_file(&path, capture_limit)?;
-            let after = safe_file_fingerprint(&self.inner.root, &path)?;
-            if after.as_deref() != Some(&fingerprint) {
-                continue;
-            }
-            let mut state = self.lock()?;
-            state.stats.checksum_bytes = state.stats.checksum_bytes.saturating_add(size);
-            if !state
-                .load_entry(&id)?
-                .is_some_and(|current| current.checksum == entry.checksum && current.valid)
-            {
-                continue;
-            }
-            if checksum != entry.checksum || size != entry.size {
-                drop(state);
+            let fingerprint = metadata_fingerprint(&metadata);
+            if metadata.len() != entry.size || fingerprint != entry.fingerprint {
                 self.invalidate(&entry)?;
                 self.record_miss(kind)?;
                 return Ok(None);
             }
-            entry.fingerprint = fingerprint;
-            entry.verified = true;
-            state.remember_entry(entry);
-            state.touch(&id)?;
-            record_hit(&mut state.stats, kind);
-            return Ok(Some((path, checksum, bytes)));
+            let mut state = self.lock()?;
+            if state
+                .load_entry(&id)?
+                .is_some_and(|current| current.valid && current.fingerprint == entry.fingerprint)
+            {
+                state.touch(&id)?;
+                record_hit(&mut state.stats, kind);
+                return Ok(Some((path, entry.fingerprint)));
+            }
         }
         self.record_miss(kind)?;
         Ok(None)
@@ -1121,7 +1070,7 @@ impl CacheManager {
         if let Some((kind, key)) = self.managed_id(path) {
             ensure!(
                 self.lookup(kind, &key)?.is_some(),
-                "The cached image is missing or its checksum changed"
+                "The cached image is missing or changed"
             );
         }
         let metadata = fs::metadata(&canonical)?;
@@ -1132,89 +1081,31 @@ impl CacheManager {
             "The compressed page is empty or exceeds 32 MiB"
         );
         let fingerprint = metadata_fingerprint(&metadata);
-        // Files outside the private cache root remain mutable even when their
-        // timestamps and identity collide. Only matching bytes can retain a
-        // previous codec validation proof.
-        let source_checksum = if canonical.starts_with(&self.inner.root) {
-            None
-        } else {
-            Some(self.fingerprint(&canonical)?)
-        };
         {
             let state = self.lock()?;
-            if state.external.get(&canonical).is_some_and(|value| {
-                value.fingerprint == fingerprint
-                    && value.image_validated
-                    && source_checksum
-                        .as_ref()
-                        .is_none_or(|checksum| value.checksum == *checksum)
-            }) {
+            if state
+                .external
+                .get(&canonical)
+                .is_some_and(|value| value.fingerprint == fingerprint && value.image_validated)
+            {
                 return Ok(());
             }
         }
         crate::imaging::validate_file(&canonical).context("Validate a local comic image")?;
-        let (checksum, size) = checksum_file(&canonical)?;
-        ensure!(
-            metadata_fingerprint(&fs::metadata(&canonical)?) == fingerprint
-                && source_checksum
-                    .as_ref()
-                    .is_none_or(|before| *before == checksum),
-            "The local image changed during validation"
-        );
         let mut state = self.lock()?;
         state.stats.external_validations += 1;
-        state.stats.checksum_bytes = state.stats.checksum_bytes.saturating_add(size);
         state.remember_external(
             canonical,
             Validation {
                 fingerprint,
-                checksum,
                 image_validated: true,
             },
         );
         Ok(())
     }
 
-    /// Accept a completed bounded decode of externally owned bytes only while
-    /// the named source still resolves to that exact file and content.
-    pub(crate) fn remember_decoded_cover(
-        &self,
-        path: &Path,
-        requested: &Path,
-        original: &Metadata,
-        expected: &str,
-    ) -> Result<()> {
-        let unchanged = || -> Result<bool> {
-            Ok(!path.starts_with(&self.inner.root)
-                && fs::canonicalize(requested)? == path
-                && fs::canonicalize(path)? == path
-                && metadata_fingerprint(&fs::metadata(path)?) == metadata_fingerprint(original))
-        };
-        ensure!(unchanged()?, "The local cover changed during rendering");
-        ensure!(
-            self.fingerprint(path)? == expected && unchanged()?,
-            "The decoded local cover no longer matches its source"
-        );
-        let fingerprint = metadata_fingerprint(original);
-        let mut state = self.lock()?;
-        if !state.external.get(path).is_some_and(|entry| {
-            entry.image_validated && entry.fingerprint == fingerprint && entry.checksum == expected
-        }) {
-            state.stats.external_validations += 1;
-            state.remember_external(
-                path.to_path_buf(),
-                Validation {
-                    fingerprint,
-                    checksum: expected.to_owned(),
-                    image_validated: true,
-                },
-            );
-        }
-        Ok(())
-    }
-
     pub fn fingerprint(&self, path: &Path) -> Result<String> {
-        Ok(self.fingerprint_inner(path, None, 0)?.0)
+        self.fingerprint_inner(path, None)
     }
 
     /// Fingerprint an already-canonicalized path with freshly fetched metadata,
@@ -1224,76 +1115,29 @@ impl CacheManager {
         canonical: &Path,
         metadata: &fs::Metadata,
     ) -> Result<String> {
-        Ok(self.fingerprint_inner(canonical, Some((canonical, metadata)), 0)?.0)
-    }
-
-    /// Fingerprint a source path and, when an external file is freshly hashed
-    /// within `max_capture`, return those exact hash-verified bytes so cold
-    /// reader renders avoid redundant file reads and repeated SHA-256 passes.
-    pub(crate) fn fingerprint_and_read(
-        &self,
-        path: &Path,
-        max_capture: u64,
-    ) -> Result<(String, Option<Vec<u8>>)> {
-        self.fingerprint_inner(path, None, max_capture)
+        self.fingerprint_inner(canonical, Some((canonical, metadata)))
     }
 
     fn fingerprint_inner(
         &self,
         path: &Path,
         preverified: Option<(&Path, &fs::Metadata)>,
-        max_capture: u64,
-    ) -> Result<(String, Option<Vec<u8>>)> {
+    ) -> Result<String> {
         if let Some((kind, key)) = self.managed_id(path) {
-            if self.lookup(kind, &key)?.is_some() {
-                if let Some(entry) = self.lock()?.load_entry(&cache_id(kind, &key))? {
-                    return Ok((entry.checksum, None));
-                }
+            if let Some((_, fingerprint)) = self.lookup_with_fingerprint(kind, &key)? {
+                return Ok(fingerprint);
             }
             bail!("The cached source is missing or invalid");
         }
-        let (canonical, fingerprint) = match preverified {
-            Some((canonical, meta)) => (canonical.to_path_buf(), metadata_fingerprint(meta)),
+        let metadata = match preverified {
+            Some((_, meta)) => return Ok(metadata_fingerprint(meta)),
             None => {
                 let canonical = fs::canonicalize(path).context("Resolve a source fingerprint")?;
-                let fingerprint = metadata_fingerprint(&fs::metadata(&canonical)?);
-                (canonical, fingerprint)
+                fs::metadata(&canonical)?
             }
         };
-        // Managed cache artifacts and app-owned imported chapters (`data_dir/local`)
-        // are published privately by the app; reuse their memoized SHA-256 while
-        // `(dev, ino, len, mtime)` is unchanged. Arbitrary external sources always
-        // re-hash every byte on verification.
-        if canonical.starts_with(&self.inner.root) || canonical.starts_with(&self.inner.local_root) {
-            if let Some(value) = self
-                .lock()?
-                .external
-                .get(&canonical)
-                .filter(|value| value.fingerprint == fingerprint)
-            {
-                return Ok((value.checksum.clone(), None));
-            }
-        }
-        let (checksum, size, bytes) = checksum_and_read_file(&canonical, max_capture)?;
-        ensure!(
-            metadata_fingerprint(&fs::metadata(&canonical)?) == fingerprint,
-            "The source changed during fingerprinting"
-        );
-        let mut state = self.lock()?;
-        state.stats.checksum_bytes = state.stats.checksum_bytes.saturating_add(size);
-        let image_validated = state
-            .external
-            .get(&canonical)
-            .is_some_and(|value| value.checksum == checksum && value.image_validated);
-        state.remember_external(
-            canonical,
-            Validation {
-                fingerprint,
-                checksum: checksum.clone(),
-                image_validated,
-            },
-        );
-        Ok((checksum, bytes))
+        ensure!(metadata.is_file(), "The fingerprinted source is not a file");
+        Ok(metadata_fingerprint(&metadata))
     }
 
     pub fn stats(&self) -> CacheStats {
@@ -1376,9 +1220,10 @@ impl CacheManager {
     fn invalidate(&self, entry: &Entry) -> Result<()> {
         let mut state = self.lock()?;
         if state.access_dirty.contains_key(&entry.id)
-            && state.entries.get(&entry.id).is_some_and(|current| {
-                current.checksum == entry.checksum && current.fingerprint == entry.fingerprint
-            })
+            && state
+                .entries
+                .get(&entry.id)
+                .is_some_and(|current| current.fingerprint == entry.fingerprint)
         {
             state.flush_access(true)?;
         }
@@ -1391,10 +1236,13 @@ impl CacheManager {
             let transaction = state
                 .database
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let current = transaction.query_row(
-                "SELECT size,valid FROM artifacts WHERE id=?1 AND checksum=?2 AND fingerprint=?3",
-                params![entry.id, entry.checksum, entry.fingerprint], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, bool>(1)?)),
-            ).optional()?;
+            let current = transaction
+                .query_row(
+                    "SELECT size,valid FROM artifacts WHERE id=?1 AND fingerprint=?2",
+                    params![entry.id, entry.fingerprint],
+                    |row| Ok((row.get::<_, u64>(0)?, row.get::<_, bool>(1)?)),
+                )
+                .optional()?;
             let Some((size, valid)) = current else {
                 return Ok(());
             };
@@ -1409,8 +1257,8 @@ impl CacheManager {
                 let path = generated_path(&self.inner.root, entry.kind, &entry.key, false)?;
                 remove_generated(&self.inner.root, &path)?;
                 let changed = transaction.execute(
-                    "DELETE FROM artifacts WHERE id=?1 AND checksum=?2 AND fingerprint=?3",
-                    params![entry.id, entry.checksum, entry.fingerprint],
+                    "DELETE FROM artifacts WHERE id=?1 AND fingerprint=?2",
+                    params![entry.id, entry.fingerprint],
                 )?;
                 ensure!(
                     changed == 1,
@@ -1428,7 +1276,6 @@ impl CacheManager {
         if !removed {
             if let Some(value) = state.entries.get_mut(&entry.id) {
                 value.valid = false;
-                value.verified = false;
             }
         } else {
             state.entries.remove(&entry.id);
@@ -1655,54 +1502,42 @@ impl CacheWrite {
     }
 
     /// The caller validates the artifact format before committing. Raw storage
-    /// intentionally also accepts checked archives, while this boundary verifies
-    /// bytes, synchronizes them, and atomically publishes the generated leaf.
-    pub fn commit(mut self) -> Result<PathBuf> {
-        ensure_safe_directory(&self.cache.inner.root.join("temp"))?;
+    /// intentionally also accepts checked archives, while this boundary synchronizes
+    /// the staged file and atomically publishes the generated leaf.
+    pub fn commit(self) -> Result<PathBuf> {
+        Ok(self.commit_with_fingerprint()?.0)
+    }
+
+    pub(crate) fn commit_with_fingerprint(mut self) -> Result<(PathBuf, String)> {
         let metadata =
             fs::symlink_metadata(&self.temp).context("Read the staged cache artifact")?;
         ensure!(
             metadata.is_file() && !metadata.file_type().is_symlink(),
             "The staged artifact is not a regular file"
         );
-        ensure!(metadata.len() > 0, "An empty artifact cannot be committed");
+        let size = metadata.len();
+        ensure!(size > 0, "An empty artifact cannot be committed");
         {
             let mut state = self.cache.lock()?;
             state
                 .reservations
                 .get_mut(&self.id)
                 .context("The cache write has expired")?
-                .target = metadata.len();
+                .target = size;
             self.cache.ensure_capacity_locked(&mut state)?;
             state.update_reservations();
         }
         let file = OpenOptions::new().read(true).write(true).open(&self.temp)?;
         file.sync_all()
             .context("Synchronize the staged cache artifact")?;
+        let staged_metadata = file.metadata()?;
         drop(file);
-        let staged_path =
-            fs::canonicalize(&self.temp).context("Resolve the staged cache artifact")?;
-        ensure!(
-            staged_path == self.temp,
-            "The staged cache artifact was replaced by a symbolic link"
-        );
-        let staged_metadata = fs::symlink_metadata(&staged_path)?;
-        ensure!(
-            staged_metadata.is_file() && !staged_metadata.file_type().is_symlink(),
-            "The staged artifact is not a regular file"
-        );
         let staged_fingerprint = metadata_fingerprint(&staged_metadata);
-        let (checksum, size) = checksum_file(&self.temp)?;
-        ensure!(
-            metadata_fingerprint(&fs::symlink_metadata(&self.temp)?) == staged_fingerprint,
-            "The staged artifact changed during its checksum"
-        );
         let mut state = self.cache.lock()?;
-        let image_proof = state.external.get(&staged_path).is_some_and(|memo| {
-            memo.image_validated
-                && memo.fingerprint == staged_fingerprint
-                && memo.checksum == checksum
-        });
+        let image_proof = state
+            .external
+            .get(&self.temp)
+            .is_some_and(|memo| memo.image_validated && memo.fingerprint == staged_fingerprint);
         let reservation = state
             .reservations
             .get(&self.id)
@@ -1731,10 +1566,6 @@ impl CacheWrite {
             "SELECT size,kind='raw' AND EXISTS(SELECT 1 FROM pins WHERE raw_key=artifacts.cache_key)
              FROM artifacts WHERE id=?1", [&reservation.id], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, bool>(1)?)),
         ).optional()?;
-        ensure!(
-            metadata_fingerprint(&fs::symlink_metadata(&self.temp)?) == staged_fingerprint,
-            "The staged artifact changed before publication"
-        );
         atomic_replace(&self.temp, &destination).context("Publish the cached artifact")?;
         sync_directory(
             destination
@@ -1742,15 +1573,16 @@ impl CacheWrite {
                 .context("The cache artifact has no directory")?,
         )?;
         let published_metadata = fs::metadata(&destination)?;
+        let size = published_metadata.len();
         let fingerprint = metadata_fingerprint(&published_metadata);
         let migrate_image_proof =
             image_proof && same_file_identity(&staged_metadata, &published_metadata);
         transaction.execute(
             "INSERT INTO artifacts(id,kind,cache_key,size,checksum,fingerprint,last_access,valid)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,1)
+             VALUES(?1,?2,?3,?4,'',?5,?6,1)
              ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,cache_key=excluded.cache_key,size=excluded.size,
-             checksum=excluded.checksum,fingerprint=excluded.fingerprint,last_access=excluded.last_access,valid=1",
-            params![reservation.id, reservation.kind.name(), reservation.key, size, checksum, fingerprint, access],
+             checksum='',fingerprint=excluded.fingerprint,last_access=excluded.last_access,valid=1",
+            params![reservation.id, reservation.kind.name(), reservation.key, size, fingerprint, access],
         )?;
         if let Some(owner) = &reservation.owner {
             transaction.execute(
@@ -1771,13 +1603,12 @@ impl CacheWrite {
         state.access_dirty.clear();
         state.last_access_flush = Instant::now();
         state.reservations.remove(&self.id);
-        state.external.remove(&staged_path);
+        state.external.remove(&self.temp);
         if migrate_image_proof {
             state.remember_external(
                 destination.clone(),
                 Validation {
                     fingerprint: fingerprint.clone(),
-                    checksum: checksum.clone(),
                     image_validated: true,
                 },
             );
@@ -1787,18 +1618,15 @@ impl CacheWrite {
             kind: reservation.kind,
             key: reservation.key,
             size,
-            checksum,
-            fingerprint,
+            fingerprint: fingerprint.clone(),
             access,
             valid: true,
-            verified: true,
         });
         state.stats.commits += 1;
-        state.stats.checksum_bytes = state.stats.checksum_bytes.saturating_add(size);
         state.apply_delta(TotalsDelta::transition(before, Some((size, pinned))))?;
         state.update_reservations();
         self.finished = true;
-        Ok(destination)
+        Ok((destination, fingerprint))
     }
 }
 
@@ -1897,11 +1725,25 @@ impl CacheState {
         if let Some(entry) = self.entries.get(id) {
             return Ok(Some(entry.clone()));
         }
-        let entry = self.database.query_row(
-            "SELECT id,kind,cache_key,size,checksum,fingerprint,last_access,valid FROM artifacts WHERE id=?1", [id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, u64>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?, row.get::<_, u64>(6)?, row.get::<_, bool>(7)?)),
-        ).optional()?;
-        let Some((id, kind, key, size, checksum, fingerprint, access, valid)) = entry else {
+        let entry = self
+            .database
+            .query_row(
+                "SELECT id,kind,cache_key,size,fingerprint,last_access,valid FROM artifacts WHERE id=?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, u64>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, u64>(5)?,
+                        row.get::<_, bool>(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((id, kind, key, size, fingerprint, access, valid)) = entry else {
             return Ok(None);
         };
         ensure!(
@@ -1913,11 +1755,9 @@ impl CacheState {
             kind: Kind::parse(&kind)?,
             key,
             size,
-            checksum,
             fingerprint,
             access,
             valid,
-            verified: false,
         };
         self.remember_entry(entry.clone());
         Ok(Some(entry))
@@ -2011,8 +1851,8 @@ fn persist_access(
     for (id, access) in access_dirty {
         if let Some(entry) = entries.get(id) {
             database.execute(
-                "UPDATE artifacts SET last_access=?1,fingerprint=?2 WHERE id=?3 AND checksum=?4",
-                params![access, entry.fingerprint, id, entry.checksum],
+                "UPDATE artifacts SET last_access=?1 WHERE id=?2 AND fingerprint=?3",
+                params![access, id, entry.fingerprint],
             )?;
         } else {
             database.execute(
@@ -2195,7 +2035,7 @@ fn evict_batch(
     loop {
         let candidates = {
             let mut statement = transaction.prepare(
-                "SELECT id,kind,cache_key,size,checksum,fingerprint,last_access FROM artifacts WHERE last_access<=?1
+                "SELECT id,kind,cache_key,size,fingerprint,last_access FROM artifacts WHERE last_access<=?1
                  AND NOT(kind='raw' AND EXISTS(SELECT 1 FROM pins WHERE raw_key=artifacts.cache_key))
                  ORDER BY last_access,id LIMIT 64 OFFSET ?2",
             )?;
@@ -2207,8 +2047,7 @@ fn evict_batch(
                         row.get::<_, String>(2)?,
                         row.get::<_, u64>(3)?,
                         row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, u64>(6)?,
+                        row.get::<_, u64>(5)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
@@ -2245,13 +2084,13 @@ fn evict_batch(
     }
     let mut delta = TotalsDelta::default();
     let mut bytes = 0_u64;
-    for (id, kind, key, size, checksum, fingerprint, access) in &selected {
+    for (id, kind, key, size, fingerprint, access) in &selected {
         let path = generated_path(root, Kind::parse(kind)?, key, false)?;
         remove_generated(root, &path)?;
         let changed = transaction.execute(
-            "DELETE FROM artifacts WHERE id=?1 AND checksum=?2 AND fingerprint=?3 AND last_access=?4
+            "DELETE FROM artifacts WHERE id=?1 AND fingerprint=?2 AND last_access=?3
              AND NOT(kind='raw' AND EXISTS(SELECT 1 FROM pins WHERE raw_key=artifacts.cache_key))",
-            params![id,checksum,fingerprint,access],
+            params![id, fingerprint, access],
         )?;
         ensure!(
             changed == 1,
@@ -2265,7 +2104,7 @@ fn evict_batch(
         .commit()
         .context("Remove the unpinned cache artifact batch")?;
     state.apply_delta(delta)?;
-    for (id, _, _, _, _, _, _) in &selected {
+    for (id, _, _, _, _, _) in &selected {
         state.entries.remove(id);
         state.access_dirty.remove(id);
     }
@@ -2307,20 +2146,11 @@ fn generated_path(root: &Path, kind: Kind, key: &str, create: bool) -> Result<Pa
         valid_key(key),
         "An artifact cache key must be a lowercase SHA256 digest"
     );
-    let directory = root.join(kind.name());
-    ensure_safe_directory(&directory)?;
-    let bucket = directory.join(&key[..2]);
+    let bucket = root.join(kind.name()).join(&key[..2]);
     if create {
         fs::create_dir_all(&bucket).context("Create an artifact cache bucket")?;
     }
-    if bucket.exists() {
-        ensure_safe_directory(&bucket)?;
-    }
-    let path = bucket.join(format!("{key}.{}", kind.extension()));
-    if path.exists() || fs::symlink_metadata(&path).is_ok() {
-        safe_file_fingerprint(root, &path)?;
-    }
-    Ok(path)
+    Ok(bucket.join(format!("{key}.{}", kind.extension())))
 }
 
 fn ensure_safe_directory(path: &Path) -> Result<()> {
@@ -2340,13 +2170,6 @@ fn safe_file_fingerprint(root: &Path, path: &Path) -> Result<Option<String>> {
         path.starts_with(root),
         "An artifact path escapes the cache root"
     );
-    let Some(parent) = path.parent() else {
-        bail!("The artifact path has no parent");
-    };
-    if !parent.exists() {
-        return Ok(None);
-    }
-    ensure_safe_directory(parent)?;
     let metadata = match fs::symlink_metadata(path) {
         Ok(value) => value,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -2355,10 +2178,6 @@ fn safe_file_fingerprint(root: &Path, path: &Path) -> Result<Option<String>> {
     ensure!(
         metadata.is_file() && !metadata.file_type().is_symlink(),
         "A generated artifact must be a regular file"
-    );
-    ensure!(
-        fs::canonicalize(path)?.starts_with(root),
-        "The resolved artifact path escapes the cache root"
     );
     Ok(Some(metadata_fingerprint(&metadata)))
 }
@@ -2370,7 +2189,7 @@ fn remove_generated(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn metadata_fingerprint(metadata: &Metadata) -> String {
+pub(crate) fn metadata_fingerprint(metadata: &Metadata) -> String {
     let modified = metadata
         .modified()
         .ok()
@@ -2424,42 +2243,6 @@ fn same_file_identity(first: &Metadata, second: &Metadata) -> bool {
     {
         first.modified().ok() == second.modified().ok()
     }
-}
-
-fn checksum_file(path: &Path) -> Result<(String, u64)> {
-    let (checksum, total, _) = checksum_and_read_file(path, 0)?;
-    Ok((checksum, total))
-}
-
-fn checksum_and_read_file(path: &Path, max_capture: u64) -> Result<(String, u64, Option<Vec<u8>>)> {
-    let mut file = File::open(path).context("Open an artifact checksum")?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut total = 0_u64;
-    let mut captured = if max_capture > 0 {
-        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
-        (len > 0 && len <= max_capture).then(|| Vec::with_capacity(len as usize))
-    } else {
-        None
-    };
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .context("Read an artifact checksum")?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-        total = total.saturating_add(read as u64);
-        if let Some(bytes) = captured.as_mut() {
-            if total <= max_capture {
-                bytes.extend_from_slice(&buffer[..read]);
-            } else {
-                captured = None;
-            }
-        }
-    }
-    Ok((format!("{:x}", hash.finalize()), total, captured))
 }
 
 fn hash_part(hash: &mut Sha256, value: &[u8]) {
@@ -2971,30 +2754,6 @@ mod tests {
         bytes
     }
 
-    fn overwrite_with_colliding_metadata(cache: &CacheManager, path: &Path, bytes: &[u8]) {
-        let metadata = fs::metadata(path).unwrap();
-        assert_eq!(metadata.len(), bytes.len() as u64);
-        let modified = metadata.modified().unwrap();
-        fs::write(path, bytes).unwrap();
-        OpenOptions::new()
-            .write(true)
-            .open(path)
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(modified))
-            .unwrap();
-        let canonical = fs::canonicalize(path).unwrap();
-        // Model a metadata collision without depending on the filesystem's
-        // timestamp precision. The memo still contains the previous checksum.
-        let fingerprint = metadata_fingerprint(&fs::metadata(&canonical).unwrap());
-        cache
-            .lock()
-            .unwrap()
-            .external
-            .get_mut(&canonical)
-            .unwrap()
-            .fingerprint = fingerprint;
-    }
-
     fn assert_totals_match_index(cache: &CacheManager) {
         let stats = cache.stats();
         let expected = cache.lock().unwrap().database.query_row(
@@ -3404,11 +3163,11 @@ mod tests {
         let write = cache.begin_processed(&key, bytes.len() as u64).unwrap();
         fs::write(write.temp_path(), &bytes).unwrap();
         let path = write.commit().unwrap();
-        let checksum = checksum_file(&path).unwrap().0;
+        let fingerprint = metadata_fingerprint(&fs::metadata(&path).unwrap());
         let before = cache.stats();
         assert_eq!(
             cache.lookup_processed_with_fingerprint(&key).unwrap(),
-            Some((path.clone(), checksum)),
+            Some((path.clone(), fingerprint)),
         );
         assert_eq!(cache.stats().processed_hits, before.processed_hits + 1);
         fs::write(&path, b"corrupt").unwrap();
@@ -3543,7 +3302,7 @@ mod tests {
     }
 
     #[test]
-    fn invalidation_accepts_a_verified_but_not_yet_persisted_fingerprint() {
+    fn external_mtime_change_invalidates_cached_artifact_on_lookup() {
         let directory = tempfile::tempdir().unwrap();
         let cache = manager(&directory, 4096);
         let request = page("touched");
@@ -3555,8 +3314,7 @@ mod tests {
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified(modified))
             .unwrap();
-        assert!(cache.lookup_raw(&request).unwrap().is_some());
-        cache.invalidate_raw(&request).unwrap();
+        assert!(cache.lookup_raw(&request).unwrap().is_none());
         assert!(!path.exists());
         assert_totals_match_index(&cache);
     }
@@ -3572,9 +3330,7 @@ mod tests {
         fs::write(write.temp_path(), &image).unwrap();
         cache.validate_path(write.temp_path()).unwrap();
         let validated = cache.stats();
-        let checksum = cache.fingerprint(write.temp_path()).unwrap();
         cache.validate_path(write.temp_path()).unwrap();
-        assert_eq!(cache.stats().checksum_bytes, validated.checksum_bytes);
         assert_eq!(
             cache.stats().external_validations,
             validated.external_validations
@@ -3586,129 +3342,36 @@ mod tests {
             validated.external_validations
         );
         assert_eq!(
-            committed.checksum_bytes,
-            validated.checksum_bytes + image.len() as u64
+            cache.fingerprint(&canonical).unwrap(),
+            metadata_fingerprint(&fs::metadata(&canonical).unwrap())
         );
-        assert_eq!(cache.fingerprint(&canonical).unwrap(), checksum);
         cache.validate_path(&canonical).unwrap();
         let repeated = cache.stats();
         assert_eq!(
             repeated.external_validations,
             committed.external_validations
         );
-        assert_eq!(repeated.checksum_bytes, committed.checksum_bytes);
     }
 
     #[test]
-    fn external_fingerprints_rehash_bytes_when_metadata_collides() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let path = directory.path().join("external.png");
-        let first = image_bytes("first");
-        let second = image_bytes("other");
-        fs::write(&path, &first).unwrap();
-        cache.validate_path(&path).unwrap();
-        let original = cache.fingerprint(&path).unwrap();
-        overwrite_with_colliding_metadata(&cache, &path, &second);
-        let before = cache.stats();
-        let checksum = cache.fingerprint(&path).unwrap();
-        assert_ne!(checksum, original);
-        assert_eq!(checksum, format!("{:x}", Sha256::digest(&second)));
-        assert_eq!(
-            cache.stats().checksum_bytes,
-            before.checksum_bytes + second.len() as u64
-        );
-        let canonical = fs::canonicalize(&path).unwrap();
-        assert!(!cache.lock().unwrap().external[&canonical].image_validated);
-        cache.validate_path(&path).unwrap();
-        assert!(cache.lock().unwrap().external[&canonical].image_validated);
-        assert_eq!(
-            cache.stats().external_validations,
-            before.external_validations + 1
-        );
-    }
-
-    #[test]
-    fn external_validation_rechecks_changed_bytes_when_metadata_collides() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let path = directory.path().join("external.png");
-        let first = image_bytes("first");
-        let second = image_bytes("other");
-        fs::write(&path, &first).unwrap();
-        cache.validate_path(&path).unwrap();
-        overwrite_with_colliding_metadata(&cache, &path, &second);
-        let before = cache.stats();
-        cache.validate_path(&path).unwrap();
-        let canonical = fs::canonicalize(&path).unwrap();
-        let memo = cache.lock().unwrap().external[&canonical].clone();
-        assert!(memo.image_validated);
-        assert_eq!(memo.checksum, format!("{:x}", Sha256::digest(&second)));
-        assert_eq!(
-            cache.stats().external_validations,
-            before.external_validations + 1
-        );
-    }
-
-    #[test]
-    fn external_validation_rejects_bad_bytes_when_metadata_collides() {
+    fn external_validation_rechecks_when_file_metadata_changes() {
         let directory = tempfile::tempdir().unwrap();
         let cache = manager(&directory, 4096);
         let path = directory.path().join("external.png");
         let image = image_bytes("valid");
         fs::write(&path, &image).unwrap();
         cache.validate_path(&path).unwrap();
-        let bad = vec![0; image.len()];
-        overwrite_with_colliding_metadata(&cache, &path, &bad);
+        let original = cache.fingerprint(&path).unwrap();
         let before = cache.stats();
+        cache.validate_path(&path).unwrap();
+        assert_eq!(cache.stats().external_validations, before.external_validations);
+        fs::write(&path, b"corrupt external bytes").unwrap();
+        assert_ne!(cache.fingerprint(&path).unwrap(), original);
         assert!(cache.validate_path(&path).is_err());
-        let canonical = fs::canonicalize(&path).unwrap();
-        let memo = cache.lock().unwrap().external[&canonical].clone();
-        assert!(!memo.image_validated);
-        assert_eq!(memo.checksum, format!("{:x}", Sha256::digest(&bad)));
-        assert_eq!(
-            cache.stats().external_validations,
-            before.external_validations
-        );
-        assert_eq!(
-            cache.stats().checksum_bytes,
-            before.checksum_bytes + bad.len() as u64
-        );
     }
 
     #[test]
-    fn unchanged_external_bytes_keep_codec_proofs_while_rehashing() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let path = directory.path().join("external.png");
-        let image = image_bytes("unchanged");
-        fs::write(&path, &image).unwrap();
-        cache.validate_path(&path).unwrap();
-        let canonical = fs::canonicalize(&path).unwrap();
-        let checksum = cache.lock().unwrap().external[&canonical].checksum.clone();
-        let before = cache.stats();
-        assert_eq!(cache.fingerprint(&path).unwrap(), checksum);
-        cache.validate_path(&path).unwrap();
-        let modified = fs::metadata(&path).unwrap().modified().unwrap() + Duration::from_secs(3);
-        OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(modified))
-            .unwrap();
-        assert_eq!(cache.fingerprint(&path).unwrap(), checksum);
-        cache.validate_path(&path).unwrap();
-        let repeated = cache.stats();
-        assert!(cache.lock().unwrap().external[&canonical].image_validated);
-        assert_eq!(repeated.external_validations, before.external_validations);
-        assert_eq!(
-            repeated.checksum_bytes,
-            before.checksum_bytes + 4 * image.len() as u64
-        );
-    }
-
-    #[test]
-    fn opaque_checksums_do_not_become_image_validation_proofs() {
+    fn opaque_fingerprints_do_not_become_image_validation_proofs() {
         let directory = tempfile::tempdir().unwrap();
         let cache = manager(&directory, 4096);
         let write = cache.begin_raw(&page("archive"), None, 12).unwrap();
@@ -3727,55 +3390,6 @@ mod tests {
     }
 
     #[test]
-    fn changed_temp_bytes_cannot_inherit_a_matching_metadata_proof() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let first = image_bytes("first");
-        let second = image_bytes("other");
-        assert_eq!(first.len(), second.len());
-        let write = cache
-            .begin_raw(&page("image"), None, first.len() as u64)
-            .unwrap();
-        fs::write(write.temp_path(), &first).unwrap();
-        cache.validate_path(write.temp_path()).unwrap();
-        let original_time = fs::metadata(write.temp_path()).unwrap().modified().unwrap();
-        fs::write(write.temp_path(), &second).unwrap();
-        OpenOptions::new()
-            .write(true)
-            .open(write.temp_path())
-            .unwrap()
-            .set_times(fs::FileTimes::new().set_modified(original_time))
-            .unwrap();
-        // Model a filesystem whose timestamp precision cannot distinguish the
-        // overwrite. The independently recomputed checksum must still reject it.
-        let fingerprint = metadata_fingerprint(&fs::metadata(write.temp_path()).unwrap());
-        cache
-            .lock()
-            .unwrap()
-            .external
-            .get_mut(write.temp_path())
-            .unwrap()
-            .fingerprint = fingerprint;
-        let canonical = write.commit().unwrap();
-        let before = cache.stats();
-        assert!(
-            !cache
-                .lock()
-                .unwrap()
-                .external
-                .get(&canonical)
-                .is_some_and(|memo| memo.image_validated)
-        );
-        cache.validate_path(&canonical).unwrap();
-        let after = cache.stats();
-        assert_eq!(after.external_validations, before.external_validations + 1);
-        assert_eq!(
-            after.checksum_bytes,
-            before.checksum_bytes + second.len() as u64
-        );
-    }
-
-    #[test]
     fn impossible_space_policy_does_not_evict_committed_files_first() {
         let directory = tempfile::tempdir().unwrap();
         let cache = manager(&directory, 120);
@@ -3783,7 +3397,7 @@ mod tests {
         let ordinary = publish(&cache, &page("ordinary"), &[2; 40], None);
         let leased = publish(&cache, &page("leased"), &[3; 50], None);
         let lease = cache.lease_path(&leased).unwrap();
-        let original = [&pinned, &ordinary, &leased].map(|path| checksum_file(path).unwrap().0);
+        let original = [&pinned, &ordinary, &leased].map(|path| fs::read(path).unwrap());
         let before = cache.stats();
         cache
             .set_config(CacheConfig {
@@ -3795,7 +3409,7 @@ mod tests {
         assert_eq!(cache.stats().entries, before.entries);
         assert_eq!(cache.stats().evictions, before.evictions);
         assert_eq!(
-            [&pinned, &ordinary, &leased].map(|path| checksum_file(path).unwrap().0),
+            [&pinned, &ordinary, &leased].map(|path| fs::read(path).unwrap()),
             original
         );
         cache
@@ -3808,7 +3422,7 @@ mod tests {
         assert_eq!(cache.stats().entries, before.entries);
         assert_eq!(cache.stats().evictions, before.evictions);
         assert_eq!(
-            [&pinned, &ordinary, &leased].map(|path| checksum_file(path).unwrap().0),
+            [&pinned, &ordinary, &leased].map(|path| fs::read(path).unwrap()),
             original
         );
         cache

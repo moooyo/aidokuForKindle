@@ -35,7 +35,6 @@
 #define ENTRY_CLIENT_ENV "AIDOKU_ENTRY_CATALOG_CLIENT"
 #define ENTRY_CLIENT_IDENTITY_ENV "AIDOKU_ENTRY_CATALOG_CLIENT_IDENTITY"
 #define ENTRY_NOTIFY_HELPER_ENV "AIDOKU_CATALOG_NOTIFY_HELPER"
-#define ENTRY_NOTIFY_HASH_ENV "AIDOKU_CATALOG_NOTIFY_SHA256"
 static inline void entry_identity(const struct stat *status, char output[192]) {
     snprintf(output,192,"%llu:%llu:%llu:%lld:%ld:%lld:%ld",
              (unsigned long long)status->st_dev,(unsigned long long)status->st_ino,

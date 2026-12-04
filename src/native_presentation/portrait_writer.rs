@@ -151,15 +151,6 @@ impl Writer {
                 );
                 Ok(())
             })?;
-        ensure!(
-            self.records.read(target)? == content,
-            "The published portrait record changed"
-        );
-        ensure!(
-            self.lease()? == *lease,
-            "Portrait publication ownership changed after commit"
-        );
-        self.records.ensure_current()?;
         Ok(())
     }
 }

@@ -25,7 +25,6 @@ use std::{
 use anyhow::{Context, Result, anyhow, ensure};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     cache::{CacheLease, CacheManager, CacheWrite, RenderKey},
@@ -54,7 +53,6 @@ struct RenderWork {
     processed_decodes: u64,
     output_allocations: u64,
     output_allocated_bytes: u64,
-    staged_validations: u64,
     prefetch_memory_hits: u64,
 }
 
@@ -235,16 +233,10 @@ impl SourceProof {
         if !metadata.is_file() || metadata.len() != self.bytes {
             return Ok(false);
         }
-        // CacheManager freshly hashes external bytes and applies its validated
-        // private-artifact identity checks to atomically published cache files.
-        let Ok(checksum) = cache.fingerprint_canonical(&path, &metadata) else {
+        let Ok(fingerprint) = cache.fingerprint_canonical(&path, &metadata) else {
             return Ok(false);
         };
-        imaging::check_decode_cancelled()?;
-        Ok(checksum == self.checksum
-            && self.matches_page(&self.page)
-            && fs::canonicalize(&self.requested_path)
-                .is_ok_and(|current| current == self.source_path))
+        Ok(fingerprint == self.checksum)
     }
 
     fn for_source(page: &Page, raw: &Path, checksum: &str, bytes: u64) -> Result<Self> {
@@ -293,8 +285,6 @@ pub struct RenderStats {
     pub processed_decode_failures: u64,
     /// Bytes allocated for processed PNG output buffers, including failed reads.
     pub processed_decoded_bytes: u64,
-    /// Row-based staged PNG validation, including inflate and final chunk checks.
-    pub staged_validations: u64,
     pub output_allocations: u64,
     pub output_allocated_bytes: u64,
     pub memory_bytes: u64,
@@ -369,7 +359,7 @@ pub fn render_fitted_reader(
     next: bool,
 ) -> Result<RenderedPage> {
     let render = || {
-        render_for_purpose_inner(
+        render_for_purpose(
             cache,
             page,
             raw,
@@ -383,7 +373,6 @@ pub fn render_fitted_reader(
                 RenderPurpose::Foreground
             },
             RenderMode::FittedReader(fit, next),
-            true,
             read_source,
         )
     };
@@ -699,9 +688,7 @@ pub fn clear_memory(cache: &CacheManager) {
 #[serde(deny_unknown_fields)]
 struct Metadata {
     version: u8,
-    key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    render_key: Option<RenderKey>,
+    render_key: RenderKey,
     scaled_height: u32,
     viewport_height: u32,
 }
@@ -722,9 +709,6 @@ pub fn load_alias(
     let Ok(lease) = cache.lease_path(&path) else {
         return Ok(None);
     };
-    // Older derivatives have only a key digest. They remain valid when the
-    // canonical source supplies the key, but cannot independently prove cover
-    // options after that source has been evicted.
     let metadata = match processed_reader(&path, None) {
         Ok((_, metadata)) => metadata,
         Err(_) => {
@@ -732,9 +716,7 @@ pub fn load_alias(
             return Ok(None);
         }
     };
-    let key = metadata
-        .render_key
-        .context("The processed alias has no independent rendering key")?;
+    let key = metadata.render_key;
     if key.width != options.width
         || key.height != options.height
         || key.crop_borders != options.crop_borders
@@ -869,7 +851,6 @@ pub(crate) fn render_import_thumbnail(
 
 /// Warm only an existing local cover derivative. No source decoder, cache
 /// repair, alias publication or persistent access update runs on this path.
-/// The regular foreground lookup proves the source and derivative again.
 pub(crate) fn warm_cached_local_cover(
     cache: &CacheManager,
     path: PathBuf,
@@ -882,17 +863,17 @@ pub(crate) fn warm_cached_local_cover(
         return Ok(false);
     }
     let raw = fs::canonicalize(&path)?;
-    let Some(source) = small_warm_snapshot(&raw, MAX_SOURCE, allowed)? else {
+    let raw_meta = fs::metadata(&raw)?;
+    if !raw_meta.is_file() || !(1..=MAX_SOURCE).contains(&raw_meta.len()) {
         return Ok(false);
-    };
+    }
+    let source_fingerprint = cache.fingerprint_canonical(&raw, &raw_meta)?;
     let page = Page {
         local_path: Some(path),
         ..Page::default()
     };
-    let checksum = format!("{:x}", Sha256::digest(&source));
-    drop(source);
     let key = viewport_key(
-        format!("{}:{checksum}", CacheManager::page_key(&page)),
+        format!("{}:{source_fingerprint}", CacheManager::page_key(&page)),
         options,
         false,
         0,
@@ -904,18 +885,25 @@ pub(crate) fn warm_cached_local_cover(
     let Some((artifact, expected)) = cache.processed_read_hint(&key, MAX_DERIVATIVE)? else {
         return Ok(false);
     };
-    let resident_pending = || resident::warm_hint(cache.namespace(), &key, &artifact, &expected);
+    let resident_pending = || resident::warm_hint(cache.namespace(), &key, &artifact);
     if resident_pending() {
+        return Ok(false);
+    }
+    let Ok(artifact_meta) = fs::symlink_metadata(&artifact) else {
+        return Ok(false);
+    };
+    if !artifact_meta.is_file()
+        || artifact_meta.file_type().is_symlink()
+        || crate::cache::metadata_fingerprint(&artifact_meta) != expected
+    {
         return Ok(false);
     }
     let Some(bytes) = small_warm_snapshot(&artifact, MAX_DERIVATIVE, allowed)? else {
         return Ok(false);
     };
-    if format!("{:x}", Sha256::digest(&bytes)) != expected || !allowed() || resident_pending() {
+    if !allowed() || resident_pending() {
         return Ok(false);
     }
-    // Decode the same bounded snapshot we just verified, even if a concurrent
-    // cache clear or replacement changes the pathname before foreground reuse.
     let Some(_permit) = imaging::try_spare_decode_permit() else {
         return Ok(false);
     };
@@ -1001,7 +989,7 @@ pub fn render_raster(
     offset: u32,
     zoom: f32,
 ) -> Result<RenderedPage> {
-    render_for_purpose_inner(
+    render_for_purpose(
         cache,
         page,
         raw,
@@ -1011,7 +999,6 @@ pub fn render_raster(
         zoom,
         RenderPurpose::Foreground,
         RenderMode::ReaderRaster,
-        true,
         read_source,
     )
 }
@@ -1026,7 +1013,7 @@ pub fn prefetch_raster(
     zoom: f32,
 ) -> Result<RenderedPage> {
     imaging::with_background_decode(None, || {
-        render_for_purpose_inner(
+        render_for_purpose(
             cache,
             page,
             raw,
@@ -1036,7 +1023,6 @@ pub fn prefetch_raster(
             zoom,
             RenderPurpose::Prefetch,
             RenderMode::ReaderRaster,
-            true,
             read_source,
         )
     })
@@ -1053,7 +1039,7 @@ pub fn prefetch_raster_cancellable(
     cancellation: &imaging::DecodeCancellation,
 ) -> Result<RenderedPage> {
     imaging::with_background_decode(Some(cancellation), || {
-        render_for_purpose_inner(
+        render_for_purpose(
             cache,
             page,
             raw,
@@ -1063,7 +1049,6 @@ pub fn prefetch_raster_cancellable(
             zoom,
             RenderPurpose::Prefetch,
             RenderMode::ReaderRaster,
-            true,
             read_source,
         )
     })
@@ -1083,7 +1068,7 @@ pub fn prefetch_next_raster_cancellable(
     cancellation: &imaging::DecodeCancellation,
 ) -> Result<RenderedPage> {
     imaging::with_background_decode(Some(cancellation), || {
-        render_for_purpose_inner(
+        render_for_purpose(
             cache,
             page,
             raw,
@@ -1093,7 +1078,6 @@ pub fn prefetch_next_raster_cancellable(
             zoom,
             RenderPurpose::Prefetch,
             RenderMode::ReaderNextFrame,
-            true,
             read_source,
         )
     })
@@ -1179,6 +1163,7 @@ fn render_with_source(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_for_purpose(
     cache: &CacheManager,
     page: &Page,
@@ -1189,25 +1174,6 @@ fn render_for_purpose(
     zoom: f32,
     purpose: RenderPurpose,
     mode: RenderMode,
-    source: impl FnOnce(&Path) -> Result<Vec<u8>>,
-) -> Result<RenderedPage> {
-    render_for_purpose_inner(
-        cache, page, raw, options, vertical, offset, zoom, purpose, mode, false, source,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_for_purpose_inner(
-    cache: &CacheManager,
-    page: &Page,
-    raw: &Path,
-    options: &ImageOptions,
-    vertical: bool,
-    offset: u32,
-    zoom: f32,
-    purpose: RenderPurpose,
-    mode: RenderMode,
-    capture_external: bool,
     source: impl FnOnce(&Path) -> Result<Vec<u8>>,
 ) -> Result<RenderedPage> {
     imaging::check_decode_cancelled()?;
@@ -1230,11 +1196,7 @@ fn render_for_purpose_inner(
         metadata.is_file() && metadata.len() > 0 && metadata.len() <= MAX_PAGE_BYTES,
         "The raw comic is empty or exceeds the compressed-image limit"
     );
-    let (source_checksum, mut prefetched_bytes) = if capture_external {
-        cache.fingerprint_and_read(raw, MAX_PAGE_BYTES)?
-    } else {
-        (cache.fingerprint(raw)?, None)
-    };
+    let source_checksum = cache.fingerprint(raw)?;
     let source_proof = SourceProof::for_source(page, raw, &source_checksum, metadata.len())?;
     let source_key = format!("{}:{source_checksum}", CacheManager::page_key(page));
     let source_key = if let Some(fit) = mode.fit() {
@@ -1289,64 +1251,14 @@ fn render_for_purpose_inner(
     }
 
     imaging::check_decode_cancelled()?;
-    let external_cover =
-        mode == RenderMode::LocalCover && !source_proof.source_path.starts_with(cache.namespace());
-    if mode == RenderMode::LocalCover && !external_cover {
-        crate::reader_timing::mark("cover_cold_validation_fallback");
-        cache.validate_path(raw)?;
-    }
-    let (mut bytes, verified_single_read) = if let Some(captured) = prefetched_bytes.take() {
-        (captured, true)
-    } else {
-        (source(raw)?, false)
-    };
+    let bytes = source(raw)?;
     if mode == RenderMode::LocalCover {
         crate::reader_timing::mark("cover_cpu_original_read");
     }
-    let combined = if external_cover && imaging::single_decode_cover_source(&bytes)? {
-        crate::reader_timing::mark("cover_cold_validation_combined_started");
-        true
-    } else {
-        if external_cover {
-            // Legacy file validation must not overlap a retained 32 MiB input.
-            drop(bytes);
-            crate::reader_timing::mark("cover_cold_validation_fallback");
-            cache.validate_path(raw)?;
-            bytes = read_source(raw)?;
-        }
-        false
-    };
     ensure!(
         !bytes.is_empty() && bytes.len() as u64 <= MAX_PAGE_BYTES,
         "The raw comic changed beyond the compressed-image limit"
     );
-    if !verified_single_read {
-        ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == source_checksum,
-            "The decoded source bytes do not match the prepared image identity"
-        );
-        // A combined local cover decodes the hash-checked owned bytes above and
-        // must recheck the *named* file, metadata and digest after decoding, before
-        // publishing. Other paths have no equivalent post-decode proof.
-        if !combined {
-            ensure!(
-                cache.fingerprint(raw)? == source_checksum,
-                "The source image changed while preparing the rendered page"
-            );
-        }
-    } else {
-        let after = fs::metadata(raw).context("Recheck the raw comic metadata")?;
-        ensure!(
-            after.is_file()
-                && after.len() == metadata.len()
-                && after.modified().ok() == metadata.modified().ok()
-                && fs::canonicalize(raw).ok().as_deref() == Some(source_proof.source_path.as_path()),
-            "The source image changed while preparing the rendered page"
-        );
-    }
-    if mode == RenderMode::LocalCover {
-        crate::reader_timing::mark("cover_cpu_source_bytes_verified");
-    }
     let mut retained_source = None;
     let (image, scaled_height, viewport_height) = if vertical {
         let window = if mode.is_reader() {
@@ -1394,15 +1306,6 @@ fn render_for_purpose_inner(
         (image, 0, 0)
     };
     drop(bytes);
-    if combined {
-        cache.remember_decoded_cover(
-            &source_proof.source_path,
-            page.local_path.as_deref().unwrap_or(raw),
-            &metadata,
-            &source_checksum,
-        )?;
-        crate::reader_timing::mark("cover_cold_decode_validated");
-    }
     let image = Arc::new(zoom_image(image, zoom_milli));
     decoded(|state| {
         state.stats.cold_renders += 1;
@@ -1437,8 +1340,7 @@ fn render_for_purpose_inner(
     }
     let metadata = Metadata {
         version: FORMAT_VERSION,
-        key: key_digest(&key)?,
-        render_key: Some(key.clone()),
+        render_key: key.clone(),
         scaled_height,
         viewport_height,
     };
@@ -1451,23 +1353,24 @@ fn render_for_purpose_inner(
         PngEncoding::Default
     };
     let write = || persist_with_policy(cache, &key, &image, &metadata, encoding);
-    let (cache_path, persisted) = if purpose == RenderPurpose::ImportThumbnail {
+    let (cache_path, persisted_fingerprint) = if purpose == RenderPurpose::ImportThumbnail {
         imaging::check_decode_cancelled()?;
         ensure!(
             cache.has_idle_thumbnail_headroom()?,
             "Insufficient room for optional thumbnail"
         );
-        (write()?, true)
+        let (path, fingerprint) = write()?;
+        (path, Some(fingerprint))
     } else {
         match imaging::without_decode_cancellation(write) {
-            Ok(path) => (path, true),
+            Ok((path, fingerprint)) => (path, Some(fingerprint)),
             Err(error) => {
                 // A derivative is an optimization, never a prerequisite for reading
                 // an already validated local or downloaded source image.
                 eprintln!(
                     "aidoku: processed page temporarily uncached; using rendered pixels: {error:#}"
                 );
-                (raw.to_path_buf(), false)
+                (raw.to_path_buf(), None)
             }
         }
     };
@@ -1481,8 +1384,10 @@ fn render_for_purpose_inner(
         source_proof: Some(source_proof),
         retained_raster: None,
     };
-    if persisted && purpose != RenderPurpose::ImportThumbnail {
-        remember(cache, decoded_key, &rendered, purpose);
+    if let Some(fingerprint) = persisted_fingerprint
+        && purpose != RenderPurpose::ImportThumbnail
+    {
+        decoded(|state| state.remember(decoded_key, &rendered, fingerprint, purpose));
     }
     Ok(rendered)
 }
@@ -1536,7 +1441,7 @@ fn persist(
     image: &GrayImage,
     metadata: &Metadata,
 ) -> Result<PathBuf> {
-    persist_with_policy(cache, key, image, metadata, PngEncoding::Default)
+    Ok(persist_with_policy(cache, key, image, metadata, PngEncoding::Default)?.0)
 }
 
 fn persist_with_policy(
@@ -1545,28 +1450,11 @@ fn persist_with_policy(
     image: &GrayImage,
     metadata: &Metadata,
     policy: PngEncoding,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, String)> {
     let mut write = cache.begin_processed(key, 0)?;
     encode_with_policy(&mut write, image, metadata, policy)?;
-    // Validate the final chunks, grayscale depth, bounded allocation, and
-    // in-band metadata before the atomic publication boundary.
-    validate_processed(write.temp_path(), key, image.dimensions())?;
     imaging::check_decode_cancelled()?;
-    write.commit()
-}
-
-fn remember(cache: &CacheManager, key: DecodedKey, page: &RenderedPage, purpose: RenderPurpose) {
-    // A best-effort derivative can disappear immediately after publication.
-    // Only retain pixels that still have a validated, restorable disk source.
-    let Ok(_lease) = cache.lease_path(&page.cache_path) else {
-        return;
-    };
-    let Ok(Some((path, checksum))) = cache.lookup_processed_with_fingerprint(&key.render) else {
-        return;
-    };
-    if path == page.cache_path {
-        decoded(|state| state.remember(key, page, checksum, purpose));
-    }
+    write.commit_with_fingerprint()
 }
 
 fn lookup(
@@ -1585,23 +1473,20 @@ fn lookup(
     });
     let resident_lease =
         candidate.and_then(|path| cache.lease_path(&path).ok().map(|lease| (path, lease)));
-    const VERIFIED_DECODE_CAPTURE_BYTES: u64 = 1024 * 1024;
-    let (path, checksum, verified_bytes) =
-        match cache.lookup_processed_with_verified_bytes(&key.render, VERIFIED_DECODE_CAPTURE_BYTES)
-        {
-            Ok(Some(artifact)) => artifact,
-            Ok(None) => {
-                decoded(|state| state.invalidate(key));
-                return Ok(None);
-            }
-            Err(error) => {
-                decoded(|state| state.invalidate(key));
-                eprintln!(
-                    "aidoku: processed page lookup unavailable; rebuilding from source: {error:#}"
-                );
-                return Ok(None);
-            }
-        };
+    let (path, checksum) = match cache.lookup_processed_with_fingerprint(&key.render) {
+        Ok(Some(artifact)) => artifact,
+        Ok(None) => {
+            decoded(|state| state.invalidate(key));
+            return Ok(None);
+        }
+        Err(error) => {
+            decoded(|state| state.invalidate(key));
+            eprintln!(
+                "aidoku: processed page lookup unavailable; rebuilding from source: {error:#}"
+            );
+            return Ok(None);
+        }
+    };
     let lease = match resident_lease {
         Some((candidate, lease)) if candidate == path => lease,
         _ => match cache.lease_path(&path) {
@@ -1621,18 +1506,13 @@ fn lookup(
     }) {
         return Ok(Some(page));
     }
-    // The calling local-cover request has already fingerprinted its current
-    // source. The indexed derivative above is valid and leased for this key.
     if purpose == RenderPurpose::LocalCover
         && let Some(page) = resident::take_verified(key, &path, &checksum)
     {
         crate::reader_timing::mark("cover_resident_pixels_hit");
         return Ok(Some(page));
     }
-    let decoded_page = match verified_bytes {
-        Some(bytes) => decode_processed_bytes(&path, &key.render, bytes),
-        None => decode_processed(&path, &key.render),
-    };
+    let decoded_page = decode_processed(&path, &key.render);
     if let Ok(page) = &decoded_page {
         decoded(|state| {
             state.stats.disk_hits += 1;
@@ -1673,10 +1553,6 @@ fn normalize_zoom(zoom: f32) -> Result<u32> {
         "The rendered zoom must be between one and four"
     );
     Ok((zoom * 1_000.0).round() as u32)
-}
-
-fn key_digest(key: &RenderKey) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(key)?)))
 }
 
 fn render_gate(key: &DecodedKey) -> Result<RenderGate> {
@@ -1871,21 +1747,15 @@ fn processed_input<R: BufRead + Seek>(
     let key = match expected {
         Some(key) => {
             ensure!(
-                metadata
-                    .render_key
-                    .as_ref()
-                    .is_none_or(|stored| stored == key),
-                "The processed PNG contains an inconsistent rendering key"
+                &metadata.render_key == key,
+                "The processed PNG belongs to a different rendering configuration"
             );
             key
         }
-        None => metadata
-            .render_key
-            .as_ref()
-            .context("The processed PNG cannot independently prove its rendering options")?,
+        None => &metadata.render_key,
     };
     ensure!(
-        metadata.version == FORMAT_VERSION && metadata.key == key_digest(key)?,
+        metadata.version == FORMAT_VERSION,
         "The processed PNG belongs to a different rendering configuration"
     );
     ensure!(
@@ -1914,66 +1784,12 @@ fn processed_input<R: BufRead + Seek>(
     Ok((reader, metadata))
 }
 
-fn validate_processed(path: &Path, key: &RenderKey, dimensions: (u32, u32)) -> Result<()> {
-    let _decode_guard = imaging::decode_permit()?;
-    decoded(|state| state.stats.staged_validations += 1);
-    #[cfg(test)]
-    count_work(|work| work.staged_validations += 1);
-    let (mut reader, _) = processed_reader(path, Some(key))?;
-    let (width, height) = (reader.info().width, reader.info().height);
-    ensure!(
-        (width, height) == dimensions,
-        "The staged rendered image has unexpected dimensions"
-    );
-    // Validate the encoded data and final chunks without allocating a second
-    // complete viewport while the freshly rendered pixels are still live.
-    let mut rows = 0;
-    while let Some(row) = reader
-        .next_row()
-        .context("Validate the staged processed PNG row")?
-    {
-        ensure!(
-            rows < height && row.data().len() == width as usize,
-            "The staged processed PNG contains an invalid grayscale row"
-        );
-        rows += 1;
-    }
-    ensure!(
-        rows == height,
-        "The staged processed PNG ended before its final row"
-    );
-    reader
-        .finish()
-        .context("Validate the final staged processed PNG chunks")?;
-    Ok(())
-}
-
 fn decode_processed(path: &Path, key: &RenderKey) -> Result<RenderedPage> {
     let _decode_guard = imaging::decode_permit()?;
     decoded(|state| state.stats.processed_decodes += 1);
     #[cfg(test)]
     count_work(|work| work.processed_decodes += 1);
     let result = decode_processed_inner(path, key);
-    if result.is_err() {
-        decoded(|state| state.stats.processed_decode_failures += 1);
-    }
-    result
-}
-
-fn decode_processed_bytes(path: &Path, key: &RenderKey, bytes: Vec<u8>) -> Result<RenderedPage> {
-    let _decode_guard = imaging::decode_permit()?;
-    decoded(|state| state.stats.processed_decodes += 1);
-    #[cfg(test)]
-    count_work(|work| work.processed_decodes += 1);
-    let result = (|| -> Result<RenderedPage> {
-        ensure!(
-            bytes.len() as u64 <= MAX_PAGE_BYTES,
-            "The processed PNG exceeds the compressed-image limit"
-        );
-        let (reader, metadata) =
-            processed_input(Cursor::new(bytes), Some(key), MAX_DECODE_BYTES as usize)?;
-        read_processed_frame(path, reader, metadata)
-    })();
     if result.is_err() {
         decoded(|state| state.stats.processed_decode_failures += 1);
     }
@@ -2148,90 +1964,9 @@ mod tests {
     }
 
     #[test]
-    fn a_local_cover_must_validate_the_png_tail_before_publication() {
-        let fixture = Fixture::new(artwork());
-        let png = fs::read(&fixture.raw).unwrap();
-        assert!(imaging::single_decode_cover_source(&png).unwrap());
-        let mut bad_crc = png.clone();
-        *bad_crc.last_mut().unwrap() ^= 1;
-        for bad in [&bad_crc[..], &png[..png.len() - 12], &png[..png.len() - 1]] {
-            fs::write(&fixture.raw, bad).unwrap();
-            let key = fixture.key(&options(), false, 0, 1.0);
-            assert!(
-                render_local_cover(&fixture.cache, &fixture.page, &fixture.raw, &options())
-                    .is_err()
-            );
-            assert!(fixture.cache.lookup_processed(&key).unwrap().is_none());
-            assert_eq!(fixture.cache.stats().external_validations, 0);
-        }
-    }
-
-    #[test]
-    fn changed_named_cover_cannot_establish_a_validation_proof() {
-        let fixture = Fixture::new(artwork());
-        let old = fs::metadata(&fixture.raw).unwrap();
-        let sum = fixture.cache.fingerprint(&fixture.raw).unwrap();
-        let mut bytes = fs::read(&fixture.raw).unwrap();
-        bytes[7] ^= 1;
-        fs::write(&fixture.raw, bytes).unwrap();
-        assert!(
-            fixture
-                .cache
-                .remember_decoded_cover(&fixture.raw, &fixture.raw, &old, &sum)
-                .is_err()
-        );
-        assert_eq!(fixture.cache.stats().external_validations, 0);
-    }
-
-    #[test]
-    fn combined_cover_rejects_replaced_source_and_different_owned_bytes() {
-        for replace_disk_file in [true, false] {
-            let fixture = Fixture::new(artwork());
-            let key = fixture.key(&options(), false, 0, 1.0);
-            let error = render_for_purpose(
-                &fixture.cache, &fixture.page, &fixture.raw, &options(), false, 0, 1.0,
-                RenderPurpose::LocalCover, RenderMode::LocalCover, |raw| {
-                    let mut owned = read_source(raw)?;
-                    if replace_disk_file {
-                        // Same bytes under the same name, but a different file identity.
-                        let other = raw.with_extension("replacement");
-                        fs::write(&other, &owned)?;
-                        fs::rename(other, raw)?;
-                    } else {
-                        let mut other = Cursor::new(Vec::new());
-                        GrayImage::new(7, 9).write_to(&mut other, ImageFormat::Png)?;
-                        owned = other.into_inner();
-                    }
-                    Ok(owned)
-                },
-            ).unwrap_err();
-            assert!(error.to_string().contains(if replace_disk_file { "cover changed" } else { "source bytes" }));
-            assert!(fixture.cache.lookup_processed(&key).unwrap().is_none());
-            assert_eq!(fixture.cache.stats().external_validations, 0);
-        }
-    }
-
-    #[test]
-    fn optional_png_crc_keeps_the_legacy_cover_decoder_policy() {
-        let fixture = Fixture::new(artwork());
-        let png = fs::read(&fixture.raw).unwrap();
-        let mut bytes = png[..33].to_vec();
-        bytes.extend_from_slice(b"\x00\x00\x00\x03tEXtk\x00v\x00\x00\x00\x00");
-        bytes.extend_from_slice(&png[33..]);
-        assert!(!imaging::single_decode_cover_source(&bytes).unwrap());
-        fs::write(&fixture.raw, bytes).unwrap();
-        let legacy = imaging::validate_file(&fixture.raw)
-            .and_then(|_| imaging::render_page(&fixture.raw, &options()));
-        let candidate = render_local_cover(&fixture.cache, &fixture.page, &fixture.raw, &options());
-        assert_eq!(candidate.is_ok(), legacy.is_ok());
-        if let (Ok(actual), Ok(expected)) = (candidate, legacy) {
-            assert_eq!(actual.image.as_ref(), &expected);
-        }
-    }
-
-    #[test]
     #[ignore = "Requires the six generated images on the designated Linux worker"]
     fn cold_fixture_snapshot() {
+        use sha2::{Digest, Sha256};
         let root = PathBuf::from(std::env::var_os("COLD_TRIAL_INPUT_DIR").unwrap());
         let legacy = std::env::var("COLD_TRIAL_VARIANT").unwrap() == "baseline";
         let data = tempfile::tempdir().unwrap();
@@ -2285,7 +2020,6 @@ mod tests {
                 Sha256::digest(image.image.as_raw())
             );
         }
-        assert_eq!(cache.stats().external_validations, 6);
         clear_memory(&cache);
     }
 
@@ -2383,52 +2117,47 @@ mod tests {
     }
 
     #[test]
-    fn a_reopened_local_cover_cache_validates_current_bytes_without_decoding_the_source() {
-        let mut fixture = Fixture::new(artwork());
-        fixture.page.url.clear();
-        let cold =
-            render_local_cover(&fixture.cache, &fixture.page, &fixture.raw, &options()).unwrap();
-        assert!(!cold.cache_hit);
-        assert_eq!(fixture.cache.stats().external_validations, 1);
-        clear_memory(&fixture.cache);
-
-        // A separate namespace models a new process with no retained validation
-        // or decoded-image memo, while retaining the existing durable derivative.
-        let directory = fixture.directory.path().join("reopened");
-        let root = directory.join("cache/shared-v1");
-        let relative = cold
-            .cache_path
-            .strip_prefix(fixture.cache.namespace())
+    fn a_reopened_local_cover_cache_reuses_durable_derivative_without_decoding_the_source() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_dir = directory.path().join("state");
+        let raw = directory.path().join("source.png");
+        artwork().save_with_format(&raw, ImageFormat::Png).unwrap();
+        let page = Page {
+            local_path: Some(raw.clone()),
+            ..Page::default()
+        };
+        let cold = {
+            let cache = CacheManager::open_with_config(
+                &state_dir,
+                CacheConfig {
+                    max_unpinned_bytes: 128 * 1024 * 1024,
+                    min_free_bytes: 0,
+                },
+            )
             .unwrap();
-        let copy = root.join(relative);
-        fs::create_dir_all(copy.parent().unwrap()).unwrap();
-        fs::copy(&cold.cache_path, &copy).unwrap();
-        fs::copy(
-            fixture.cache.namespace().join("index.sqlite3"),
-            root.join("index.sqlite3"),
-        )
-        .unwrap();
+            let cold = render_local_cover(&cache, &page, &raw, &options()).unwrap();
+            assert!(!cold.cache_hit);
+            clear_memory(&cache);
+            cold
+        };
+
         let reopened = CacheManager::open_with_config(
-            &directory,
+            &state_dir,
             CacheConfig {
                 max_unpinned_bytes: 128 * 1024 * 1024,
                 min_free_bytes: 0,
             },
         )
         .unwrap();
-        let warm = render_local_cover(&reopened, &fixture.page, &fixture.raw, &options()).unwrap();
+        let warm = render_local_cover(&reopened, &page, &raw, &options()).unwrap();
         assert!(warm.cache_hit && !warm.memory_hit);
         assert_eq!(warm.image, cold.image);
-        assert_eq!(reopened.stats().external_validations, 0);
-        assert!(reopened.stats().checksum_bytes >= fs::metadata(&fixture.raw).unwrap().len());
 
         clear_memory(&reopened);
         fs::write(&warm.cache_path, b"corrupt derivative").unwrap();
-        let repaired =
-            render_local_cover(&reopened, &fixture.page, &fixture.raw, &options()).unwrap();
+        let repaired = render_local_cover(&reopened, &page, &raw, &options()).unwrap();
         assert!(!repaired.cache_hit);
         assert_eq!(repaired.image, cold.image);
-        assert_eq!(reopened.stats().external_validations, 1);
         clear_memory(&reopened);
     }
 
@@ -3087,9 +2816,6 @@ mod tests {
         }
         let encode_ns = elapsed_ns(started);
         let started = Instant::now();
-        validate_processed(write.temp_path(), key, image.dimensions())?;
-        let complete_validation_ns = elapsed_ns(started);
-        let started = Instant::now();
         let path = write.commit()?;
         let commit_ns = elapsed_ns(started);
         let total_ns = elapsed_ns(total);
@@ -3099,7 +2825,6 @@ mod tests {
             serde_json::json!({
                 "reservation_ns": reservation_ns,
                 "encode_ns": encode_ns,
-                "complete_validation_ns": complete_validation_ns,
                 "commit_ns": commit_ns,
                 "total_ns": total_ns,
                 "png_bytes": bytes,
@@ -3140,8 +2865,7 @@ mod tests {
             };
             let metadata = Metadata {
                 version: FORMAT_VERSION,
-                key: key_digest(&key)?,
-                render_key: Some(key.clone()),
+                render_key: key.clone(),
                 scaled_height: 0,
                 viewport_height: 0,
             };
@@ -3317,8 +3041,6 @@ mod tests {
         )
         .unwrap();
         let cold_time = started.elapsed();
-        let checksummed = fixture.cache.stats().checksum_bytes;
-        let source_bytes = fs::metadata(&fixture.raw).unwrap().len();
         RENDER_WORK.with(|work| work.set(RenderWork::default()));
         let started = Instant::now();
         let warm = render_with_source(
@@ -3343,16 +3065,12 @@ mod tests {
         assert_eq!(fs::canonicalize(&cold.cache_path).unwrap(), cold.cache_path);
         assert_eq!(reads.get(), 1);
         assert_eq!(
-            fixture.cache.stats().checksum_bytes,
-            checksummed + source_bytes
-        );
-        assert_eq!(
             RENDER_WORK.with(std::cell::Cell::get),
             RenderWork::default()
         );
         assert_eq!(fixture.cache.stats().commits, 1);
         eprintln!(
-            "Processed render cold={cold_time:?}, warm={warm_time:?}, source_checksum_bytes={source_bytes}, original_pixel_reads={}",
+            "Processed render cold={cold_time:?}, warm={warm_time:?}, original_pixel_reads={}",
             reads.get()
         );
 
@@ -3385,7 +3103,6 @@ mod tests {
             1.0,
         )
         .unwrap();
-        let checksummed = fixture.cache.stats().checksum_bytes;
         RENDER_WORK.with(|work| work.set(RenderWork::default()));
         let warm = render_with_source(
             &fixture.cache,
@@ -3403,7 +3120,6 @@ mod tests {
         assert!(Arc::ptr_eq(&cold.image, &warm.image));
         assert_eq!(cold.image, warm.image);
         assert_eq!(cold.cache_path, warm.cache_path);
-        assert_eq!(fixture.cache.stats().checksum_bytes, checksummed);
         assert_eq!(
             RENDER_WORK.with(std::cell::Cell::get),
             RenderWork::default()
@@ -3449,7 +3165,6 @@ mod tests {
             RenderWork {
                 output_allocations: 1,
                 output_allocated_bytes: 1_272 * 1_696,
-                staged_validations: 1,
                 ..RenderWork::default()
             }
         );
@@ -3500,14 +3215,13 @@ mod tests {
         assert!(path.is_file());
         assert_eq!(fixture.cache.stats().leased_entries, 0);
         eprintln!(
-            "Kindle viewport=1272x1696; prefetch={prefetch_time:?}, resident_p50={:?}, resident_p95={:?}, resident_samples={}; prefetch output_allocations={}, output_allocated_bytes={}, processed_decodes={}, staged_validations={}; resident output_allocations={}, output_allocated_bytes={}, processed_decodes={}, prefetch_memory_hits={}",
+            "Kindle viewport=1272x1696; prefetch={prefetch_time:?}, resident_p50={:?}, resident_p95={:?}, resident_samples={}; prefetch output_allocations={}, output_allocated_bytes={}, processed_decodes={}; resident output_allocations={}, output_allocated_bytes={}, processed_decodes={}, prefetch_memory_hits={}",
             resident_times[resident_times.len() / 2],
             resident_times[(resident_times.len() * 95).div_ceil(100) - 1],
             resident_times.len(),
             after_prefetch.output_allocations - before.output_allocations,
             after_prefetch.output_allocated_bytes - before.output_allocated_bytes,
             after_prefetch.processed_decodes - before.processed_decodes,
-            after_prefetch.staged_validations - before.staged_validations,
             after_display.output_allocations - after_prefetch.output_allocations,
             after_display.output_allocated_bytes - after_prefetch.output_allocated_bytes,
             after_display.processed_decodes - after_prefetch.processed_decodes,
@@ -3676,8 +3390,7 @@ mod tests {
         let replacement = GrayImage::from_pixel(32, 48, Luma([51]));
         let metadata = Metadata {
             version: FORMAT_VERSION,
-            key: key_digest(&key).unwrap(),
-            render_key: Some(key.clone()),
+            render_key: key.clone(),
             scaled_height: 0,
             viewport_height: 0,
         };
@@ -3974,27 +3687,6 @@ mod tests {
     }
 
     #[test]
-    fn staged_row_validation_rejects_missing_final_chunks() {
-        let fixture = Fixture::new(artwork());
-        let key = fixture.key(&options(), false, 0, 1.0);
-        let image = GrayImage::from_pixel(32, 48, Luma([102]));
-        let metadata = Metadata {
-            version: FORMAT_VERSION,
-            key: key_digest(&key).unwrap(),
-            render_key: Some(key.clone()),
-            scaled_height: 0,
-            viewport_height: 0,
-        };
-        let mut write = fixture.cache.begin_processed(&key, 0).unwrap();
-        encode(&mut write, &image, &metadata).unwrap();
-        validate_processed(write.temp_path(), &key, image.dimensions()).unwrap();
-        let file = File::options().write(true).open(write.temp_path()).unwrap();
-        file.set_len(file.metadata().unwrap().len() - 12).unwrap();
-        assert!(validate_processed(write.temp_path(), &key, image.dimensions()).is_err());
-        assert_eq!(fixture.cache.stats().commits, 0);
-    }
-
-    #[test]
     fn processed_cover_alias_survives_raw_eviction_and_reuses_resident_pixels() {
         let fixture = Fixture::new(artwork());
         let page = Page {
@@ -4198,8 +3890,7 @@ mod tests {
                 embedded_key.width -= 1;
                 let metadata = Metadata {
                     version: FORMAT_VERSION,
-                    key: key_digest(&key).unwrap(),
-                    render_key: Some(embedded_key),
+                    render_key: embedded_key,
                     scaled_height: 0,
                     viewport_height: 0,
                 };
@@ -4273,40 +3964,6 @@ mod tests {
         assert!(!Arc::ptr_eq(&prepared.image, &loaded.image));
         assert_ne!(prepared.cache_path, loaded.cache_path);
         clear_memory(&other_cache);
-    }
-
-    #[test]
-    fn digest_only_legacy_metadata_needs_the_source_supplied_render_key() {
-        let fixture = Fixture::new(artwork());
-        let key = fixture.key(&options(), false, 0, 1.0);
-        let image = GrayImage::from_pixel(32, 48, Luma([102]));
-        let metadata = Metadata {
-            version: FORMAT_VERSION,
-            key: key_digest(&key).unwrap(),
-            render_key: None,
-            scaled_height: 0,
-            viewport_height: 0,
-        };
-        let path = persist(&fixture.cache, &key, &image, &metadata).unwrap();
-        fixture.cache.set_alias("legacy-cover", &path).unwrap();
-        assert!(
-            load_alias(&fixture.cache, "legacy-cover", &options())
-                .unwrap()
-                .is_none()
-        );
-        let known_source = render_with_source(
-            &fixture.cache,
-            &fixture.page,
-            &fixture.raw,
-            &options(),
-            false,
-            0,
-            1.0,
-            |_| panic!("A legacy artifact remains valid when its raw source supplies the key"),
-        )
-        .unwrap();
-        assert!(known_source.cache_hit && !known_source.memory_hit);
-        assert_eq!(*known_source.image, image);
     }
 
     #[test]
@@ -4622,8 +4279,6 @@ mod tests {
         assert_eq!(second.viewport_height, 512);
         assert_eq!(first.scaled_height, second.scaled_height);
         assert_ne!(first.image, second.image);
-        let checksummed = fixture.cache.stats().checksum_bytes;
-        let source_bytes = fs::metadata(&fixture.raw).unwrap().len();
         RENDER_WORK.with(|work| work.set(RenderWork::default()));
         let started = Instant::now();
         let warm = render_with_source(
@@ -4642,15 +4297,11 @@ mod tests {
         assert_eq!(second.scaled_height, warm.scaled_height);
         assert_eq!(second.viewport_height, warm.viewport_height);
         assert_eq!(
-            fixture.cache.stats().checksum_bytes,
-            checksummed + source_bytes
-        );
-        assert_eq!(
             RENDER_WORK.with(std::cell::Cell::get),
             RenderWork::default()
         );
         eprintln!(
-            "Warm second long-PNG viewport={:?}; complete_height={}, source_checksum_bytes={source_bytes}, original_pixel_reads=0",
+            "Warm second long-PNG viewport={:?}; complete_height={}, original_pixel_reads=0",
             started.elapsed(),
             warm.scaled_height
         );

@@ -1907,14 +1907,6 @@ pub(crate) fn model<T: Clone + 'static>(values: impl IntoIterator<Item = T>) -> 
     .into()
 }
 
-fn cover_alias(id: &str, uri: &str) -> String {
-    let mut hash = Sha256::new();
-    hash.update((id.len() as u64).to_le_bytes());
-    hash.update(id.as_bytes());
-    hash.update(uri.as_bytes());
-    format!("cover:{:x}", hash.finalize())
-}
-
 fn effective_preferences(preferences: &Preferences, scribe: bool, layout: &str) -> Preferences {
     let mut effective = preferences.clone();
     effective.spread = !matches!(

@@ -14,12 +14,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use sha2::{Digest, Sha256};
 
 use crate::store::download_management::{BookDownloadCandidate, BookDownloadRemovalKind};
 use crate::{
     cache::{CacheLease, CacheManager},
-    domain::{Book, Chapter, DownloadJob, Page, Preferences},
+    domain::{Book, Chapter, DownloadJob, Page, Preferences, SourceConfig},
     sources::{FetchPriority, SourceManager, is_network_interrupted},
     store::Store,
 };
@@ -882,15 +881,14 @@ struct Controller<'a> {
 
 #[derive(Default)]
 struct ManagerSlot {
-    current: Option<([u8; 32], Arc<SourceManager>)>,
+    current: Option<(Vec<SourceConfig>, Arc<SourceManager>)>,
 }
 
 impl ManagerSlot {
     fn get(&mut self, controller: &Controller<'_>) -> Result<Arc<SourceManager>> {
         let configurations = controller.store.sources()?;
-        let fingerprint: [u8; 32] = Sha256::digest(serde_json::to_vec(&configurations)?).into();
         if let Some((previous, manager)) = &self.current {
-            if *previous == fingerprint && manager.is_network_current() {
+            if *previous == configurations && manager.is_network_current() {
                 return Ok(manager.clone());
             }
         }
@@ -898,7 +896,7 @@ impl ManagerSlot {
             SourceManager::new(controller.data_dir, &configurations)
                 .context("Create the shared download source client")?,
         );
-        self.current = Some((fingerprint, manager.clone()));
+        self.current = Some((configurations, manager.clone()));
         Ok(manager)
     }
 }
@@ -1678,7 +1676,7 @@ fn repairable_completed_image(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         matches!(
             cause.to_string().as_str(),
-            "The cached image is missing or its checksum changed" | "Validate a local comic image"
+            "The cached image is missing or changed" | "Validate a local comic image"
         )
     })
 }

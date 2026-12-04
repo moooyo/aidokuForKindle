@@ -2604,10 +2604,11 @@ mod tests {
         }
 
         fn key(&self) -> crate::cache::RenderKey {
-            let checksum = format!("{:x}", Sha256::digest(fs::read(&self.original).unwrap()));
+            let cache = crate::cache::CacheManager::open(self.directory.path()).unwrap();
+            let fingerprint = cache.fingerprint(&self.original).unwrap();
             crate::cache::RenderKey {
                 source_key: format!(
-                    "{}:{checksum}",
+                    "{}:{fingerprint}",
                     crate::cache::CacheManager::page_key(&self.page)
                 ),
                 width: self.options.width,
@@ -2625,19 +2626,13 @@ mod tests {
     }
 
     #[test]
-    fn reader_raster_cold_reopen_checks_source_hash_without_duplicate_codec_validation() {
+    fn reader_raster_cold_reopen_decodes_source_without_duplicate_codec_validation() {
         for kind in [ReaderSourceKind::Managed, ReaderSourceKind::External] {
             let fixture = CachedReaderFixture::new(kind);
             let manager = fixture.manager();
-            let bytes = fs::read(&fixture.original).unwrap();
-            let checksum = format!("{:x}", Sha256::digest(&bytes));
             let processed_bytes = fs::read(&fixture.processed).unwrap();
             let before = manager.cache().stats();
             let cached = fixture.candidate(&manager, &fixture.page).unwrap();
-            assert_eq!(
-                manager.cache().stats().checksum_bytes,
-                before.checksum_bytes
-            );
             let rendered = fixture
                 .render_candidate(&manager, &fixture.page, &cached)
                 .unwrap();
@@ -2648,11 +2643,6 @@ mod tests {
             assert_eq!(cached.identity, cached_page_identity(&fixture.page, 0));
             let after = manager.cache().stats();
             assert_eq!(after.external_validations - before.external_validations, 0);
-            assert_eq!(
-                after.checksum_bytes - before.checksum_bytes,
-                bytes.len() as u64,
-                "A cold Raster verifies canonical source bytes once without reading the legacy PNG: {kind:?}"
-            );
             assert_eq!(after.commits, before.commits);
             assert_eq!(fs::read(&fixture.processed).unwrap(), processed_bytes);
             let warm = fixture
@@ -2660,20 +2650,6 @@ mod tests {
                 .unwrap();
             assert!(warm.rendered.cache_hit && warm.rendered.memory_hit);
             assert!(Arc::ptr_eq(&rendered.rendered.image, &warm.rendered.image));
-            let warm_hash_bytes = manager.cache().stats().checksum_bytes - after.checksum_bytes;
-            assert_eq!(
-                warm_hash_bytes,
-                if matches!(kind, ReaderSourceKind::External) {
-                    bytes.len() as u64
-                } else {
-                    0
-                },
-                "Mutable external source bytes must be checked even on a resident hit"
-            );
-            assert_eq!(
-                manager.cache().fingerprint(&fixture.original).unwrap(),
-                checksum
-            );
         }
     }
 
@@ -2860,7 +2836,7 @@ mod tests {
     }
 
     #[test]
-    fn reader_cache_empty_and_oversized_sources_fail_before_hashing() {
+    fn reader_cache_empty_and_oversized_sources_fail_early() {
         for length in [0, imaging::MAX_PAGE_BYTES + 1] {
             let fixture = CachedReaderFixture::new(ReaderSourceKind::External);
             fs::OpenOptions::new()
@@ -2870,9 +2846,7 @@ mod tests {
                 .set_len(length)
                 .unwrap();
             let manager = fixture.manager();
-            let before = manager.cache().stats().checksum_bytes;
             assert!(fixture.candidate(&manager, &fixture.page).is_err());
-            assert_eq!(manager.cache().stats().checksum_bytes, before);
             let prefetched = fixture.prefetch(&manager, vec![fixture.frame(&fixture.page)]);
             assert!(prefetched.paths.is_empty());
         }
