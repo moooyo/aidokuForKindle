@@ -248,14 +248,17 @@ impl Fonts {
         let state = ui.global::<State>();
         let books = state.get_books();
         let mut any_unread = false;
-        let mut need_locale_fallback =
-            !matches!(state.get_language().as_str(), "zh-CN" | "en" | "");
+        let non_zhs_locale = !matches!(state.get_language().as_str(), "zh-CN" | "en" | "");
+        let mut need_locale_fallback = non_zhs_locale;
 
         let current = state.get_current_book();
         let has_continuation = !current.id.is_empty() && !state.get_selection_mode();
         let mut need_serif = has_continuation;
-        let mut serif_startup_covered =
-            !has_continuation || covers_text(STARTUP_SERIF_BOLD_RANGES, current.title.as_str());
+        // `StartupSerifSC-Bold.otf` omits `locl` alternates (JAN/KOR/ZHT) to keep
+        // cold-start working set minimal, so non-zh-CN/en locales use full Noto Serif.
+        let mut serif_startup_covered = !non_zhs_locale
+            && (!has_continuation
+                || covers_text(STARTUP_SERIF_BOLD_RANGES, current.title.as_str()));
         let mut serif_full_covered =
             !has_continuation || covers_text(FULL_SERIF_SC_RANGES, current.title.as_str());
         let mut sans_regular_startup_covered = true;
@@ -811,11 +814,15 @@ mod tests {
     }
 
     #[test]
-    fn full_sc_ranges_cover_level2_characters_without_locale_fallback() {
-        assert!(!covers_text(STARTUP_SANS_REGULAR_RANGES, "葬送的芙莉莲"));
-        assert!(!covers_text(STARTUP_SERIF_BOLD_RANGES, "葬送的芙莉莲"));
-        assert!(covers_text(FULL_SANS_SC_RANGES, "葬送的芙莉莲"));
-        assert!(covers_text(FULL_SERIF_SC_RANGES, "葬送的芙莉莲"));
+    fn startup_and_full_sc_ranges_cover_level2_characters_without_locale_fallback() {
+        for sample in ["葬送的芙莉莲", "咒术回战", "药屋少女的呢喃"] {
+            assert!(covers_text(STARTUP_SANS_REGULAR_RANGES, sample));
+            assert!(covers_text(STARTUP_SERIF_BOLD_RANGES, sample));
+            assert!(covers_text(FULL_SANS_SC_RANGES, sample));
+            assert!(covers_text(FULL_SERIF_SC_RANGES, sample));
+        }
+        assert!(!covers_text(STARTUP_SANS_REGULAR_RANGES, "한글"));
+        assert!(!covers_text(STARTUP_SERIF_BOLD_RANGES, "한글"));
         assert!(!covers_text(FULL_SANS_SC_RANGES, "한글"));
         assert!(!covers_text(FULL_SERIF_SC_RANGES, "한글"));
     }

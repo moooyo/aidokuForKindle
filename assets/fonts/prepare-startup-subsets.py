@@ -23,10 +23,21 @@ from pathlib import Path
 
 from fontTools import subset
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.reorderGlyphs import reorderGlyphs
 
 
 ROOT = Path(__file__).resolve().parents[2]
 FONTS_DIR = ROOT / "assets/fonts"
+
+# Characters rendered on Library Frame #1 (tabs, category pills, continuation
+# chrome, empty-state labels, and ASCII/digits). Placing these at the lowest
+# glyph IDs packs every initial UI glyph into the first few 4 KiB pages.
+FRAME1_UI_CHARS = (
+    "0123456789/%·-—…:,.!?()[] ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    "书架浏览搜索历史设置全部正在阅读在读计划阅读想看已读已看完未分类继续阅读最近阅读第话章节页空去漫画源清除筛选"
+    "書架瀏覽搜尋歷史設定正在閱讀計劃閱讀已讀已看完未分類繼續閱讀最近閱讀第話章節頁空去漫畫源清除篩選"
+    "本棚閲覧検索履歴設定すべて読書中読みたい読了未分類続きを読む最近読んだ話章ページ"
+)
 
 
 def sha256_hex(data: bytes) -> str:
@@ -46,17 +57,25 @@ def collect_ui_codepoints() -> set[int]:
     return points
 
 
-def collect_kana_and_gb2312_level1() -> set[int]:
-    points = set(range(0x3041, 0x3097)) | set(range(0x30A1, 0x30FD))
-    for lead in range(0xB0, 0xD8):
-        for trail in range(0xA1, 0xFF):
-            if lead == 0xD7 and trail > 0xF9:
-                continue
-            try:
-                points.add(ord(bytes((lead, trail)).decode("gb2312")))
-            except UnicodeDecodeError:
-                pass
-    return points
+def collect_pinyin_frequency_ranks() -> dict[int, int]:
+    """Load single-character corpus frequency ranks from the AOSP Pinyin dictionary.
+
+    Lower scores correspond to higher character frequency.
+    """
+    ranks: dict[int, int] = {}
+    dictionary = ROOT / "assets/pinyin/dictionary.tsv"
+    for line in dictionary.read_text(encoding="utf-8").splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and len(parts[1]) == 1:
+            cp = ord(parts[1])
+            score = int(parts[2])
+            if cp not in ranks or score < ranks[cp]:
+                ranks[cp] = score
+    return ranks
+
+
+def collect_kana() -> set[int]:
+    return set(range(0x3041, 0x3097)) | set(range(0x30A1, 0x30FD))
 
 
 def rename_family(font: TTFont, family: str, style: str, postscript: str) -> None:
@@ -104,8 +123,13 @@ def build_subset(
     style: str,
     postscript: str,
     weight: int,
-    points: set[int],
+    points: set[int] | None,
     license_file: str,
+    *,
+    horizontal_desubr_freq_order: bool = False,
+    ui_all: set[int] | None = None,
+    freq_ranks: dict[int, int] | None = None,
+    kana: set[int] | None = None,
 ) -> dict:
     src_path = FONTS_DIR / source_gz
     src_gz_bytes = src_path.read_bytes()
@@ -117,15 +141,55 @@ def build_subset(
     options.name_IDs = ["*"]
     options.name_languages = ["*"]
     options.name_legacy = True
-    options.layout_features = ["*"]
+    if horizontal_desubr_freq_order:
+        # Library Frame #1 is horizontal Simplified Chinese / Latin layout only.
+        # Drop vertical writing metrics and unused CJK locale-variant alternates
+        # (e.g. ~6,160 vertical/JAN/KOR/ZHT glyphs in NotoSerifSC-Bold), and
+        # desubroutinize CFF so every glyph is self-contained with zero LocalSubr
+        # page faults on cold start.
+        options.layout_features = ["kern", "liga", "ccmp", "palt", "halt"]
+        options.drop_tables += ["vhea", "vmtx", "VORG"]
+        options.desubroutinize = True
+    else:
+        options.layout_features = ["*"]
     options.notdef_glyph = True
     options.notdef_outline = True
     options.recommended_glyphs = True
     options.hinting = source_gz.endswith(".ttf.gz")
     subsetter = subset.Subsetter(options=options)
     avail = set(font.getBestCmap())
-    subsetter.populate(unicodes=points & avail)
+    target_points = avail if points is None else (points & avail)
+    subsetter.populate(unicodes=target_points)
     subsetter.subset(font)
+
+    if horizontal_desubr_freq_order:
+        cmap = font.getBestCmap()
+        old_order = font.getGlyphOrder()
+        seen = {".notdef"}
+        new_order = [".notdef"]
+        frame1_cps = sorted(ord(ch) for ch in set(FRAME1_UI_CHARS))
+        freq_cps = (
+            [cp for cp, _ in sorted(freq_ranks.items(), key=lambda kv: (kv[1], kv[0])) if cp in cmap]
+            if freq_ranks
+            else []
+        )
+        buckets = [
+            frame1_cps,
+            freq_cps,
+            sorted(ui_all or ()),
+            sorted(kana or ()),
+        ]
+        for bucket in buckets:
+            for cp in bucket:
+                glyph = cmap.get(cp)
+                if glyph and glyph not in seen:
+                    seen.add(glyph)
+                    new_order.append(glyph)
+        for glyph in old_order:
+            if glyph not in seen:
+                seen.add(glyph)
+                new_order.append(glyph)
+        reorderGlyphs(font, new_order)
 
     rename_family(font, family, style, postscript)
     assert font["OS/2"].usWeightClass == weight, (
@@ -159,7 +223,8 @@ def build_subset(
 
 def main() -> None:
     ui = collect_ui_codepoints()
-    common = ui | collect_kana_and_gb2312_level1()
+    freq_ranks = collect_pinyin_frequency_ranks()
+    kana = collect_kana()
     numbers = set(range(0x20, 0x7F)) | {0x00B7, 0x2013, 0x2014, 0x2026}
     entries = [
         build_subset(
@@ -169,8 +234,12 @@ def main() -> None:
             "Regular",
             "AidokuStartupSans-Regular",
             400,
-            common,
+            None,
             "NotoSansCJK-LICENSE.txt",
+            horizontal_desubr_freq_order=True,
+            ui_all=ui,
+            freq_ranks=freq_ranks,
+            kana=kana,
         ),
         build_subset(
             "NotoSansSC-Bold.otf.gz",
@@ -181,6 +250,10 @@ def main() -> None:
             700,
             ui,
             "NotoSansCJK-LICENSE.txt",
+            horizontal_desubr_freq_order=True,
+            ui_all=ui,
+            freq_ranks=freq_ranks,
+            kana=kana,
         ),
         build_subset(
             "NotoSerifSC-Bold.otf.gz",
@@ -189,8 +262,12 @@ def main() -> None:
             "Bold",
             "AidokuStartupSerif-Bold",
             700,
-            common,
+            None,
             "NotoSerifCJK-LICENSE.txt",
+            horizontal_desubr_freq_order=True,
+            ui_all=ui,
+            freq_ranks=freq_ranks,
+            kana=kana,
         ),
         build_subset(
             "Literata-Regular.ttf.gz",
