@@ -575,25 +575,32 @@ fn reserved(key: &str) -> bool {
     )
 }
 
-fn defaults_path(data_dir: &Path, config: &SourceConfig) -> PathBuf {
+pub(super) fn state_directory(data_dir: &Path, source_id: &str) -> PathBuf {
     data_dir
         .join("sources")
         .join("state")
-        .join(format!("{:x}", Sha256::digest(config.id.as_bytes())))
-        .join("defaults.json")
+        .join(format!("{:x}", Sha256::digest(source_id.as_bytes())))
+}
+
+fn defaults_path(data_dir: &Path, config: &SourceConfig) -> PathBuf {
+    state_directory(data_dir, &config.id).join("defaults.json")
 }
 
 fn read_defaults(data_dir: &Path, config: &SourceConfig) -> Result<Defaults> {
     let path = defaults_path(data_dir, config);
-    if !path.exists() {
-        return Ok(Defaults::default());
-    }
-    let defaults: Defaults = serde_json::from_slice(&read_limited(
-        &path,
-        "source preferences",
-        MAX_DEFAULTS_FILE_BYTES,
-    )?)
-    .context("Decode source preferences")?;
+    let bytes = match read_limited(&path, "source preferences", MAX_DEFAULTS_FILE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(Defaults::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let defaults: Defaults =
+        serde_json::from_slice(&bytes).context("Decode source preferences")?;
     ensure!(
         defaults.values.len() <= MAX_SETTINGS,
         "The source preference count exceeds its limit"
@@ -628,6 +635,14 @@ fn read_limited(path: &Path, description: &str, maximum: usize) -> Result<Vec<u8
 }
 
 pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_inner(path, bytes, true)
+}
+
+pub(super) fn atomic_write_cached(path: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_inner(path, bytes, false)
+}
+
+fn atomic_write_inner(path: &Path, bytes: &[u8], sync: bool) -> Result<()> {
     let directory = path
         .parent()
         .context("Locate the source preference directory")?;
@@ -645,8 +660,10 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             .context("Create the source preference transaction")?;
         file.write_all(bytes)
             .context("Write the source preference transaction")?;
-        file.sync_all()
-            .context("Flush the source preference transaction")?;
+        if sync {
+            file.sync_all()
+                .context("Flush the source preference transaction")?;
+        }
         drop(file);
         replace_file(&temporary, path).context("Commit source preferences")
     })();

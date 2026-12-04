@@ -458,8 +458,8 @@ fn seed(arguments: &Arguments) -> Result<Value> {
         let fingerprint = metadata_fingerprint(&fs::metadata(&path)?);
         let id = format!("raw:{key}");
         transaction.execute(
-            "INSERT INTO artifacts(id,kind,cache_key,size,checksum,fingerprint,last_access,valid) VALUES(?1,'raw',?2,?3,?4,?5,?6,1)",
-            params![id, key, bytes.len() as u64, checksum, fingerprint, index as u64 + 1],
+            "INSERT INTO artifacts(id,kind,cache_key,size,checksum,fingerprint,last_access,valid) VALUES(?1,'raw',?2,?3,'',?4,?5,1)",
+            params![id, key, bytes.len() as u64, fingerprint, index as u64 + 1],
         )?;
         if arguments.fixture_kind == FixtureKind::Pinned || index == 0 {
             let owner = if arguments.fixture_kind == FixtureKind::Pinned {

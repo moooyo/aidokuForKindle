@@ -181,11 +181,7 @@ impl CoverRecords {
                 libc::openat(
                     self.directory.as_raw_fd(),
                     pending.as_ptr(),
-                    libc::O_WRONLY
-                        | libc::O_CREAT
-                        | libc::O_EXCL
-                        | libc::O_NOFOLLOW
-                        | libc::O_CLOEXEC,
+                    libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
                     0o600,
                 )
             };
@@ -195,24 +191,43 @@ impl CoverRecords {
             // SAFETY: this new descriptor has exactly one File owner.
             let mut file = unsafe { File::from_raw_fd(descriptor) };
             file.write_all(request.line().as_bytes())?;
-            file.sync_all()?;
             validate()?;
-            ensure!(
-                self.optional("sleep-cover-ready")?.is_none(),
-                "The cover acknowledgement appeared before commit"
-            );
-            // SAFETY: both leaves are in the same pinned private directory.
-            ensure!(
-                unsafe {
-                    libc::renameat(
+            #[cfg(target_os = "linux")]
+            {
+                // SAFETY: both leaves are in the same pinned private directory.
+                if unsafe {
+                    libc::syscall(
+                        libc::SYS_renameat2,
                         self.directory.as_raw_fd(),
                         pending.as_ptr(),
                         self.directory.as_raw_fd(),
                         target.as_ptr(),
+                        libc::RENAME_NOREPLACE,
                     )
-                } == 0,
-                "Publish the cover acknowledgement"
-            );
+                } == -1
+                {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                ensure!(
+                    self.optional("sleep-cover-ready")?.is_none(),
+                    "The cover acknowledgement appeared before commit"
+                );
+                // SAFETY: both leaves are in the same pinned private directory.
+                ensure!(
+                    unsafe {
+                        libc::renameat(
+                            self.directory.as_raw_fd(),
+                            pending.as_ptr(),
+                            self.directory.as_raw_fd(),
+                            target.as_ptr(),
+                        )
+                    } == 0,
+                    "Publish the cover acknowledgement"
+                );
+            }
             return Ok(());
         }
         #[cfg(not(unix))]
@@ -252,13 +267,11 @@ impl CoverRecords {
 }
 
 fn private(metadata: &Metadata, directory: bool) -> bool {
-    if metadata.file_type().is_symlink()
-        || if directory {
-            !metadata.is_dir()
-        } else {
-            !metadata.is_file()
-        }
-    {
+    if if directory {
+        !metadata.is_dir()
+    } else {
+        !metadata.is_file()
+    } {
         return false;
     }
     #[cfg(unix)]

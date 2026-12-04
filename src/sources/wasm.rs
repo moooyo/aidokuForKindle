@@ -126,10 +126,7 @@ impl WasmSource {
                     .collect()
             })
             .unwrap_or_default();
-        let directory = data_dir
-            .join("sources")
-            .join("state")
-            .join(format!("{:x}", Sha256::digest(config.id.as_bytes())));
+        let directory = super::settings::state_directory(data_dir, &config.id);
         let mut engine_config = Config::default();
         engine_config.consume_fuel(true);
         let engine = Engine::new(&engine_config);
@@ -496,8 +493,11 @@ impl WasmSource {
     }
 
     fn read_cached_manga(&self, key: &str) -> Result<Option<(abi::Manga, Vec<u8>)>> {
-        let path = self.manga_path(key);
-        let bytes = match fs::read(&path) {
+        self.read_cached_manga_at(&self.manga_path(key))
+    }
+
+    fn read_cached_manga_at(&self, path: &Path) -> Result<Option<(abi::Manga, Vec<u8>)>> {
+        let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("Read cached source metadata"),
@@ -518,8 +518,9 @@ impl WasmSource {
     }
 
     fn cache_manga(&self, manga: &abi::Manga) -> Result<abi::Manga> {
-        let previous = self.read_cached_manga(&manga.key)?;
-        self.cache_manga_with_previous(manga, previous)
+        let path = self.manga_path(&manga.key);
+        let previous = self.read_cached_manga_at(&path)?;
+        self.cache_manga_with_previous_at(manga, previous, &path)
     }
 
     fn cache_manga_with_previous(
@@ -527,8 +528,17 @@ impl WasmSource {
         manga: &abi::Manga,
         previous: Option<(abi::Manga, Vec<u8>)>,
     ) -> Result<abi::Manga> {
-        let mut manga = manga.clone();
         let path = self.manga_path(&manga.key);
+        self.cache_manga_with_previous_at(manga, previous, &path)
+    }
+
+    fn cache_manga_with_previous_at(
+        &self,
+        manga: &abi::Manga,
+        previous: Option<(abi::Manga, Vec<u8>)>,
+        path: &Path,
+    ) -> Result<abi::Manga> {
+        let mut manga = manga.clone();
         let previous_bytes = if let Some((previous, bytes)) = previous {
             // Catalog entries are often sparse. They must not erase the raw
             // chapter metadata needed by get_page_list after a later search.
@@ -573,7 +583,7 @@ impl WasmSource {
         );
         if previous_bytes.as_deref() != Some(bytes.as_slice()) {
             super::network::check_session()?;
-            super::settings::atomic_write(&path, &bytes).context("Cache source metadata")?;
+            super::settings::atomic_write_cached(path, &bytes).context("Cache source metadata")?;
         }
         Ok(manga)
     }

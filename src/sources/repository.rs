@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{Cursor, Read, Write},
+    io::{Cursor, Read},
     path::{Component, Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -189,10 +189,6 @@ impl RepositorySource {
         );
         let mut bytes = Vec::new();
         file.take(MAX_PACKAGE_BYTES + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() as u64 <= MAX_PACKAGE_BYTES,
-            "Source package is too large"
-        );
         self.install_bytes(&bytes, data_dir)
     }
 
@@ -399,7 +395,6 @@ fn extract_payload(bytes: &[u8], destination: &Path) -> Result<()> {
             actually_extracted <= MAX_EXTRACTED_BYTES,
             "The uncompressed source package exceeded its size limit"
         );
-        file.flush()?;
     }
     Ok(())
 }
@@ -538,6 +533,7 @@ impl Drop for StagingDirectory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn reads_current_and_legacy_source_indexes() {

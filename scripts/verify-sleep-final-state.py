@@ -141,24 +141,24 @@ def main():
                 directory = output / "database-copies" / f"namespace-{number:02}" / f"database-{index:02}"
                 directory.mkdir(parents=True)
                 destination = directory / Path(source).name
-                destination.write_bytes(guest("cat " + shlex.quote(source)))
+                database_bytes = guest("cat " + shlex.quote(source))
+                destination.write_bytes(database_bytes)
                 for suffix in ("-wal", "-shm", "-journal"):
                     sidecar = source + suffix
                     if guest("if [ -f " + shlex.quote(sidecar) + " ]; then printf present; fi") == b"present":
                         (directory / (Path(source).name + suffix)).write_bytes(guest("cat " + shlex.quote(sidecar)))
-                original_sha = sha256(destination.read_bytes())
+                original_sha = sha256(database_bytes)
                 connection = sqlite3.connect("file:" + quote(str(destination), safe="/") + "?mode=ro", uri=True)
                 try:
                     journal = connection.execute("PRAGMA journal_mode").fetchone()[0]
-                    quick = [row[0] for row in connection.execute("PRAGMA quick_check")]
                     integrity = [row[0] for row in connection.execute("PRAGMA integrity_check")]
                     foreign = list(connection.execute("PRAGMA foreign_key_check"))
                     tables = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
                 finally:
                     connection.close()
-                require(journal == "delete" and quick == ["ok"] and integrity == ["ok"] and not foreign, f"Database integrity/journal check failed for {source}")
-                require(original_sha == sha256(destination.read_bytes()), "Read-only inspection changed the copied database")
-                report["databases"].append({"guest_source": source, "namespace": namespace, "copy": str(destination), "sha256": original_sha, "bytes": destination.stat().st_size, "journal_mode": journal, "quick_check": quick, "integrity_check": integrity, "foreign_key_check": foreign, "tables": tables})
+                require(journal == "delete" and integrity == ["ok"] and not foreign, f"Database integrity/journal check failed for {source}")
+                require(destination.read_bytes() == database_bytes, "Read-only inspection changed the copied database")
+                report["databases"].append({"guest_source": source, "namespace": namespace, "copy": str(destination), "sha256": original_sha, "bytes": len(database_bytes), "journal_mode": journal, "integrity_check": integrity, "foreign_key_check": foreign, "tables": tables})
 
         verify_boot("after-database-copies")
         stock_after = output / "stock-after.png"

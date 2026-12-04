@@ -43,9 +43,15 @@ fi
     skip 'This handler or catalog version is not qualified; original behavior is retained.'
 regular "$CATALOG_PAYLOAD/SHA256SUMS" || fail 'The catalog runtime manifest is missing.'
 catalog_seen=''
+catalog_dispatch_sha=''; catalog_hooks_sha=''; catalog_client_sha=''
 while read -r expected name extra; do
     hex "$expected" && [ -z "$extra" ] || fail 'The runtime manifest is malformed.'
-    case "$name" in aidoku-library-dispatch|aidoku-entry-hooks.so|aidoku-catalog-client) ;; *) fail 'Unexpected runtime file.' ;; esac
+    case "$name" in
+        aidoku-library-dispatch) catalog_dispatch_sha=$expected ;;
+        aidoku-entry-hooks.so) catalog_hooks_sha=$expected ;;
+        aidoku-catalog-client) catalog_client_sha=$expected ;;
+        *) fail 'Unexpected runtime file.' ;;
+    esac
     case " $catalog_seen " in *" $name "*) fail 'A runtime file is duplicated.' ;; esac
     catalog_seen="$catalog_seen $name"
     [ "$(digest "$CATALOG_PAYLOAD/$name")" = "$expected" ] || fail 'A runtime checksum differs.'
@@ -53,7 +59,7 @@ done <"$CATALOG_PAYLOAD/SHA256SUMS"
 set -- $catalog_seen
 [ "$#" -eq 3 ] || fail 'The catalog runtime is incomplete.'
 [ "$("$CATALOG_PAYLOAD/aidoku-library-dispatch" --version 2>/dev/null || :)" = 'aidoku-catalog-entry 1' ] || fail 'The runtime cannot execute on this firmware.'
-catalog_version=$(digest "$CATALOG_PAYLOAD/aidoku-library-dispatch")
+catalog_version=$catalog_dispatch_sha
 hex "$catalog_version" || fail 'Invalid runtime version.'
 catalog_destination=$CATALOG_ROOT/v1-$catalog_version
 if [ -e "$CATALOG_ROOT" ] || [ -L "$CATALOG_ROOT" ]; then
@@ -68,7 +74,11 @@ else
 fi
 for name in aidoku-library-dispatch aidoku-entry-hooks.so aidoku-catalog-client; do
     target=$catalog_destination/$name
-    expected=$(digest "$CATALOG_PAYLOAD/$name")
+    case "$name" in
+        aidoku-library-dispatch) expected=$catalog_dispatch_sha ;;
+        aidoku-entry-hooks.so) expected=$catalog_hooks_sha ;;
+        aidoku-catalog-client) expected=$catalog_client_sha ;;
+    esac
     if [ -e "$target" ] || [ -L "$target" ]; then
         [ "$(digest "$target" || :)" = "$expected" ] || fail 'An existing immutable runtime differs.'
     else

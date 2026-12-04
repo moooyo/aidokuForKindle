@@ -144,7 +144,7 @@ impl Writer {
         let mut content = serde_json::to_string(value)?;
         content.push('\n');
         self.records
-            .publish_private_marker(target, pending, &content, true, || {
+            .publish_private_marker(target, pending, &content, || {
                 ensure!(
                     self.lease()? == *lease,
                     "Portrait publication ownership changed before commit"
@@ -163,8 +163,11 @@ pub(super) fn capture_startup(
     let writer = Writer::from_environment()?;
     let lease = writer.lease()?;
     ensure!(
-        writer.records.read_optional("application-pid")?.is_none()
-            && writer.records.read_optional("sleep-request")?.is_none(),
+        lease
+            .sources
+            .iter()
+            .filter(|(name, _)| matches!(*name, "application-pid" | "sleep-request"))
+            .all(|(_, value)| value.is_none()),
         "Startup portrait publication follows application initialization"
     );
     let deadline = Instant::now() + TRANSACTION_TIMEOUT;

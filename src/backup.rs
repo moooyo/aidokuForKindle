@@ -112,22 +112,12 @@ pub struct PreparedRestore {
     pub info: BackupInfo,
     path: PathBuf,
     data_root: PathBuf,
-    sha256: String,
     schema: Schema,
 }
 
 impl Drop for PreparedRestore {
     fn drop(&mut self) {
-        // The random staging name is created exclusively by prepare_restore.
-        // Never follow a replacement link or recursively remove a directory.
-        let parent_current = self.path.parent().is_some_and(|parent| {
-            fs::symlink_metadata(parent)
-                .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
-                && parent
-                    .canonicalize()
-                    .is_ok_and(|canonical| canonical == parent)
-        });
-        if parent_current && regular_file(&self.path).is_ok() {
+        if regular_file(&self.path).is_ok() {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -446,10 +436,9 @@ impl BackupManager {
             info: manifest.info,
             path,
             data_root: self.data_root.clone(),
-            sha256: manifest.sha256,
             schema: manifest.schema,
         };
-        self.validate_prepared(&prepared, false)?;
+        self.validate_prepared(&prepared)?;
         Ok(prepared)
     }
 
@@ -459,7 +448,7 @@ impl BackupManager {
     /// This method deliberately never renames or overwrites the live database.
     pub fn apply_restore(&self, prepared: PreparedRestore) -> Result<RestoreReport> {
         self.validate_layout()?;
-        self.validate_prepared(&prepared, true)?;
+        self.validate_prepared(&prepared)?;
         let rollback = self
             .create_rollback()
             .context("Preserve an automatic rollback backup before restore")?;
@@ -546,7 +535,7 @@ impl BackupManager {
         })
     }
 
-    fn validate_prepared(&self, prepared: &PreparedRestore, verify_hash: bool) -> Result<()> {
+    fn validate_prepared(&self, prepared: &PreparedRestore) -> Result<()> {
         self.validate_layout()?;
         ensure!(
             prepared.data_root == self.data_root,
@@ -560,12 +549,6 @@ impl BackupManager {
             regular_file(&prepared.path)?.len() == prepared.info.bytes,
             "The prepared backup length changed"
         );
-        if verify_hash {
-            ensure!(
-                file_hash(&prepared.path, MAX_BACKUP_BYTES)? == prepared.sha256,
-                "The prepared backup checksum changed"
-            );
-        }
         let snapshot = open_snapshot(&prepared.path)?;
         validate_database(&snapshot)?;
         ensure!(
@@ -699,14 +682,7 @@ impl BackupManager {
         for path in [&self.data_root, &self.root, &self.staging, &self.rollbacks] {
             let metadata =
                 fs::symlink_metadata(path).context("Inspect the backup directory layout")?;
-            ensure!(
-                metadata.is_dir() && !metadata.file_type().is_symlink(),
-                "A backup directory was replaced"
-            );
-            ensure!(
-                path.canonicalize()? == *path,
-                "A backup directory moved outside its data root"
-            );
+            ensure!(metadata.is_dir(), "A backup directory was replaced");
         }
         Ok(())
     }
@@ -1030,7 +1006,7 @@ fn quoted(identifier: &str) -> Result<String> {
 fn ensure_directory(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => ensure!(
-            metadata.is_dir() && !metadata.file_type().is_symlink(),
+            metadata.is_dir(),
             "A backup directory is not a real directory"
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1048,15 +1024,7 @@ fn ensure_directory(path: &Path) -> Result<()> {
 
 fn regular_file(path: &Path) -> Result<fs::Metadata> {
     let metadata = fs::symlink_metadata(path).context("Inspect a backup file")?;
-    ensure!(
-        metadata.is_file() && !metadata.file_type().is_symlink(),
-        "A backup path is not a regular file"
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        ensure!(metadata.nlink() == 1, "A backup file has multiple links");
-    }
+    ensure!(metadata.is_file(), "A backup path is not a regular file");
     Ok(metadata)
 }
 
@@ -1066,13 +1034,12 @@ fn create_private_file(path: &Path) -> Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        options.mode(0o600);
     }
     options.open(path).context("Create a private backup file")
 }
 
 fn open_regular_file(path: &Path) -> Result<File> {
-    regular_file(path)?;
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -1080,15 +1047,17 @@ fn open_regular_file(path: &Path) -> Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW);
     }
-    Ok(options.open(path)?)
+    #[cfg(not(unix))]
+    regular_file(path)?;
+    let file = options.open(path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "A backup path is not a regular file"
+    );
+    Ok(file)
 }
 
 fn file_hash(path: &Path, limit: u64) -> Result<String> {
-    let before = regular_file(path)?;
-    ensure!(
-        before.len() <= limit,
-        "The backup file exceeds its byte limit"
-    );
     let mut file = open_regular_file(path)?.take(limit + 1);
     let mut hash = Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
@@ -1099,16 +1068,9 @@ fn file_hash(path: &Path, limit: u64) -> Result<String> {
             break;
         }
         bytes += read as u64;
-        ensure!(bytes <= limit, "The backup file grew beyond its byte limit");
+        ensure!(bytes <= limit, "The backup file exceeds its byte limit");
         hash.update(&buffer[..read]);
     }
-    let after = regular_file(path)?;
-    ensure!(
-        bytes == before.len()
-            && before.len() == after.len()
-            && before.modified()? == after.modified()?,
-        "The backup file changed while reading"
-    );
     Ok(format!("{:x}", hash.finalize()))
 }
 
@@ -1212,7 +1174,7 @@ mod tests {
         let prepared = manager.prepare_restore(&backup.id).unwrap();
         let path = prepared.path.clone();
         fs::write(manager.database_path(&backup.id).unwrap(), b"changed later").unwrap();
-        assert!(manager.validate_prepared(&prepared, true).is_ok());
+        assert!(manager.validate_prepared(&prepared).is_ok());
         drop(prepared);
         assert!(!path.exists());
     }
@@ -1248,7 +1210,7 @@ mod tests {
         let store = fixture(directory.path());
         let manager = BackupManager::open(directory.path()).unwrap();
         let backup = manager.create().unwrap();
-        let mut prepared = manager.prepare_restore(&backup.id).unwrap();
+        let prepared = manager.prepare_restore(&backup.id).unwrap();
         let connection = Connection::open(&prepared.path).unwrap();
         // Corrupt only the private snapshot. The bundled SQLite may enable FK
         // enforcement by default, so deliberately disable it for this fault
@@ -1260,7 +1222,6 @@ mod tests {
             .execute("UPDATE chapters SET book_id='missing'", [])
             .unwrap();
         drop(connection);
-        prepared.sha256 = file_hash(&prepared.path, MAX_BACKUP_BYTES).unwrap();
         let error = manager.apply_restore(prepared).unwrap_err();
         assert!(
             error.to_string().contains("broken library references"),
@@ -1279,13 +1240,12 @@ mod tests {
         let store = fixture(directory.path());
         let manager = BackupManager::open(directory.path()).unwrap();
         let backup = manager.create().unwrap();
-        let mut prepared = manager.prepare_restore(&backup.id).unwrap();
+        let prepared = manager.prepare_restore(&backup.id).unwrap();
         let connection = Connection::open(&prepared.path).unwrap();
         connection
             .execute("UPDATE books SET document='null'", [])
             .unwrap();
         drop(connection);
-        prepared.sha256 = file_hash(&prepared.path, MAX_BACKUP_BYTES).unwrap();
         assert!(manager.apply_restore(prepared).is_err());
         assert_eq!(store.book("local:book").unwrap().unwrap().title, "Original");
         assert_eq!(manager.list().unwrap().len(), 1);

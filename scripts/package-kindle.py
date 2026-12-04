@@ -59,14 +59,22 @@ def main() -> None:
     provenance = source_metadata(arguments.source_manifest)
     staging = arguments.staging.resolve(strict=True)
     executable = staging / "aidoku/app/aidoku"
-    header = executable.read_bytes()[:20] if executable.is_file() else b""
+    header = b""
+    if executable.is_file():
+        with executable.open("rb") as handle:
+            header = handle.read(20)
     if len(header) != 20 or header[:6] != b"\x7fELF\x01\x01" or int.from_bytes(header[18:20], "little") != 40:
         parser.error("The staging directory must contain a 32-bit little-endian ARM ELF")
     query = staging / "aidoku/app/aidoku-native-query"
-    query_header = query.read_bytes()[:20] if query.is_file() else b""
+    query_header = b""
+    if query.is_file():
+        with query.open("rb") as handle:
+            query_header = handle.read(20)
     if len(query_header) != 20 or query_header[:6] != b"\x7fELF\x01\x01" or int.from_bytes(query_header[18:20], "little") != 40:
         parser.error("The staging directory must contain the native query helper")
     output = arguments.output.resolve()
+    if output.is_relative_to(staging):
+        parser.error("The output archive must be outside the staging directory")
     output.parent.mkdir(parents=True, exist_ok=True)
     manifest = []
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
@@ -84,9 +92,11 @@ def main() -> None:
             info.external_attr = (stat.S_IFREG | (0o755 if executable_file else 0o644)) << 16
             archive.writestr(info, content)
             manifest.append({"path": relative, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+    with output.open("rb") as handle:
+        archive_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
     output.with_suffix(".manifest.json").write_text(json.dumps({
         "artifact": output.name,
-        "sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+        "sha256": archive_sha256,
         "files": manifest,
         "evidence": "Development artifact; model and firmware acceptance is recorded separately.",
         **provenance,

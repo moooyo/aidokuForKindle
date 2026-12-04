@@ -55,7 +55,7 @@ impl PairingServer {
         let inbox = data_dir.join("inbox");
         fs::create_dir_all(&inbox).context("Create the pairing import inbox")?;
         let metadata = fs::symlink_metadata(&inbox).context("Inspect the pairing import inbox")?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        if !metadata.is_dir() {
             bail!("The pairing import inbox must be a real directory");
         }
 

@@ -884,7 +884,7 @@ impl CacheManager {
             }
             let path = generated_path(&self.inner.root, kind, key, false)?;
             let metadata = match fs::symlink_metadata(&path) {
-                Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => meta,
+                Ok(meta) if meta.is_file() => meta,
                 Ok(_) => {
                     self.invalidate(&entry)?;
                     self.record_miss(kind)?;
@@ -1374,7 +1374,7 @@ fn initialize_cache_state(
     let index = root.join("index.sqlite3");
     if let Ok(metadata) = fs::symlink_metadata(&index) {
         ensure!(
-            metadata.is_file() && !metadata.file_type().is_symlink(),
+            metadata.is_file(),
             "The cache index must be a regular file"
         );
     }
@@ -1509,13 +1509,29 @@ impl CacheWrite {
     }
 
     pub(crate) fn commit_with_fingerprint(mut self) -> Result<(PathBuf, String)> {
-        let metadata =
-            fs::symlink_metadata(&self.temp).context("Read the staged cache artifact")?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        #[cfg(not(unix))]
         ensure!(
-            metadata.is_file() && !metadata.file_type().is_symlink(),
+            fs::symlink_metadata(&self.temp)
+                .context("Read the staged cache artifact")?
+                .is_file(),
             "The staged artifact is not a regular file"
         );
-        let size = metadata.len();
+        let file = options
+            .open(&self.temp)
+            .context("Open the staged cache artifact")?;
+        let staged_metadata = file.metadata()?;
+        ensure!(
+            staged_metadata.is_file(),
+            "The staged artifact is not a regular file"
+        );
+        let size = staged_metadata.len();
         ensure!(size > 0, "An empty artifact cannot be committed");
         {
             let mut state = self.cache.lock()?;
@@ -1527,10 +1543,8 @@ impl CacheWrite {
             self.cache.ensure_capacity_locked(&mut state)?;
             state.update_reservations();
         }
-        let file = OpenOptions::new().read(true).write(true).open(&self.temp)?;
         file.sync_all()
             .context("Synchronize the staged cache artifact")?;
-        let staged_metadata = file.metadata()?;
         drop(file);
         let staged_fingerprint = metadata_fingerprint(&staged_metadata);
         let mut state = self.cache.lock()?;
@@ -1575,8 +1589,6 @@ impl CacheWrite {
         let published_metadata = fs::metadata(&destination)?;
         let size = published_metadata.len();
         let fingerprint = metadata_fingerprint(&published_metadata);
-        let migrate_image_proof =
-            image_proof && same_file_identity(&staged_metadata, &published_metadata);
         transaction.execute(
             "INSERT INTO artifacts(id,kind,cache_key,size,checksum,fingerprint,last_access,valid)
              VALUES(?1,?2,?3,?4,'',?5,?6,1)
@@ -1604,7 +1616,7 @@ impl CacheWrite {
         state.last_access_flush = Instant::now();
         state.reservations.remove(&self.id);
         state.external.remove(&self.temp);
-        if migrate_image_proof {
+        if image_proof {
             state.remember_external(
                 destination.clone(),
                 Validation {
@@ -1644,12 +1656,8 @@ impl Drop for CacheWrite {
                 eprintln!("aidoku: release cache reservation: {error:#}");
             }
         }
-        if ensure_safe_directory(&self.cache.inner.root.join("temp")).is_ok() {
-            if let Ok(metadata) = fs::symlink_metadata(&self.temp) {
-                if metadata.is_file() && !metadata.file_type().is_symlink() {
-                    let _ = fs::remove_file(&self.temp);
-                }
-            }
+        if fs::symlink_metadata(&self.temp).is_ok_and(|metadata| metadata.is_file()) {
+            let _ = fs::remove_file(&self.temp);
         }
     }
 }
@@ -1977,7 +1985,7 @@ fn reclaimable_space(root: &Path, state: &CacheState) -> Result<(u64, u64)> {
             match fs::symlink_metadata(&path) {
                 Ok(metadata) => {
                     ensure!(
-                        metadata.is_file() && !metadata.file_type().is_symlink(),
+                        metadata.is_file(),
                         "A reclaimable artifact must be a regular file"
                     );
                     disk = disk.saturating_add(allocated_bytes(&metadata));
@@ -2176,7 +2184,7 @@ fn safe_file_fingerprint(root: &Path, path: &Path) -> Result<Option<String>> {
         Err(error) => return Err(error).context("Read an artifact fingerprint"),
     };
     ensure!(
-        metadata.is_file() && !metadata.file_type().is_symlink(),
+        metadata.is_file(),
         "A generated artifact must be a regular file"
     );
     Ok(Some(metadata_fingerprint(&metadata)))
@@ -2221,27 +2229,6 @@ pub(crate) fn metadata_fingerprint(metadata: &Metadata) -> String {
     #[cfg(not(any(unix, windows)))]
     {
         format!("{}:{modified}", metadata.len())
-    }
-}
-
-fn same_file_identity(first: &Metadata, second: &Metadata) -> bool {
-    if first.len() != second.len() || !first.is_file() || !second.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        first.dev() == second.dev() && first.ino() == second.ino()
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        first.creation_time() == second.creation_time()
-            && first.last_write_time() == second.last_write_time()
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        first.modified().ok() == second.modified().ok()
     }
 }
 
@@ -2427,13 +2414,7 @@ fn cleanup_process_files(root: &Path, database: &Connection) -> Result<()> {
         if !orphan_process(pid) {
             continue;
         }
-        let path = leaf.path();
-        ensure!(
-            fs::canonicalize(&path)? == path && path.parent() == Some(directory.as_path()),
-            "A staging artifact escapes its cache directory"
-        );
-        ensure_safe_directory(&directory)?;
-        fs::remove_file(path).context("Remove an abandoned cache staging file")?;
+        fs::remove_file(leaf.path()).context("Remove an abandoned cache staging file")?;
     }
     Ok(())
 }

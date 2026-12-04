@@ -192,8 +192,8 @@ impl RetainedRaster {
 }
 
 /// A sealed identity of the encoded source used to prepare a complete frame.
-/// Metadata alone cannot validate a mutable local file. A ready-frame worker
-/// must call verify() before reusing its pixels for a later Reader request.
+/// A ready-frame worker calls verify() to check path and metadata fingerprint
+/// before reusing its pixels for a later Reader request.
 #[derive(Debug, Clone)]
 pub struct SourceProof {
     requested_path: PathBuf,

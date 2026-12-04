@@ -269,7 +269,6 @@ enum read_status { READ_ERROR = -1, READ_MISSING = 0, READ_OK = 1 };
 
 static enum read_status private_dir_read(const struct private_dir *dir, const char *leaf,
                                          char *buffer, size_t capacity, size_t *out_len) {
-    if (!private_dir_current(dir)) return READ_ERROR;
     int fd = openat(dir->fd, leaf, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return errno == ENOENT ? READ_MISSING : READ_ERROR;
     struct stat st;
@@ -1609,37 +1608,22 @@ static bool lease_still_valid(const struct lease_context *ctx,
     return capture_lease(ctx, &current) && lease_equal(initial, &current);
 }
 
-static bool target_is_absent(const struct private_dir *dir, const char *leaf) {
-    if (!private_dir_current(dir)) return false;
-    int fd = openat(dir->fd, leaf, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    if (fd >= 0) {
-        close(fd);
-        return false;
-    }
-    return errno == ENOENT;
-}
-
 static bool publish_calibration_record(const struct lease_context *ctx,
                                        const struct lease_identity *initial,
                                        const char *content, size_t content_len) {
     static const char *TARGET = "native-portrait-calibration";
     static const char *PENDING = "native-portrait-calibration.pending";
 
-    if (content_len > MAX_MARKER_BYTES ||
-        !private_dir_current(&ctx->dir) ||
-        !lease_still_valid(ctx, initial) ||
-        !target_is_absent(&ctx->dir, TARGET))
+    if (content_len > MAX_MARKER_BYTES)
         return false;
 
     int fd = openat(ctx->dir.fd, PENDING,
-                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return false;
 
     bool ok = write_all_fd(fd, content, content_len) &&
-              fsync(fd) == 0 &&
               lease_still_valid(ctx, initial);
-    close(fd);
-    if (!ok) return false;
+    if (close(fd) < 0 || !ok) return false;
 
     return syscall(SYS_renameat2, ctx->dir.fd, PENDING, ctx->dir.fd, TARGET,
                    (unsigned int)RENAME_NOREPLACE) == 0;
@@ -1647,7 +1631,7 @@ static bool publish_calibration_record(const struct lease_context *ctx,
 
 static bool publish_done(int dir_fd, const char *done) {
     int fd = openat(dir_fd, "native-read-done.pending",
-                    O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+                    O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
     if (fd < 0) return false;
     size_t length = strlen(done);
     bool wrote = write_all_fd(fd, done, length);

@@ -509,7 +509,6 @@ fn write_stream(
             .context("Write the source artifact stream")?;
     }
     ensure!(total > 0, "The source artifact is empty");
-    output.flush().context("Flush the source artifact stream")?;
     Ok(total)
 }
 

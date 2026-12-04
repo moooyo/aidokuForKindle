@@ -33,11 +33,11 @@ if [ "${1:-}" = upgrade ]; then exit 0; fi
 # KPM also invokes uninstall after a failed install hook. Such a hook already
 # restored its program backups, which this cleanup must leave untouched.
 if ! regular "$PACKAGE_DIR/.aidoku-installation-complete"; then exit 0; fi
-regular "$MANIFEST" && [ "$(cat "$PACKAGE_DIR/.aidoku-installation-complete")" = "$(sha "$MANIFEST")" ] || fail 'The completed package marker differs.'
+manifest_sha=$(sha "$MANIFEST") || fail 'The installed program allowlist is unavailable.'
+[ "$(cat "$PACKAGE_DIR/.aidoku-installation-complete")" = "$manifest_sha" ] || fail 'The completed package marker differs.'
 no_app && [ ! -e /tmp/aidoku-launcher.lock ] && [ ! -L /tmp/aidoku-launcher.lock ] || fail 'Exit Aidoku before uninstalling this package.'
-regular "$MANIFEST" || fail 'The installed program allowlist is unavailable.'
 while IFS='|' read -r expected size mode relative; do
-    hash "$expected" && safe_relative "$relative" && safe_destination "$relative" || fail 'An uninstall destination is unsafe.'
+    hash "$expected" && safe_destination "$relative" || fail 'An uninstall destination is unsafe.'
     target=/mnt/us/$relative
     if regular "$target" && [ "$(sha "$target")" = "$expected" ]; then rm "$target"; fi
 done <"$MANIFEST"

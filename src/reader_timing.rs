@@ -1066,7 +1066,7 @@ pub fn finish(success: bool) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        options.mode(0o600);
     }
     let mut file = options
         .open(&recorder.output)
@@ -1075,8 +1075,6 @@ pub fn finish(success: bool) -> Result<()> {
         .context("Write the performance trace")?;
     file.write_all(b"\n")
         .context("Finish the performance trace")?;
-    file.sync_all()
-        .context("Synchronize the performance trace")?;
     Ok(())
 }
 

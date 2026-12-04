@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     env,
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     process::Command,
     time::Instant,
 };
@@ -352,7 +352,6 @@ fn real_local_cover_persistence_trial() -> Result<()> {
         .mode(0o700)
         .create(&root)
         .context("Create the separate trial workspace; it must not already exist")?;
-    let owned = fs::symlink_metadata(&root)?;
     let warmup = run_pair(&root.join("warmup"), &inputs, true, true)?;
     let mut pairs = Vec::with_capacity(PAIR_COUNT);
     for pair in 0..PAIR_COUNT {
@@ -379,14 +378,6 @@ fn real_local_cover_persistence_trial() -> Result<()> {
     serde_json::to_writer_pretty(&mut file, &report)?;
     writeln!(file)?;
     file.sync_all()?;
-    let current = fs::symlink_metadata(&root)?;
-    ensure!(
-        current.is_dir()
-            && current.dev() == owned.dev()
-            && current.ino() == owned.ino()
-            && root.canonicalize()? == root,
-        "The owned trial workspace changed; refusing to remove it"
-    );
     fs::remove_dir_all(&root).context("Remove the completed trial workspace")?;
     Ok(())
 }

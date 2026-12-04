@@ -86,11 +86,22 @@ fn database_stamp(database: &Path) -> Option<DatabaseStamp> {
 }
 
 fn read_cached(path: &Path, expected: DatabaseStamp) -> Option<StartupStyle> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_BYTES as u64 {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    if !fs::symlink_metadata(path).ok()?.file_type().is_file() {
         return None;
     }
-    let file = fs::File::open(path).ok()?;
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_BYTES as u64 {
+        return None;
+    }
     let mut raw = String::new();
     file.take((MAX_BYTES + 1) as u64)
         .read_to_string(&mut raw)
@@ -151,7 +162,7 @@ fn write_cached(directory: &Path, style: &StartupStyle, stamp: DatabaseStamp) {
     let Ok(mut file) = options.open(&pending) else {
         return;
     };
-    if file.write_all(content.as_bytes()).is_err() || file.flush().is_err() {
+    if file.write_all(content.as_bytes()).is_err() {
         let _ = fs::remove_file(&pending);
         return;
     }

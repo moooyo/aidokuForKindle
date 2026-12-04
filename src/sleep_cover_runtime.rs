@@ -46,12 +46,7 @@ impl<Request: Eq> SleepCoverRuntime<Request> {
             self.cancel();
             return Ok(CoverProgress::Stock);
         };
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.request == request)
-        {
-            let pending = self.pending.as_ref().expect("The matching request exists");
+        if let Some(pending) = self.pending.as_ref().filter(|pending| pending.request == request) {
             let elapsed = now.saturating_duration_since(pending.started);
             if elapsed >= PRESENTATION_TIMEOUT {
                 self.cancel();

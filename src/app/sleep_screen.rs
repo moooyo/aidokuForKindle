@@ -210,16 +210,15 @@ fn prepare_cover(
             let raw = cache
                 .lookup_raw(&request)?
                 .context("The local sleep cover is unavailable")?;
-            let mut digest = Sha256::new();
-            for value in [
-                book.source_id.as_bytes(),
-                book.id.as_bytes(),
-                book.cover.as_bytes(),
-            ] {
-                digest.update((value.len() as u64).to_le_bytes());
-                digest.update(value);
-            }
-            (raw, format!("{:x}", digest.finalize()))
+            let scope = format!(
+                "local:{}:{}:{}:{}:{}",
+                book.source_id.len(),
+                book.source_id,
+                book.id.len(),
+                book.id,
+                book.cover
+            );
+            (raw, scope)
         } else {
             let configuration = configuration.context("The sleep cover source is not installed")?;
             let scope = cover_jobs::remote_cover_identity(&book, &configuration)?;
@@ -394,13 +393,9 @@ impl App {
             return false;
         }
         self.active_sleep_book_id() == Some(identity.book_id.as_str())
-            && self
-                .sleep_screen
-                .book
-                .as_ref()
-                .and_then(|book| CoverIdentity::new(book, self.source_revision))
-                .as_ref()
-                == Some(identity)
+            && self.sleep_screen.book.as_ref().is_some_and(|book| {
+                book.id == identity.book_id && book.source_id == identity.source_id
+            })
     }
 
     fn active_sleep_book_id(&self) -> Option<&str> {

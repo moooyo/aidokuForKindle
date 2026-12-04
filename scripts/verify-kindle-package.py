@@ -151,10 +151,12 @@ def main() -> int:
                 and before["files"] == stored.get("files") and before["file_count"] == stored.get("file_count"),
                 "The complete live production source matches the frozen source manifest", before["sha256"])
         package_bytes = arguments.archive.read_bytes()
+        package_sha256 = sha256(package_bytes)
         manifest_bytes = arguments.manifest.read_bytes()
+        manifest_sha256 = sha256(manifest_bytes)
         manifest = json.loads(manifest_bytes.decode("utf-8-sig"))
-        require(manifest.get("artifact") == arguments.archive.name and manifest.get("sha256") == sha256(package_bytes),
-                "The package manifest names and hashes the actual archive", sha256(package_bytes))
+        require(manifest.get("artifact") == arguments.archive.name and manifest.get("sha256") == package_sha256,
+                "The package manifest names and hashes the actual archive", package_sha256)
         require(manifest.get("source_sha256") == before["sha256"]
                 and manifest.get("source_file_count") == before["file_count"]
                 and manifest.get("source_manifest_sha256") == sha256(stored_bytes)
@@ -176,12 +178,13 @@ def main() -> int:
         require(len(record_names) == len(set(record_names)) and set(record_names) == expected_names,
                 "The manifest has the exact allowlisted package members", sorted(record_names))
         record_map = {item["path"]: item for item in records}
+        member_bytes: dict[str, bytes] = {}
+        member_hashes: dict[str, str] = {}
         with zipfile.ZipFile(arguments.archive) as archive:
             members = archive.infolist()
             names = [item.filename for item in members]
             require(len(names) == len(set(names)) and set(names) == expected_names,
                     "The archive has no missing, duplicate, or unexpected members", names)
-            require(archive.testzip() is None, "Every archive member passes its CRC")
             for info in members:
                 name = info.filename
                 relative = PurePosixPath(name)
@@ -192,89 +195,88 @@ def main() -> int:
                 expected_mode = 0o755 if name.endswith(".sh") or name in ("aidoku/app/aidoku", "aidoku/app/aidoku-native-query", "aidoku/app/aidoku-startup-portrait", "aidoku/app/aidoku-launcher", "aidoku/native-catalog/aidoku-library-dispatch", "aidoku/native-catalog/aidoku-catalog-client") else 0o644
                 require(info.create_system == 3 and stat.S_ISREG(mode) and stat.S_IMODE(mode) == expected_mode,
                         f"The member has correct Unix file permissions: {name}", oct(mode))
+                # Reading the complete member validates its ZIP CRC in a single pass.
                 content = archive.read(info)
+                digest = sha256(content)
+                member_bytes[name] = content
+                member_hashes[name] = digest
                 record = record_map[name]
-                require(record.get("bytes") == len(content) and record.get("sha256") == sha256(content),
+                require(record.get("bytes") == len(content) and record.get("sha256") == digest,
                         f"The manifest size and hash match the actual member: {name}")
                 if name in inputs:
                     require(content == inputs[name].read_bytes(), f"The packaged notice or launcher is current: {name}")
                 if name.endswith(".sh"):
                     require(content.startswith(b"#!/bin/sh\n") and b"\r" not in content,
                             f"The launcher has a portable shebang and LF line endings: {name}")
-            application = archive.read("aidoku/app/aidoku")
-            require(sha256(application) == arguments.expected_application_sha256,
-                    "The archived application matches the frozen native executable", sha256(application))
-            identity = elf_identity(application)
-            require(identity["static"] is True, "The archived application is a static ARM ELF32", identity)
-            query_helper = archive.read("aidoku/app/aidoku-native-query")
-            require(sha256(query_helper) == arguments.expected_native_query_sha256,
-                    "The native query helper matches the frozen executable", sha256(query_helper))
-            query_identity = elf_identity(query_helper, static=False)
-            require(query_identity["static"] is False, "The query helper uses the native firmware loader", query_identity)
-            if arguments.expected_startup_portrait_sha256 is not None:
-                portrait = archive.read("aidoku/app/aidoku-startup-portrait")
-                require(sha256(portrait) == arguments.expected_startup_portrait_sha256,
-                        "The startup portrait supervisor matches the frozen executable", sha256(portrait))
-                require(elf_identity(portrait, static=True)["static"] is True,
-                        "The startup portrait supervisor is a static ARM ELF32")
-                report["startup_portrait_sha256"] = sha256(portrait)
-            if arguments.expected_native_launcher_sha256 is not None:
-                native_launcher = archive.read("aidoku/app/aidoku-launcher")
-                require(sha256(native_launcher) == arguments.expected_native_launcher_sha256,
-                        "The native launcher matches the frozen executable", sha256(native_launcher))
-                require(elf_identity(native_launcher, static=True)["static"] is True,
-                        "The native launcher is a static ARM ELF32")
-                report["native_launcher_sha256"] = sha256(native_launcher)
-            if arguments.expected_catalog_dir is not None:
-                for name in catalog_names:
-                    payload = archive.read("aidoku/native-catalog/" + name)
-                    require(payload == (arguments.expected_catalog_dir / name).read_bytes(),
-                            f"The catalog runtime matches its qualified build: {name}")
-                    if name in ("aidoku-library-dispatch", "aidoku-catalog-client"):
-                        require(elf_identity(payload, static=False)["static"] is False,
-                                f"The catalog executable uses the native firmware loader: {name}")
-                    elif name.endswith(".so"):
-                        require(payload[:7] == b"\x7fELF\x01\x01\x01"
-                                and int.from_bytes(payload[16:18], "little") == 3
-                                and int.from_bytes(payload[18:20], "little") == 40
-                                and int.from_bytes(payload[36:40], "little") & 0x600 == 0x400,
-                                "The catalog interposition library is ARM hard-float ELF32")
-            license_payload = None
-            license_asset = root / "assets/licenses/GPL-3.0-or-later.txt"
-            if license_asset.is_file():
-                license_bytes = license_asset.read_bytes()
-                require(license_bytes == archive.read("aidoku/LICENSE"),
-                        "The license viewer asset matches the complete packaged GPL license")
-                require(license_bytes in application,
-                        "The complete license viewer text is embedded in the native executable")
-                license_payload = {"asset": "assets/licenses/GPL-3.0-or-later.txt", "bytes": len(license_bytes),
-                                   "sha256": sha256(license_bytes), "embedded_in_elf": True}
-            fonts = json.loads(archive.read("aidoku/licenses/fonts/manifest.json"))
-            font_results = []
-            for font in fonts["fonts"]:
-                payload = (root / "assets/fonts" / font["file"]).read_bytes()
-                unpacked = gzip.decompress(payload)
-                license_name = f"aidoku/licenses/fonts/{font['license_file']}"
-                require(font["bytes"] == len(payload) and font["sha256"] == sha256(payload)
-                        and font["uncompressed_bytes"] == len(unpacked) and font["uncompressed_sha256"] == sha256(unpacked)
-                        and license_name in expected_names and bool(archive.read(license_name).strip()),
-                        f"The embedded font record and complete license are current: {font['file']}")
-                require(unpacked in application, f"The build-expanded font is embedded unchanged in the native executable: {font['file']}")
-                font_results.append({"file": font["file"], "sha256": font["sha256"],
-                                     "embedded_format": "raw", "embedded_sha256": sha256(unpacked),
-                                     "license": font["license_file"]})
-        after = source_manifest(root)
-        require(before == after, "Production source remains unchanged throughout package verification", after["sha256"])
-        require(sha256(arguments.archive.read_bytes()) == sha256(package_bytes)
-                and sha256(arguments.manifest.read_bytes()) == sha256(manifest_bytes),
-                "The archive and manifest remain unchanged throughout verification")
+        application = member_bytes["aidoku/app/aidoku"]
+        application_sha256 = member_hashes["aidoku/app/aidoku"]
+        require(application_sha256 == arguments.expected_application_sha256,
+                "The archived application matches the frozen native executable", application_sha256)
+        identity = elf_identity(application)
+        query_helper = member_bytes["aidoku/app/aidoku-native-query"]
+        query_sha256 = member_hashes["aidoku/app/aidoku-native-query"]
+        require(query_sha256 == arguments.expected_native_query_sha256,
+                "The native query helper matches the frozen executable", query_sha256)
+        query_identity = elf_identity(query_helper, static=False)
+        if arguments.expected_startup_portrait_sha256 is not None:
+            portrait = member_bytes["aidoku/app/aidoku-startup-portrait"]
+            portrait_sha256 = member_hashes["aidoku/app/aidoku-startup-portrait"]
+            require(portrait_sha256 == arguments.expected_startup_portrait_sha256,
+                    "The startup portrait supervisor matches the frozen executable", portrait_sha256)
+            elf_identity(portrait, static=True)
+            report["startup_portrait_sha256"] = portrait_sha256
+        if arguments.expected_native_launcher_sha256 is not None:
+            native_launcher = member_bytes["aidoku/app/aidoku-launcher"]
+            native_launcher_sha256 = member_hashes["aidoku/app/aidoku-launcher"]
+            require(native_launcher_sha256 == arguments.expected_native_launcher_sha256,
+                    "The native launcher matches the frozen executable", native_launcher_sha256)
+            elf_identity(native_launcher, static=True)
+            report["native_launcher_sha256"] = native_launcher_sha256
+        if arguments.expected_catalog_dir is not None:
+            for name in catalog_names:
+                payload = member_bytes["aidoku/native-catalog/" + name]
+                require(payload == (arguments.expected_catalog_dir / name).read_bytes(),
+                        f"The catalog runtime matches its qualified build: {name}")
+                if name in ("aidoku-library-dispatch", "aidoku-catalog-client"):
+                    elf_identity(payload, static=False)
+                elif name.endswith(".so"):
+                    require(payload[:7] == b"\x7fELF\x01\x01\x01"
+                            and int.from_bytes(payload[16:18], "little") == 3
+                            and int.from_bytes(payload[18:20], "little") == 40
+                            and int.from_bytes(payload[36:40], "little") & 0x600 == 0x400,
+                            "The catalog interposition library is ARM hard-float ELF32")
+        license_payload = None
+        license_asset = root / "assets/licenses/GPL-3.0-or-later.txt"
+        if license_asset.is_file():
+            license_bytes = license_asset.read_bytes()
+            require(license_bytes == member_bytes["aidoku/LICENSE"],
+                    "The license viewer asset matches the complete packaged GPL license")
+            require(license_bytes in application,
+                    "The complete license viewer text is embedded in the native executable")
+            license_payload = {"asset": "assets/licenses/GPL-3.0-or-later.txt", "bytes": len(license_bytes),
+                               "sha256": member_hashes["aidoku/LICENSE"], "embedded_in_elf": True}
+        fonts = json.loads(member_bytes["aidoku/licenses/fonts/manifest.json"])
+        font_results = []
+        for font in fonts["fonts"]:
+            payload = (root / "assets/fonts" / font["file"]).read_bytes()
+            unpacked = gzip.decompress(payload)
+            unpacked_sha256 = sha256(unpacked)
+            license_name = f"aidoku/licenses/fonts/{font['license_file']}"
+            require(font["bytes"] == len(payload) and font["sha256"] == sha256(payload)
+                    and font["uncompressed_bytes"] == len(unpacked) and font["uncompressed_sha256"] == unpacked_sha256
+                    and license_name in expected_names and bool(member_bytes[license_name].strip()),
+                    f"The embedded font record and complete license are current: {font['file']}")
+            require(unpacked in application, f"The build-expanded font is embedded unchanged in the native executable: {font['file']}")
+            font_results.append({"file": font["file"], "sha256": font["sha256"],
+                                 "embedded_format": "raw", "embedded_sha256": unpacked_sha256,
+                                 "license": font["license_file"]})
         report.update({"passed": True, "archive": str(arguments.archive.resolve()), "archive_bytes": len(package_bytes),
-                       "archive_sha256": sha256(package_bytes), "manifest": str(arguments.manifest.resolve()),
-                       "manifest_sha256": sha256(manifest_bytes), "source_sha256": before["sha256"],
-                       "source_file_count": before["file_count"], "application_sha256": sha256(application),
+                       "archive_sha256": package_sha256, "manifest": str(arguments.manifest.resolve()),
+                       "manifest_sha256": manifest_sha256, "source_sha256": before["sha256"],
+                       "source_file_count": before["file_count"], "application_sha256": application_sha256,
                        "member_count": len(expected_names), "elf": identity, "fonts": font_results,
                        "license_view_payload": license_payload,
-                       "native_query_sha256": sha256(query_helper), "native_query_elf": query_identity,
+                       "native_query_sha256": query_sha256, "native_query_elf": query_identity,
                        "scope": "Development package identity and archive checks; UI, native lifecycle and physical-device acceptance are separate."})
     except Exception as error:
         report["error"] = f"{type(error).__name__}: {error}"

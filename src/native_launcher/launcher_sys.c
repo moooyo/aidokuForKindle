@@ -1409,23 +1409,16 @@ static bool verify_private_record_exact(const struct launcher_state *st, const c
                                         const char *expected, uid_t owner) {
     int fd = openat(st->lock_fd, leaf, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return false;
-    struct stat before, after;
+    struct stat sb;
     size_t elen = strlen(expected);
     char buf[256];
     size_t got = 0;
-    bool ok = fstat(fd, &before) == 0 && S_ISREG(before.st_mode) &&
-              before.st_uid == owner && (before.st_mode & 0077) == 0 &&
-              before.st_nlink == 1 && (size_t)before.st_size == elen + 1 &&
+    bool ok = fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode) &&
+              sb.st_uid == owner && (sb.st_mode & 0077) == 0 &&
+              sb.st_nlink == 1 && (size_t)sb.st_size == elen + 1 &&
               elen + 1 <= sizeof(buf) &&
               read_all_bounded(fd, buf, sizeof(buf), &got) &&
-              got == elen + 1 && memcmp(buf, expected, elen) == 0 && buf[elen] == '\n' &&
-              fstat(fd, &after) == 0 &&
-              before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
-              before.st_size == after.st_size &&
-              before.st_mtim.tv_sec == after.st_mtim.tv_sec &&
-              before.st_mtim.tv_nsec == after.st_mtim.tv_nsec &&
-              before.st_ctim.tv_sec == after.st_ctim.tv_sec &&
-              before.st_ctim.tv_nsec == after.st_ctim.tv_nsec;
+              got == elen + 1 && memcmp(buf, expected, elen) == 0 && buf[elen] == '\n';
     close(fd);
     return ok;
 }
@@ -1433,9 +1426,9 @@ static bool verify_private_record_exact(const struct launcher_state *st, const c
 bool sleep_cover_records_match(struct launcher_state *st, bool request_only) {
     if (!sleep_cover_context_is_current(st)) return false;
     uid_t owner = geteuid();
-    struct stat dir_before, dir_after;
-    if (lstat(st->lock_dir, &dir_before) != 0 || !S_ISDIR(dir_before.st_mode) ||
-        dir_before.st_uid != owner || (dir_before.st_mode & 0077) != 0)
+    struct stat dir_st;
+    if (lstat(st->lock_dir, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode) ||
+        dir_st.st_uid != owner || (dir_st.st_mode & 0077) != 0)
         return false;
 
     char gen_val[96], pid_val[32], epoch_val[32], sleep_req[128], cover_exp[160];
@@ -1448,19 +1441,13 @@ bool sleep_cover_records_match(struct launcher_state *st, bool request_only) {
              st->sleep_generation, (long)st->sleep_app_pid, st->nonce,
              st->sleep_epoch, st->sleep_cover_sequence);
 
-    bool ok = verify_private_record_exact(st, "nonce", st->nonce, owner) &&
-              verify_private_record_exact(st, "generation", gen_val, owner) &&
-              verify_private_record_exact(st, "application-pid", pid_val, owner) &&
-              verify_private_record_exact(st, "epoch", epoch_val, owner) &&
-              verify_private_record_exact(st, "sleep-request", sleep_req, owner) &&
-              verify_private_record_exact(st, "sleep-cover-request", cover_exp, owner) &&
-              (request_only || verify_private_record_exact(st, "sleep-cover-ready", cover_exp, owner));
-    if (!ok) return false;
-    if (lstat(st->lock_dir, &dir_after) != 0 ||
-        dir_before.st_dev != dir_after.st_dev || dir_before.st_ino != dir_after.st_ino ||
-        dir_before.st_uid != dir_after.st_uid || dir_before.st_mode != dir_after.st_mode)
-        return false;
-    return sleep_cover_context_is_current(st);
+    return verify_private_record_exact(st, "nonce", st->nonce, owner) &&
+           verify_private_record_exact(st, "generation", gen_val, owner) &&
+           verify_private_record_exact(st, "application-pid", pid_val, owner) &&
+           verify_private_record_exact(st, "epoch", epoch_val, owner) &&
+           verify_private_record_exact(st, "sleep-request", sleep_req, owner) &&
+           verify_private_record_exact(st, "sleep-cover-request", cover_exp, owner) &&
+           (request_only || verify_private_record_exact(st, "sleep-cover-ready", cover_exp, owner));
 }
 
 bool retain_sleep_cover(struct launcher_state *st) {
@@ -1481,12 +1468,8 @@ void handoff_power_display(struct launcher_state *st) {
 
 bool cover_wake_power_is_active(struct launcher_state *st) {
     char *args[] = {"lipc-get-prop", "-s", "com.lab126.powerd", "state", NULL};
-    for (int i = 0; i < 2; ++i) {
-        if (!native_read_command(st, args, false)) return false;
-        if (!(native_read_matches_str(st, "active") || native_read_matches_str(st, "active\n")))
-            return false;
-    }
-    return true;
+    if (!native_read_command(st, args, false)) return false;
+    return native_read_matches_str(st, "active") || native_read_matches_str(st, "active\n");
 }
 
 /* ---- Catalog notification helper path verification ---- */

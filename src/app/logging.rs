@@ -203,21 +203,28 @@ impl LogManager {
             output.write_all(&header)?;
             for name in [PREVIOUS_FILE, CURRENT_FILE] {
                 let source = state.root.join(name);
-                let Some(bytes) = file_bytes(&source)? else {
-                    continue;
+                let input = match open_log_file(&source, false) {
+                    Ok(file) => file,
+                    Err(error)
+                        if error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
                 };
                 ensure!(
-                    bytes <= MAX_LOG_BYTES,
+                    input.metadata()?.len() <= MAX_LOG_BYTES,
                     "An application log exceeds its byte limit"
                 );
-                let mut input = open_log_file(&source, false)?.take(MAX_LOG_BYTES + 1);
-                let written = std::io::copy(&mut input, &mut output)?;
+                let mut bounded = input.take(MAX_LOG_BYTES + 1);
+                let written = std::io::copy(&mut bounded, &mut output)?;
                 ensure!(
                     written <= MAX_LOG_BYTES,
                     "An application log grew beyond its export limit"
                 );
             }
-            output.sync_all().context("Sync the local log export")?;
             Ok(path.clone())
         })();
         drop(output);
@@ -255,7 +262,7 @@ fn ensure_directory(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             ensure!(
-                metadata.is_dir() && !metadata.file_type().is_symlink(),
+                metadata.is_dir(),
                 "An application log directory is not a real directory"
             );
             #[cfg(unix)]
@@ -267,12 +274,15 @@ fn ensure_directory(path: &Path) -> Result<()> {
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(path).context("Create an application log directory")?;
+            let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
             }
+            builder
+                .create(path)
+                .context("Create an application log directory")?;
         }
         Err(error) => return Err(error).context("Inspect an application log directory"),
     }
@@ -283,17 +293,9 @@ fn file_bytes(path: &Path) -> Result<Option<u64>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             ensure!(
-                metadata.is_file() && !metadata.file_type().is_symlink(),
+                metadata.is_file(),
                 "An application log path is not a regular file"
             );
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                ensure!(
-                    metadata.nlink() == 1,
-                    "An application log has multiple links"
-                );
-            }
             Ok(Some(metadata.len()))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -307,7 +309,7 @@ fn create_private_file(path: &Path) -> Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        options.mode(0o600);
     }
     options.open(path).context("Create a local log export")
 }
@@ -332,11 +334,7 @@ fn open_log_file(path: &Path, append: bool) -> Result<File> {
     );
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        ensure!(
-            metadata.nlink() == 1,
-            "The opened application log has multiple links"
-        );
+        use std::os::unix::fs::PermissionsExt;
         if (metadata.permissions().mode() & 0o777) != 0o600 {
             file.set_permissions(fs::Permissions::from_mode(0o600))?;
         }

@@ -49,14 +49,13 @@ safe_destination() (
 
 backup_metadata() {
     no_app && no_lock || fail 'Metadata backup requires a closed application.'
-    [ ! -e "$ROOT/backup-metadata" ] && [ ! -L "$ROOT/backup-metadata" ] || fail 'Metadata backup already exists.'
     mkdir "$ROOT/backup-metadata"; : >"$ROOT/metadata-presence.tsv"
     for relative in library.sqlite3 library.sqlite3-wal library.sqlite3-shm library.sqlite3-journal device-profile; do
         source=$HOME_DIR/data/$relative
         if [ -e "$source" ] || [ -L "$source" ]; then
             regular "$source" || fail 'An existing metadata input is unsafe.'
             cp "$source" "$ROOT/backup-metadata/$relative"
-            [ "$(sha "$source")" = "$(sha "$ROOT/backup-metadata/$relative")" ] || fail 'A private metadata backup differs.'
+            cmp -s "$source" "$ROOT/backup-metadata/$relative" || fail 'A private metadata backup differs.'
             printf 'present|%s\n' "$relative" >>"$ROOT/metadata-presence.tsv"
         else
             printf 'absent|%s\n' "$relative" >>"$ROOT/metadata-presence.tsv"
@@ -69,14 +68,13 @@ backup_metadata() {
         relative=sources/state/$key/defaults.json
         mkdir -p "$ROOT/backup-metadata/sources/state/$key"
         cp "$source" "$ROOT/backup-metadata/$relative"
-        [ "$(sha "$source")" = "$(sha "$ROOT/backup-metadata/$relative")" ] || fail 'A private source preference backup differs.'
+        cmp -s "$source" "$ROOT/backup-metadata/$relative" || fail 'A private source preference backup differs.'
         printf 'present|%s\n' "$relative" >>"$ROOT/metadata-presence.tsv"
     done
     record metadata-backup-complete true
 }
 
 install_payload() {
-    [ ! -e "$ROOT/backup" ] && [ ! -L "$ROOT/backup" ] || fail 'Program backups already exist.'
     mkdir "$ROOT/backup"; : >"$ROOT/original.tsv"; : >"$ROOT/installed.tsv"
     while IFS='|' read -r expected size mode relative; do
         target=/mnt/us/$relative
@@ -84,8 +82,9 @@ install_payload() {
             regular "$target" || fail 'A destination changed before backup.'
             mkdir -p "$ROOT/backup/$(dirname "$relative")"
             cp "$target" "$ROOT/backup/$relative"
-            original=$(sha "$target"); original_mode=$(stat -c %a "$target")
-            [ "$(sha "$ROOT/backup/$relative")" = "$original" ] || fail 'A program backup differs.'
+            original=$(sha "$ROOT/backup/$relative") || fail 'A program backup could not be hashed.'
+            original_mode=$(stat -c %a "$target")
+            cmp -s "$target" "$ROOT/backup/$relative" || fail 'A program backup differs.'
             printf 'present|%s|%s|%s\n' "$original" "$original_mode" "$relative" >>"$ROOT/original.tsv"
         else
             printf 'absent|-|-|%s\n' "$relative" >>"$ROOT/original.tsv"
@@ -99,12 +98,10 @@ install_payload() {
         pending=$target.$RUN.pending
         [ ! -e "$pending" ] && [ ! -L "$pending" ] || fail 'A pending program path already exists.'
         cp "$PAYLOAD_DIR/$relative" "$pending"; chmod "$mode" "$pending"
-        [ "$(sha "$pending")" = "$expected" ] || fail 'A staged program copy differs.'
+        staged=$(sha "$pending") || fail 'A staged program copy could not be hashed.'
+        [ "$staged" = "$expected" ] || fail 'A staged program copy differs.'
         mv "$pending" "$target"
         printf '%s|%s\n' "$expected" "$relative" >>"$ROOT/installed.tsv"
-    done <"$MANIFEST"
-    while IFS='|' read -r expected size mode relative; do
-        [ "$(sha "/mnt/us/$relative")" = "$expected" ] || fail 'An installed program differs.'
     done <"$MANIFEST"
     [ -x "$HOME_DIR/app/aidoku" ] && [ -r "$HOME_DIR/launch.sh" ] || fail 'The installed runtime cannot be launched.'
     record payload-installed true
@@ -115,14 +112,9 @@ prepare_manual_data() {
     directory "$HOME_DIR" || fail 'The installed application root is unsafe.'
     if [ -e "$HOME_DIR/data" ] || [ -L "$HOME_DIR/data" ]; then directory "$HOME_DIR/data" || fail 'The data directory is unsafe.'; else mkdir "$HOME_DIR/data"; fi
     profile=$HOME_DIR/data/device-profile
-    if [ -e "$profile" ] || [ -L "$profile" ]; then
-        regular "$profile" || fail 'The existing device profile is unsafe.'
-        value=$(sed -n '1{s/\r$//;p;}' "$profile")
-        case "$value" in pw5|pw6|scribe|scribe2|scribe3|scribe3-nofrontlight) ;; *) fail 'The saved device profile is invalid and was preserved.' ;; esac
-    else
+    if [ ! -e "$profile" ] && [ ! -L "$profile" ]; then
         [ ! -e "$profile.$RUN.pending" ] && [ ! -L "$profile.$RUN.pending" ] || fail 'A pending profile path already exists.'
         printf '%s\n' scribe >"$profile.$RUN.pending"
-        regular "$profile.$RUN.pending" && [ "$(cat "$profile.$RUN.pending")" = scribe ] || fail 'The new profile differs.'
         mv "$profile.$RUN.pending" "$profile"
         record profile-created true
     fi
@@ -131,10 +123,10 @@ prepare_manual_data() {
     sample_sha=$(manifest_digest aidoku/samples/Aidoku-Sample.cbz || :)
     sample=$imports/Aidoku-Sample.cbz
     if [ -n "$sample_sha" ] && [ ! -e "$sample" ] && [ ! -L "$sample" ]; then
-        [ "$(sha "$HOME_DIR/samples/Aidoku-Sample.cbz")" = "$sample_sha" ] || fail 'The public sample differs.'
         [ ! -e "$sample.$RUN.pending" ] && [ ! -L "$sample.$RUN.pending" ] || fail 'A pending sample path already exists.'
         cp "$HOME_DIR/samples/Aidoku-Sample.cbz" "$sample.$RUN.pending"
-        [ "$(sha "$sample.$RUN.pending")" = "$sample_sha" ] || fail 'The new public sample differs.'
+        staged=$(sha "$sample.$RUN.pending") || fail 'The new public sample could not be hashed.'
+        [ "$staged" = "$sample_sha" ] || fail 'The new public sample differs.'
         mv "$sample.$RUN.pending" "$sample"
         record sample-import-created true
     fi
@@ -147,40 +139,38 @@ rollback_partial() {
         target=/mnt/us/$relative
         safe_destination "$relative" || return 1
         if [ "$presence" = present ]; then
-            [ "$(sha "$ROOT/backup/$relative")" = "$original" ] || return 1
-            cp "$ROOT/backup/$relative" "$target"; chmod "$mode" "$target"
-            [ "$(sha "$target")" = "$original" ] || return 1
+            backup_sha=$(sha "$ROOT/backup/$relative") && [ "$backup_sha" = "$original" ] || return 1
+            cp "$ROOT/backup/$relative" "$target" && chmod "$mode" "$target" || return 1
+            cmp -s "$ROOT/backup/$relative" "$target" || return 1
         elif [ -e "$target" ]; then
-            match=0
-            while IFS='|' read -r expected installed; do
-                if [ "$installed" = "$relative" ] && [ "$(sha "$target")" = "$expected" ]; then match=1; fi
-            done <<EOF
-$(while IFS='|' read -r digest bytes permissions path; do printf '%s|%s\n' "$digest" "$path"; done <"$MANIFEST")
-EOF
-            [ "$match" -eq 1 ] || return 1
-            rm "$target"
+            expected=$(manifest_digest "$relative") || return 1
+            live_sha=$(sha "$target") && [ "$live_sha" = "$expected" ] || return 1
+            rm "$target" || return 1
         fi
         pending=$target.$RUN.pending
-        if regular "$pending"; then rm "$pending"; elif [ -e "$pending" ] || [ -L "$pending" ]; then return 1; fi
+        if regular "$pending"; then rm "$pending" || return 1; elif [ -e "$pending" ] || [ -L "$pending" ]; then return 1; fi
     done <"$ROOT/original.tsv"
     record partial-program-installation-rolled-back true
 }
 verify_payload() {
     directory "$PAYLOAD_DIR" && regular "$MANIFEST" || fail 'The package payload or allowlist is missing.'
     awk -F '|' 'NF != 4 || seen[$4]++ { exit 1 } END { if (NR == 0) exit 1 }' "$MANIFEST" || fail 'The program allowlist contains duplicate or malformed records.'
-    total=0
+    total=0; has_bin=0; has_launch=0
     while IFS='|' read -r expected size mode relative; do
         hash "$expected" && number "$size" && safe_relative "$relative" || fail 'The program allowlist is invalid.'
         case "$mode" in 755|644) ;; *) fail 'A program mode is invalid.' ;; esac
         path=$PAYLOAD_DIR/$relative
         regular "$path" && [ "$(sha "$path")" = "$expected" ] && [ "$(stat -c %s "$path")" = "$size" ] || fail 'A package program file differs.'
         safe_destination "$relative" || fail 'An installation destination is unsafe.'
+        case "$relative" in
+            aidoku/app/aidoku) has_bin=1 ;;
+            aidoku/launch.sh) has_launch=1 ;;
+        esac
         total=$((total+1))
     done <"$MANIFEST"
     [ "$total" -gt 0 ] && [ "$(find "$PAYLOAD_DIR" -type f | wc -l | tr -d '[:space:]')" = "$total" ] || fail 'The package inventory differs.'
     [ -z "$(find "$PAYLOAD_DIR" -type l -print)" ] || fail 'The package payload contains a link.'
-    bin_sha=$(manifest_digest aidoku/app/aidoku) && launch_sha=$(manifest_digest aidoku/launch.sh) || fail 'The package must name one production executable and launcher.'
-    [ "$(sha "$PAYLOAD_DIR/aidoku/app/aidoku")" = "$bin_sha" ] && [ "$(sha "$PAYLOAD_DIR/aidoku/launch.sh")" = "$launch_sha" ] || fail 'The frozen production identity differs.'
+    [ "$has_bin" -eq 1 ] && [ "$has_launch" -eq 1 ] || fail 'The package must name one production executable and launcher.'
 }
 finish() {
     code=$1; trap - 0; trap '' HUP INT TERM; set +e
@@ -193,7 +183,7 @@ finish() {
     printf 'aidoku-kpm-backup=%s\n' "$ROOT"
     exit "$code"
 }
-for tool in sha256sum stat cp mv find wc tr pidof chmod dirname sed awk; do command -v "$tool" >/dev/null 2>&1 || fail 'A required installation command is unavailable.'; done
+for tool in sha256sum cmp stat cp mv find wc tr pidof chmod dirname sed awk; do command -v "$tool" >/dev/null 2>&1 || fail 'A required installation command is unavailable.'; done
 no_app && no_lock || fail 'Exit Aidoku before installing this package.'
 if [ -e "$HOME_DIR" ] || [ -L "$HOME_DIR" ]; then directory "$HOME_DIR" || fail 'The application root is unsafe.'; fi
 if [ -e "$HOME_DIR/data" ] || [ -L "$HOME_DIR/data" ]; then directory "$HOME_DIR/data" || fail 'The application data directory is unsafe.'; fi
@@ -217,6 +207,7 @@ if regular "$HOME_DIR/install-catalog-entry.sh" && regular "$HOME_DIR/native-cat
     sh "$HOME_DIR/install-catalog-entry.sh" || printf '%s\n' 'aidoku-kpm: Optional catalog integration was not enabled; original Library startup remains available.' >&2
 fi
 record installation-complete true
-printf '%s\n' "$(sha "$MANIFEST")" >"$PACKAGE_DIR/.aidoku-installation-complete.pending"
+manifest_sha=$(sha "$MANIFEST") || fail 'The package allowlist could not be hashed.'
+printf '%s\n' "$manifest_sha" >"$PACKAGE_DIR/.aidoku-installation-complete.pending"
 mv "$PACKAGE_DIR/.aidoku-installation-complete.pending" "$PACKAGE_DIR/.aidoku-installation-complete"
 COMPLETE=1

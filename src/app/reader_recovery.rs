@@ -186,7 +186,8 @@ impl RecoveryChapterHint {
         let title = chapter
             .map(|chapter| safe_chapter_title(&chapter.title))
             .unwrap_or_default();
-        let fingerprint = format!("{:x}", Sha256::digest(id.as_bytes()))[..6].to_uppercase();
+        let digest = Sha256::digest(id.as_bytes());
+        let fingerprint = format!("{:02X}{:02X}{:02X}", digest[0], digest[1], digest[2]);
         Self {
             number,
             title,

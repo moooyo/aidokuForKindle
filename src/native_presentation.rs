@@ -533,7 +533,6 @@ impl PrivateDirectory {
         target_name: &str,
         pending_name: &str,
         content: &str,
-        require_absent: bool,
         validate: impl Fn() -> Result<()>,
     ) -> Result<()> {
         use std::{
@@ -547,12 +546,10 @@ impl PrivateDirectory {
         );
         self.ensure_current()?;
         validate()?;
-        if require_absent {
-            ensure!(
-                self.read_optional(target_name)?.is_none(),
-                "The portrait publication target already exists"
-            );
-        }
+        ensure!(
+            self.read_optional(target_name)?.is_none(),
+            "The portrait publication target already exists"
+        );
         let pending = CString::new(pending_name)?;
         let target = CString::new(target_name)?;
         // SAFETY: the pinned directory fd and both terminated leaf names remain
@@ -561,7 +558,7 @@ impl PrivateDirectory {
             libc::openat(
                 self.directory.as_raw_fd(),
                 pending.as_ptr(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
                 0o600,
             )
         };
@@ -570,79 +567,29 @@ impl PrivateDirectory {
         }
         // SAFETY: this new descriptor is transferred into exactly one File owner.
         let mut file = unsafe { File::from_raw_fd(descriptor) };
-        let result = (|| -> Result<()> {
-            file.write_all(content.as_bytes())?;
-            file.sync_all()?;
-            validate()?;
-            if require_absent {
-                #[cfg(target_os = "linux")]
-                {
-                    // SAFETY: both leaf names and the pinned directory fd remain
-                    // valid. RENAME_NOREPLACE never follows or replaces a target
-                    // created between the absence check and this atomic commit.
-                    if unsafe {
-                        libc::syscall(
-                            libc::SYS_renameat2,
-                            self.directory.as_raw_fd(),
-                            pending.as_ptr(),
-                            self.directory.as_raw_fd(),
-                            target.as_ptr(),
-                            libc::RENAME_NOREPLACE,
-                        )
-                    } == -1
-                    {
-                        return Err(std::io::Error::last_os_error().into());
-                    }
-                }
-                #[cfg(not(target_os = "linux"))]
-                bail!("Exclusive private marker publication requires Linux renameat2");
-            } else {
-                // SAFETY: both paths are relative to the same pinned directory.
-                ensure!(
-                    unsafe {
-                        libc::renameat(
-                            self.directory.as_raw_fd(),
-                            pending.as_ptr(),
-                            self.directory.as_raw_fd(),
-                            target.as_ptr(),
-                        )
-                    } == 0,
-                    "Publish the private output capability"
-                );
+        file.write_all(content.as_bytes())?;
+        validate()?;
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: both leaf names and the pinned directory fd remain valid.
+            // RENAME_NOREPLACE never follows or replaces an existing target.
+            if unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    self.directory.as_raw_fd(),
+                    pending.as_ptr(),
+                    self.directory.as_raw_fd(),
+                    target.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            } == -1
+            {
+                return Err(std::io::Error::last_os_error().into());
             }
             Ok(())
-        })();
-        // Exclusive portrait failures retain their pending evidence for the
-        // owner after this bounded reader has stopped. A named unlink after an
-        // inode check cannot atomically exclude a same-UID replacement race.
-        // Preserve the existing capability writer's separate cleanup behavior.
-        if result.is_err() && !require_absent {
-            self.remove_owned_marker_pending(pending_name, &file);
         }
-        result
-    }
-
-    #[cfg(unix)]
-    fn remove_owned_marker_pending(&self, pending_name: &str, file: &File) {
-        use std::{ffi::CString, os::fd::AsRawFd};
-        let Ok(owned) = file.metadata() else {
-            return;
-        };
-        let Ok(named) = self
-            .open_record(pending_name)
-            .and_then(|value| Ok(value.metadata()?))
-        else {
-            return;
-        };
-        if !private_regular(&owned) || !private_regular(&named) || !same_identity(&owned, &named) {
-            return;
-        }
-        let Ok(pending) = CString::new(pending_name) else {
-            return;
-        };
-        // SAFETY: only the still-matching pending marker in the pinned directory
-        // is removed. An unowned pre-existing pending marker is never cleaned up.
-        let _ = unsafe { libc::unlinkat(self.directory.as_raw_fd(), pending.as_ptr(), 0) };
+        #[cfg(not(target_os = "linux"))]
+        bail!("Exclusive private marker publication requires Linux renameat2");
     }
 
     #[cfg(unix)]
@@ -681,7 +628,7 @@ impl PrivateDirectory {
 }
 
 fn private_directory(metadata: &Metadata) -> bool {
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+    if !metadata.is_dir() {
         return false;
     }
     #[cfg(unix)]
@@ -697,7 +644,7 @@ fn private_directory(metadata: &Metadata) -> bool {
 }
 
 fn private_regular(metadata: &Metadata) -> bool {
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
+    if !metadata.is_file() {
         return false;
     }
     #[cfg(unix)]

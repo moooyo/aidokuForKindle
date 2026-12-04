@@ -253,9 +253,6 @@ fn prepare(
     };
     let rendered = crate::render_cache::render_import_thumbnail(cache, &page, &raw, &options)?;
     cancellation.check()?;
-    if rendered.cache_path == raw {
-        return Ok(Outcome::Skipped);
-    }
     let Some(alias) = cover_jobs::local_cover_render_alias(&book, &raw, &rendered, &options) else {
         return Ok(Outcome::Skipped);
     };

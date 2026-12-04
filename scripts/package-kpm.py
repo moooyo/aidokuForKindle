@@ -146,14 +146,17 @@ def main() -> None:
         if arguments.sample_cbz is not None:
             inputs["aidoku/samples/Aidoku-Sample.cbz"] = arguments.sample_cbz
         payload: dict[str, tuple[bytes, int]] = {}
+        payload_hashes: dict[str, str] = {}
         records = []
         for name, path in sorted(inputs.items()):
             checked_relative(name)
             executable = name.endswith(".sh") or name in ("aidoku/app/aidoku", "aidoku/app/aidoku-native-query", "aidoku/app/aidoku-startup-portrait", "aidoku/native-catalog/aidoku-library-dispatch", "aidoku/native-catalog/aidoku-catalog-client")
             content = shell_file(path) if name.endswith(".sh") else read_file(path)
             mode = 0o755 if executable else 0o644
+            digest = sha256(content)
             payload[name] = (content, mode)
-            records.append({"path": name, "bytes": len(content), "mode": f"{mode:o}", "sha256": sha256(content)})
+            payload_hashes[name] = digest
+            records.append({"path": name, "bytes": len(content), "mode": f"{mode:o}", "sha256": digest})
         application = payload["aidoku/app/aidoku"][0]
         if len(application) < 52 or application[:7] != b"\x7fELF\x01\x01\x01" or int.from_bytes(application[18:20], "little") != 40:
             raise ValueError("The application must be a prebuilt ELF32 little-endian ARM executable")
@@ -188,22 +191,31 @@ def main() -> None:
             "supported_platforms": ["kindlehf"],
         }
         payload_manifest = "".join(f"{item['sha256']}|{item['bytes']}|{item['mode']}|{item['path']}\n" for item in records).encode("ascii")
+        payload_manifest_sha256 = sha256(payload_manifest)
         members = {f"payload/{name}": value for name, value in payload.items()}
-        members["manifest.json"] = ((json.dumps(manifest, indent=2) + "\n").encode("utf-8"), 0o644)
+        member_hashes = {f"payload/{name}": digest for name, digest in payload_hashes.items()}
+        manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+        members["manifest.json"] = (manifest_bytes, 0o644)
+        member_hashes["manifest.json"] = sha256(manifest_bytes)
         members["payload.tsv"] = (payload_manifest, 0o644)
+        member_hashes["payload.tsv"] = payload_manifest_sha256
         for name in ("install.sh", "launch.sh", "uninstall.sh"):
-            members[name] = (shell_file(root / "packaging/kpm" / name), 0o755)
+            hook_bytes = shell_file(root / "packaging/kpm" / name)
+            members[name] = (hook_bytes, 0o755)
+            member_hashes[name] = sha256(hook_bytes)
         output.parent.mkdir(parents=True, exist_ok=True)
         write_archive(output, members)
+        with output.open("rb") as handle:
+            archive_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
         report_path.write_text(json.dumps({
             "artifact": output.name,
-            "sha256": sha256(output.read_bytes()),
-            "application_sha256": sha256(application),
-            "payload_manifest_sha256": sha256(payload_manifest),
+            "sha256": archive_sha256,
+            "application_sha256": payload_hashes["aidoku/app/aidoku"],
+            "payload_manifest_sha256": payload_manifest_sha256,
             "manifest": manifest,
             "payload": records,
             "files": [
-                {"path": name, "bytes": len(content), "mode": f"{mode:o}", "sha256": sha256(content)}
+                {"path": name, "bytes": len(content), "mode": f"{mode:o}", "sha256": member_hashes[name]}
                 for name, (content, mode) in sorted(members.items())
             ],
             "evidence": "Static KPM packaging of prebuilt inputs; device acceptance is recorded separately.",

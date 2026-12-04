@@ -12,8 +12,8 @@
 static int qualify_file(const char *path,const char *expected,char identity[192]) {
     int descriptor=open(path,O_RDONLY|O_CLOEXEC);
     if (descriptor<0) return 0;
-    struct stat before,after;
-    if (fstat(descriptor,&before)!=0 || !S_ISREG(before.st_mode) || before.st_size<=0 || before.st_size>1024*1024) { close(descriptor);return 0; }
+    struct stat status;
+    if (fstat(descriptor,&status)!=0 || !S_ISREG(status.st_mode) || status.st_size<=0 || status.st_size>1024*1024) { close(descriptor);return 0; }
     struct entry_sha256 hash;entry_sha256_init(&hash);
     unsigned char buffer[65536];
     for (;;) {
@@ -23,16 +23,13 @@ static int qualify_file(const char *path,const char *expected,char identity[192]
         if (size==0) break;
         entry_sha256_update(&hash,buffer,(size_t)size);
     }
-    if (fstat(descriptor,&after)!=0) {close(descriptor);return 0;}
     close(descriptor);
-    char first[192],last[192];entry_identity(&before,first);entry_identity(&after,last);
-    if (strcmp(first,last)!=0) return 0;
     unsigned char digest[32];entry_sha256_finish(&hash,digest);
     char hex[65];const char digits[]="0123456789abcdef";
     for(unsigned index=0;index<32;index++){hex[index*2]=digits[digest[index]>>4];hex[index*2+1]=digits[digest[index]&15];}
     hex[64]=0;
     if(strcmp(hex,expected)!=0)return 0;
-    if(identity)memcpy(identity,first,strlen(first)+1);
+    if(identity)entry_identity(&status,identity);
     return 1;
 }
 int main(int argc,char **argv) {
@@ -64,7 +61,7 @@ int main(int argc,char **argv) {
     if(trace_directory){
         char path[PATH_MAX];int size=snprintf(path,sizeof(path),"%s/native-entry.%ld.tsv",trace_directory,(long)getpid());
         if(size<0 || (size_t)size>=sizeof(path))return 64;
-        trace=open(path,O_WRONLY|O_APPEND|O_CREAT|O_EXCL|O_NOFOLLOW,0600);
+        trace=open(path,O_WRONLY|O_APPEND|O_CREAT|O_EXCL,0600);
         if(trace<0)return 73;
     }
     entry_trace(trace,"wrapper_entered");

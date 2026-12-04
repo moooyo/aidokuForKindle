@@ -178,10 +178,8 @@ impl StartupOptions {
         }
         let mut options = defaults;
         let mut seen = [false; KEYS.len()];
-        for line in bytes.split(|&b| b == b'\n') {
-            let Ok(line) = std::str::from_utf8(line) else {
-                continue;
-            };
+        let text = std::str::from_utf8(bytes).expect("ASCII bytes are valid UTF-8");
+        for line in text.split('\n') {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
@@ -214,10 +212,7 @@ impl StartupOptions {
         let Ok(file) = opts.open(&path) else {
             return Self::default();
         };
-        if !file
-            .metadata()
-            .is_ok_and(|m| m.is_file() && m.len() <= LIMIT as u64)
-        {
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
             return Self::default();
         }
         let mut bytes = Vec::new();

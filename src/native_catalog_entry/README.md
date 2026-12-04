@@ -11,7 +11,7 @@ birth/session-checked child queries the native catalog service, commits recent
 access without the immediate notification, and verifies the unchanged identity
 and file. Failure retains the original timestamp and scan behavior.
 
-On success, the wrapper passes the immutable helper path and hash to the
+On success, the wrapper passes the immutable helper path to the
 document. The independently owned launcher worker consumes the handoff, clears
 it before starting application children, restores native display/input at exit,
 and then publishes the normal catalog notification. The startup timestamp is

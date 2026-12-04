@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -44,7 +43,7 @@ def main() -> None:
         if mode != "reader-floyd-cold":
             assert state["reader_next_frame"]["hits"] >= 1
         report["reader"].append({"case": mode, "method": saved if enabled else "off", "changed_pixels": changed,
-            "width": actual.width, "height": actual.height, "raw_sha256": hashlib.sha256(expected_bytes).hexdigest(),
+            "width": actual.width, "height": actual.height,
             "y4_requested": state["reader_hardware_y4_requested"], "y4_effective": state["reader_hardware_y4_effective"],
             "hardware_y4_available": state["hardware_y4_available"], "next_frame_hits": state["reader_next_frame"]["hits"]})
     for mode, enabled, saved in [

@@ -520,39 +520,33 @@ sleep_cover_records_match() {
     cover_leaves=sleep-cover-request
     [ "${1:-ready}" = request ] || cover_leaves="$cover_leaves sleep-cover-ready"
     # Mutable leaves are read in the existing bounded private reader group.
-    # Exact sizes reject extra lines/NULs; before/after identities reject edits.
+    # Exact sizes reject extra lines and embedded NUL bytes.
     if native_read_command sh -c '
         directory=$1; expected=$2; leaves=$3; owner=$4; shift 4
         [ -d "$directory" ] && [ ! -L "$directory" ] || exit 1
-        directory_record=$(LC_ALL=C stat -c "%d:%i:%u:%f" "$directory") || exit 1
-        directory_tail=${directory_record#*:*:}
-        [ "${directory_tail%%:*}" = "$owner" ] || exit 1
-        case "${directory_tail#*:}" in 41c0|45c0) ;; *) exit 1 ;; esac
+        directory_record=$(LC_ALL=C stat -c "%u:%f" "$directory") || exit 1
+        [ "${directory_record%%:*}" = "$owner" ] || exit 1
+        case "${directory_record#*:}" in 41c0|45c0) ;; *) exit 1 ;; esac
         check_record() {
             path=$directory/$1; value=$2
             [ -f "$path" ] && [ ! -L "$path" ] || return 1
-            before=$(LC_ALL=C stat -c "%d:%i:%u:%f:%h:%s:%Y:%Z" "$path") || return 1
-            tail=${before#*:*:}
-            [ "${tail%%:*}" = "$owner" ] || return 1
-            tail=${tail#*:}
+            meta=$(LC_ALL=C stat -c "%u:%f:%h:%s" "$path") || return 1
+            [ "${meta%%:*}" = "$owner" ] || return 1
+            tail=${meta#*:}
             case "${tail%%:*}" in 8180|8100) ;; *) return 1 ;; esac
             tail=${tail#*:}
             [ "${tail%%:*}" = 1 ] || return 1
-            tail=${tail#*:}
-            [ "${tail%%:*}" = "$((${#value} + 1))" ] || return 1
+            [ "${tail#*:}" = "$((${#value} + 1))" ] || return 1
             IFS= read -r record <"$path" || return 1
-            [ "$record" = "$value" ] || return 1
-            after=$(LC_ALL=C stat -c "%d:%i:%u:%f:%h:%s:%Y:%Z" "$path") || return 1
-            [ "$before" = "$after" ]
+            [ "$record" = "$value" ]
         }
         while [ "$#" -gt 0 ]; do check_record "$1" "$2" || exit 1; shift 2; done
         for leaf in $leaves; do check_record "$leaf" "$expected" || exit 1; done
-        [ "$(LC_ALL=C stat -c "%d:%i:%u:%f" "$directory")" = "$directory_record" ] || exit 1
         printf "cover-ready\n"
     ' sh "$LOCK_DIR" "$cover_expected" "$cover_leaves" "$(id -u)" \
         nonce "$NONCE" generation "$SLEEP_GENERATION:$NONCE" application-pid "$SLEEP_APP_PID" \
         epoch "$SLEEP_EPOCH" sleep-request "$SLEEP_APP_PID $NONCE $SLEEP_EPOCH"; then
-        [ "$(native_read_hex)" = 636f7665722d72656164790a ] && sleep_cover_context_is_current
+        [ "$(native_read_hex)" = 636f7665722d72656164790a ]
     else
         return 1
     fi
@@ -978,9 +972,7 @@ send_resume() {
     signal_child "$APP_PID" "$RUNNER_PID" USR2 || :
 }
 cover_wake_power_is_active() {
-    # A user-wake intent is required by the caller before either observation.
-    native_read_command lipc-get-prop -s com.lab126.powerd state || return 1
-    case "$(native_read_hex)" in 616374697665|6163746976650a) ;; *) return 1 ;; esac
+    # A user-wake intent is required by the caller before querying power state.
     native_read_command lipc-get-prop -s com.lab126.powerd state || return 1
     case "$(native_read_hex)" in 616374697665|6163746976650a) ;; *) return 1 ;; esac
 }
