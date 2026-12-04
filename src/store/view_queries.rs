@@ -87,6 +87,7 @@ pub(crate) struct HistoryViewRow {
 
 #[derive(Debug)]
 pub(crate) struct HistoryLayoutPage<T> {
+    #[cfg(test)]
     pub total: usize,
     pub page: usize,
     pub page_count: usize,
@@ -254,6 +255,7 @@ fn page_bounds(total: usize, page: usize, page_size: usize) -> Result<(usize, us
     Ok((page, (page - 1) * page_size))
 }
 
+#[cfg(test)]
 pub(crate) fn detail_chapter_page_count(total: usize, large: bool) -> usize {
     if large {
         total.div_ceil(16).max(1)
@@ -682,6 +684,7 @@ impl Store {
             .unwrap_or(false))
     }
 
+    #[cfg(test)]
     pub(crate) fn chapters_view_page(
         &self,
         book_id: &str,
@@ -695,6 +698,7 @@ impl Store {
         Ok(ViewPage { total, page, items })
     }
 
+    #[cfg(test)]
     pub(crate) fn detail_chapters_view_page(
         &self,
         book_id: &str,
@@ -779,6 +783,7 @@ impl Store {
         )?)
     }
 
+    #[cfg(test)]
     fn chapter_view_window(
         &self,
         book_id: &str,
@@ -933,7 +938,10 @@ impl Store {
                 break;
             }
         }
+        #[cfg(not(test))]
+        let _ = total;
         Ok(HistoryLayoutPage {
+            #[cfg(test)]
             total,
             page,
             page_count,
@@ -949,6 +957,7 @@ impl Store {
         )?)
     }
 
+    #[cfg(test)]
     pub(crate) fn history_view_page(
         &self,
         page: usize,
@@ -992,7 +1001,10 @@ impl Store {
         drop(statement);
         let (total, page, page_count, window) = planner.finish();
         let items = self.history_view_window(window.offset, window.len, Some(modifier))?;
+        #[cfg(not(test))]
+        let _ = total;
         Ok(HistoryLayoutPage {
+            #[cfg(test)]
             total,
             page,
             page_count,

@@ -489,10 +489,6 @@ impl TouchInput {
         Err(snapshot_pending())
     }
 
-    pub(crate) fn snapshot_required(&self) -> bool {
-        self.reorientation.snapshot_required
-    }
-
     /// Suppress contacts queued while an orientation frame was being applied.
     pub(crate) fn synchronize_after_frame(&mut self) -> std::io::Result<()> {
         self.synchronize_state()

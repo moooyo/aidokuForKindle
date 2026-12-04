@@ -969,6 +969,7 @@ pub fn native_frame_written(token: u64, frame_sequence: u64, elapsed_us: u64, fu
     update(|state, at_us| state.native(token, frame_sequence, elapsed_us, full, None, at_us));
 }
 
+#[cfg(feature = "kindle")]
 pub(crate) fn native_send_accepted(
     token: u64,
     frame_sequence: u64,

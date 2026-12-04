@@ -316,6 +316,7 @@ pub(crate) struct SubmittedUpdate<'a> {
     marker: u32,
 }
 
+#[cfg(test)]
 impl SubmittedUpdate<'_> {
     pub(crate) fn marker(&self) -> u32 {
         self.marker
@@ -1107,11 +1108,6 @@ impl Framebuffer {
         self.send_update_ioctl(MXCFB_SEND_UPDATE_ZELDA, &update)
     }
 
-    /// Apply a request resolved against the current framebuffer bounds.
-    pub(crate) fn refresh_planned(&self, refresh: ResolvedRefresh) -> io::Result<()> {
-        self.refresh_planned_inner(refresh, None).map(|_| ())
-    }
-
     pub(crate) fn refresh_planned_scene(
         &self,
         refresh: ResolvedRefresh,
@@ -1162,6 +1158,7 @@ impl Framebuffer {
     }
 
     /// Submit a full frame and retain its independent accepted marker.
+    #[cfg(test)]
     pub(crate) fn refresh_full_checked(&self) -> io::Result<SubmittedUpdate<'_>> {
         self.refresh_full_inner(None)
     }

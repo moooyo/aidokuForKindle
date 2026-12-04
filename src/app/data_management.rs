@@ -21,6 +21,7 @@ pub(super) struct DataManagementState {
 }
 
 impl DataManagementState {
+    #[cfg(test)]
     pub fn open(data_dir: &Path, write_logs: bool) -> Result<Self> {
         Ok(Self {
             manager: BackupManager::open(data_dir)?,

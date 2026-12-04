@@ -840,6 +840,7 @@ struct Axis {
 }
 
 impl Axis {
+    #[cfg(test)]
     fn new(source_length: u32, target_length: u32) -> Self {
         Self::region(source_length, target_length, 0.0, f64::from(source_length))
     }

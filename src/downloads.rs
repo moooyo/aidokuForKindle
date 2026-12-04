@@ -4142,11 +4142,23 @@ mod tests {
             }
             drop(allowed);
             thread::sleep(delay);
-            failed = failures
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                    count.checked_sub(1)
-                })
-                .is_ok();
+            failed = {
+                let mut current = failures.load(Ordering::Acquire);
+                loop {
+                    let Some(next) = current.checked_sub(1) else {
+                        break false;
+                    };
+                    match failures.compare_exchange_weak(
+                        current,
+                        next,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break true,
+                        Err(actual) => current = actual,
+                    }
+                }
+            };
             if failed {
                 ("text/plain", b"fixture network unavailable")
             } else {

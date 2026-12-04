@@ -4,6 +4,8 @@
 //! malformed or incomplete replies poison the session; they are never retried
 //! as part of a portrait transaction. Callers must finish before publication.
 
+#![cfg_attr(not(feature = "kindle"), allow(dead_code))]
+
 use std::{
     fs::File,
     io::{self, Read, Write},

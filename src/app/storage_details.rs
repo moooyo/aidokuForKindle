@@ -85,6 +85,7 @@ pub(super) struct StorageDetailsResult {
     request: StorageRequest,
     epoch: u64,
     snapshot: StorageDetailsSnapshot,
+    #[cfg(test)]
     pub stats: StorageScanStats,
 }
 
@@ -540,6 +541,8 @@ fn scan_storage_details(
             .context("Observe storage available space")?,
     );
     guard.check()?;
+    #[cfg(not(test))]
+    let _ = stats;
     Ok(StorageDetailsResult {
         request,
         epoch: guard.epoch,
@@ -550,6 +553,7 @@ fn scan_storage_details(
             free_bytes,
             books,
         },
+        #[cfg(test)]
         stats,
     })
 }

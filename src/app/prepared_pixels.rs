@@ -230,6 +230,7 @@ impl PreparedPixels {
     }
 
     /// Compare the immutable shared payload, rather than equal pixel contents.
+    #[cfg(test)]
     pub(super) fn same_allocation(&self, other: &Self) -> bool {
         self.allocation_key() == other.allocation_key()
     }

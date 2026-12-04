@@ -190,48 +190,43 @@ fn projected_controls(
 fn assert_readable_reader_controls(
     pixels: &SharedPixelBuffer<Rgba8Pixel>,
     large: bool,
-    landscape: bool,
+    night_mode: bool,
 ) -> Result<Value> {
     let width = pixels.width();
     let height = pixels.height();
-    let panel_height = if large { 210 } else { 188 };
-    let toolbar_height = if large { 77 } else { 69 };
-    let inset = if large && landscape {
-        120
-    } else if large {
-        24
-    } else {
-        0
-    };
+    let toolbar_height = if large { 72 } else { 64 };
+    let progress_height = if large { 124 } else { 108 };
+    let panel_height = toolbar_height + progress_height;
     let mut paper_pixels = 0;
     for y in height - panel_height..height {
         for x in 0..width {
-            paper_pixels += usize::from(paper(&pixels.as_slice()[(y * width + x) as usize]));
+            paper_pixels +=
+                usize::from(paper(&pixels.as_slice()[(y * width + x) as usize], night_mode));
         }
     }
     let paper_fraction = paper_pixels as f64 / f64::from(width * panel_height);
     ensure!(
         paper_fraction > 0.80,
-        "Reader controls must retain a light opaque surface"
+        "Reader controls must retain a solid themed surface"
     );
     let mut tool_ink = Vec::new();
-    for index in 0..5 {
-        let left = inset + (width - inset * 2) * index / 5 + 4;
-        let right = inset + (width - inset * 2) * (index + 1) / 5 - 4;
+    for index in 0..4 {
+        let left = width * index / 4 + 4;
+        let right = width * (index + 1) / 4 - 4;
         let mut count = 0;
-        for y in height - toolbar_height + 7..height - 10 {
+        for y in height - toolbar_height + 6..height - 6 {
             for x in left..right {
-                let pixel = pixels.as_slice()[(y * width + x) as usize];
-                count += usize::from(pixel.r < 64 && pixel.g < 64 && pixel.b < 64);
+                let pixel = &pixels.as_slice()[(y * width + x) as usize];
+                count += usize::from(ink(pixel, night_mode));
             }
         }
         ensure!(
             count > 40,
-            "Every Reader tool must have readable dark glyphs and labels"
+            "Every Reader tool must have readable themed glyphs and labels"
         );
         tool_ink.push(count);
     }
-    Ok(json!({"light_surface_fraction": paper_fraction, "dark_pixels_per_tool": tool_ink}))
+    Ok(json!({"surface_fraction": paper_fraction, "ink_pixels_per_tool": tool_ink}))
 }
 
 fn configure_layout(
@@ -266,16 +261,31 @@ fn configure_layout(
     state.set_reader_image_next(slint::Image::default());
 }
 
-fn paper(pixel: &Rgba8Pixel) -> bool {
-    pixel.r >= 250 && pixel.g >= 250 && pixel.b >= 250
+fn paper(pixel: &Rgba8Pixel, night_mode: bool) -> bool {
+    if night_mode {
+        pixel.r <= 24 && pixel.g <= 24 && pixel.b <= 24
+    } else {
+        pixel.r >= 250 && pixel.g >= 250 && pixel.b >= 250
+    }
 }
 
-fn bounds(pixels: &SharedPixelBuffer<Rgba8Pixel>) -> Option<(u32, u32, u32, u32)> {
+fn ink(pixel: &Rgba8Pixel, night_mode: bool) -> bool {
+    if night_mode {
+        pixel.r > 128 && pixel.g > 128 && pixel.b > 128
+    } else {
+        pixel.r < 128 && pixel.g < 128 && pixel.b < 128
+    }
+}
+
+fn bounds(
+    pixels: &SharedPixelBuffer<Rgba8Pixel>,
+    night_mode: bool,
+) -> Option<(u32, u32, u32, u32)> {
     let (width, height) = (pixels.width(), pixels.height());
     let mut result: Option<(u32, u32, u32, u32)> = None;
     for y in 0..height {
         for x in 0..width {
-            if paper(&pixels.as_slice()[(y * width + x) as usize]) {
+            if paper(&pixels.as_slice()[(y * width + x) as usize], night_mode) {
                 continue;
             }
             result = Some(match result {
@@ -291,7 +301,7 @@ fn bounds(pixels: &SharedPixelBuffer<Rgba8Pixel>) -> Option<(u32, u32, u32, u32)
 
 fn corner_cover(width: u32, height: u32) -> slint::Image {
     let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
-    let values = [17, 85, 153, 221];
+    let values = [51, 102, 153, 204];
     for y in 0..height {
         for x in 0..width {
             let quadrant = usize::from(x >= width / 2) + 2 * usize::from(y >= height / 2);
@@ -309,10 +319,11 @@ fn corner_cover(width: u32, height: u32) -> slint::Image {
 fn assert_complete_cover(
     pixels: &SharedPixelBuffer<Rgba8Pixel>,
     source: (u32, u32),
+    night_mode: bool,
 ) -> Result<Value> {
     let (width, height) = (pixels.width(), pixels.height());
     let (left, top, right, bottom) =
-        bounds(pixels).context("The complete sleep cover must be visible")?;
+        bounds(pixels, night_mode).context("The complete sleep cover must be visible")?;
     let actual = ((right - left + 1) as f64, (bottom - top + 1) as f64);
     let scale =
         (f64::from(width) / f64::from(source.0)).min(f64::from(height) / f64::from(source.1));
@@ -331,10 +342,10 @@ fn assert_complete_cover(
         "The complete cover must preserve its source aspect ratio"
     );
     for (x_fraction, y_fraction, expected_gray) in [
-        (0.12, 0.12, 17),
-        (0.88, 0.12, 85),
+        (0.12, 0.12, 51),
+        (0.88, 0.12, 102),
         (0.12, 0.88, 153),
-        (0.88, 0.88, 221),
+        (0.88, 0.88, 204),
     ] {
         let x = left + (actual.0 * x_fraction) as u32;
         let y = top + (actual.1 * y_fraction) as u32;
@@ -348,7 +359,7 @@ fn assert_complete_cover(
         for x in 0..width {
             if x + 2 < left || x > right + 2 || y + 2 < top || y > bottom + 2 {
                 ensure!(
-                    paper(&pixels.as_slice()[(y * width + x) as usize]),
+                    paper(&pixels.as_slice()[(y * width + x) as usize], night_mode),
                     "A sleep cover cannot expose the underlying Reader or edge badges"
                 );
             }
@@ -360,7 +371,7 @@ fn assert_complete_cover(
     )
 }
 
-fn assert_text_card(pixels: &SharedPixelBuffer<Rgba8Pixel>) -> Result<Value> {
+fn assert_text_card(pixels: &SharedPixelBuffer<Rgba8Pixel>, night_mode: bool) -> Result<Value> {
     let (width, height) = (pixels.width(), pixels.height());
     let expected = (
         f64::from(width) * 0.12,
@@ -369,7 +380,7 @@ fn assert_text_card(pixels: &SharedPixelBuffer<Rgba8Pixel>) -> Result<Value> {
         f64::from(height) * 0.87,
     );
     let (left, top, right, bottom) =
-        bounds(pixels).context("The text fallback must contain a visible card")?;
+        bounds(pixels, night_mode).context("The text fallback must contain a visible card")?;
     ensure!(
         (f64::from(left) - expected.0).abs() <= 2.0
             && (f64::from(top) - expected.1).abs() <= 2.0
@@ -383,11 +394,16 @@ fn assert_text_card(pixels: &SharedPixelBuffer<Rgba8Pixel>) -> Result<Value> {
             let pixel = &pixels.as_slice()[(y * width + x) as usize];
             if x + 3 < left || x > right + 3 || y + 3 < top || y > bottom + 3 {
                 ensure!(
-                    paper(pixel),
+                    paper(pixel, night_mode),
                     "The text fallback cannot reveal underlying UI or overflow its card"
                 );
             }
-            if x > left + 20 && x + 20 < right && y > top + 20 && y + 20 < bottom && !paper(pixel) {
+            if x > left + 20
+                && x + 20 < right
+                && y > top + 20
+                && y + 20 < bottom
+                && !paper(pixel, night_mode)
+            {
                 body_pixels += 1;
             }
         }
@@ -415,7 +431,7 @@ fn text_region(
     large: bool,
 ) -> (u32, u32, u32, u32) {
     let (width, height) = (f64::from(pixels.width()), f64::from(pixels.height()));
-    let margin = if large { 36.0 } else { 22.0 };
+    let margin = if large { 40.0 } else { 28.0 };
     let (start, end) = if title { (0.18, 0.60) } else { (0.69, 0.84) };
     (
         (width * 0.12 + margin).floor() as u32,
@@ -429,21 +445,22 @@ fn glyph_mask(
     pixels: &SharedPixelBuffer<Rgba8Pixel>,
     title: bool,
     large: bool,
+    night_mode: bool,
     rows: Option<u32>,
 ) -> Result<GlyphMask> {
     let (left, top, right, bottom) = text_region(pixels, title, large);
-    let ink = |x, y| {
-        let pixel = pixels.as_slice()[(y * pixels.width() + x) as usize];
-        pixel.r < 128 && pixel.g < 128 && pixel.b < 128
+    let has_ink = |x, y| {
+        let pixel = &pixels.as_slice()[(y * pixels.width() + x) as usize];
+        ink(pixel, night_mode)
     };
     let first = (top..bottom)
-        .find(|y| (left..right).any(|x| ink(x, *y)))
+        .find(|y| (left..right).any(|x| has_ink(x, *y)))
         .context("The fallback prefix must contain visible glyphs")?;
     let end = rows.map_or(bottom, |rows| (first + rows).min(bottom));
     let mut result: Option<(u32, u32, u32, u32)> = None;
     for y in first..end {
         for x in left..right {
-            if !ink(x, y) {
+            if !has_ink(x, y) {
                 continue;
             }
             result = Some(match result {
@@ -459,7 +476,7 @@ fn glyph_mask(
     let mut mask = Vec::with_capacity((width * height) as usize);
     for y in top..=bottom {
         for x in left..=right {
-            mask.push(ink(x, y));
+            mask.push(has_ink(x, y));
         }
     }
     Ok(GlyphMask {
@@ -499,11 +516,12 @@ fn assert_leading_prefixes(
     reference: &SharedPixelBuffer<Rgba8Pixel>,
     long: &SharedPixelBuffer<Rgba8Pixel>,
     large: bool,
+    night_mode: bool,
 ) -> Result<Value> {
     let mut scores = Vec::new();
     for title in [true, false] {
-        let expected = glyph_mask(reference, title, large, None)?;
-        let observed = glyph_mask(long, title, large, Some(expected.height + 2))?;
+        let expected = glyph_mask(reference, title, large, night_mode, None)?;
+        let observed = glyph_mask(long, title, large, night_mode, Some(expected.height + 2))?;
         ensure!(
             expected.width.abs_diff(observed.width) <= 2
                 && expected.height.abs_diff(observed.height) <= 2,
@@ -589,21 +607,11 @@ fn assert_reader_toolbar_interactions(
     let (width, height) = profile.logical_size(landscape);
     let (width, height) = (width as f32, height as f32);
     let large = profile.is_scribe();
-    let header = if large { 78.0 } else { 89.5 };
-    let bottom = if large { 210.0 } else { 188.0 };
-    let toolbar = if large { 77.0 } else { 69.0 };
-    let inset = if large && landscape {
-        120.0
-    } else if large {
-        24.0
-    } else {
-        0.0
-    };
-    let tools: &[&str] = if large && landscape {
-        &["mode", "layout", "picture", "brightness", "more"]
-    } else {
-        &["mode", "picture", "brightness", "orientation", "more"]
-    };
+    let header = if large { 72.0 } else { 64.0 };
+    let toolbar = if large { 72.0 } else { 64.0 };
+    let progress = if large { 124.0 } else { 108.0 };
+    let bottom = toolbar + progress;
+    let tools = ["toc", "mode", "picture", "brightness"];
     let original_page = app.borrow().snapshot()["reader_page"].clone();
     snapshot(ui)?;
     tap(ui, width / 2.0, height / 2.0)?;
@@ -621,26 +629,49 @@ fn assert_reader_toolbar_interactions(
         "Blank control surfaces must not dismiss the menu or turn the page"
     );
 
-    for (index, action) in tools.iter().enumerate() {
-        let x = inset + (index as f32 + 0.5) * (width - inset * 2.0) / tools.len() as f32;
-        for activation in 0..2 {
-            actions.borrow_mut().clear();
-            tap(ui, x, height - toolbar / 2.0)?;
-            snapshot(ui)?;
-            ensure!(
-                *actions.borrow() == vec![("reader".into(), (*action).into())],
-                "Each {action} tab contact must dispatch exactly one Reader action"
-            );
-            let state = ui.global::<State>();
-            ensure!(
-                state.get_reader_panel().as_str() == *action
-                    && !state.get_modal().is_empty()
-                    && state.get_reader_menu()
-                    && app.borrow().snapshot()["reader_page"] == original_page,
-                "Reader tab {action} must remain open after activation {activation}"
-            );
-        }
+    for (index, action) in tools.iter().enumerate().skip(1) {
+        let x = (index as f32 + 0.5) * width / tools.len() as f32;
+        actions.borrow_mut().clear();
+        tap(ui, x, height - toolbar / 2.0)?;
+        snapshot(ui)?;
+        ensure!(
+            *actions.borrow() == vec![("reader".into(), (*action).into())],
+            "Each {action} tab contact must dispatch exactly one Reader action"
+        );
+        let state = ui.global::<State>();
+        ensure!(
+            state.get_reader_panel().as_str() == *action
+                && !state.get_modal().is_empty()
+                && state.get_reader_menu()
+                && app.borrow().snapshot()["reader_page"] == original_page,
+            "Reader tab {action} must open its panel without turning the page"
+        );
+        actions.borrow_mut().clear();
+        tap(ui, x, height - toolbar / 2.0)?;
+        snapshot(ui)?;
+        ensure!(
+            *actions.borrow() == vec![("reader".into(), (*action).into())],
+            "A second {action} tab contact must dispatch exactly one Reader action"
+        );
+        let state = ui.global::<State>();
+        ensure!(
+            state.get_reader_panel().is_empty()
+                && state.get_modal().is_empty()
+                && state.get_reader_menu()
+                && app.borrow().snapshot()["reader_page"] == original_page,
+            "A second {action} tab contact must toggle its panel closed"
+        );
     }
+
+    // Re-open the last panel to verify outside-panel dismissal retains the toolbar.
+    let last_x = (tools.len() as f32 - 0.5) * width / tools.len() as f32;
+    tap(ui, last_x, height - toolbar / 2.0)?;
+    snapshot(ui)?;
+    ensure!(
+        ui.global::<State>().get_reader_panel().as_str() == "brightness"
+            && !ui.global::<State>().get_modal().is_empty(),
+        "Re-opening brightness must show the panel before outside dismissal"
+    );
 
     actions.borrow_mut().clear();
     tap(ui, width / 2.0, header + 8.0)?;
@@ -665,8 +696,20 @@ fn assert_reader_toolbar_interactions(
             && app.borrow().snapshot()["reader_page"] != original_page,
         "The closed-menu page tap area must resume normal page turns"
     );
+
+    // Open controls again and verify the TOC button opens the chapter list.
+    tap(ui, width / 2.0, height / 2.0)?;
+    snapshot(ui)?;
+    actions.borrow_mut().clear();
+    tap(ui, 0.5 * width / tools.len() as f32, height - toolbar / 2.0)?;
+    snapshot(ui)?;
+    ensure!(
+        *actions.borrow() == vec![("reader".into(), "toc".into())]
+            && ui.global::<State>().get_route().as_str() == "detail",
+        "Tapping the TOC tab must open the detail chapter list"
+    );
     Ok(json!({"profile": profile.id(), "landscape": landscape,
-        "tabs": tools, "activations_per_tab": 2, "one_action_per_contact": true,
+        "tabs": tools, "one_action_per_contact": true,
         "blank_controls_isolated": true, "outside_close_and_page_turn_retained": true}))
 }
 
@@ -749,7 +792,7 @@ fn sleep_screen_preserves_complete_covers_text_and_retained_reader_at_all_layout
                     );
                     let capture = format!("{name}-cover-{}x{}", source.0, source.1);
                     save_evidence(evidence.as_deref(), &capture, &pixels)?;
-                    let checks = assert_complete_cover(&pixels, source)?;
+                    let checks = assert_complete_cover(&pixels, source, night_mode)?;
                     reports.push(json!({"case": capture, "size": [width, height], "night_mode_preference": night_mode, "checks": checks}));
                 }
                 model.set_has_cover(false);
@@ -784,9 +827,13 @@ fn sleep_screen_preserves_complete_covers_text_and_retained_reader_at_all_layout
                 let text = snapshot(&ui)?;
                 let capture = format!("{name}-long-text");
                 save_evidence(evidence.as_deref(), &capture, &text)?;
-                let checks = assert_text_card(&text)?;
-                let prefixes =
-                    assert_leading_prefixes(&prefix_reference, &text, profile.is_scribe())?;
+                let checks = assert_text_card(&text, night_mode)?;
+                let prefixes = assert_leading_prefixes(
+                    &prefix_reference,
+                    &text,
+                    profile.is_scribe(),
+                    night_mode,
+                )?;
                 reports.push(json!({"case": capture, "night_mode_preference": night_mode, "checks": checks, "prefixes": prefixes}));
                 model.set_active(false);
             }
@@ -845,21 +892,18 @@ fn sleep_screen_preserves_complete_covers_text_and_retained_reader_at_all_layout
                 ui.global::<State>().set_reader_menu(false);
                 ui.global::<State>().set_busy(false);
                 let before = snapshot(&ui)?;
-                ui.global::<State>().set_native_scene_inverted(night_mode);
                 ui.global::<State>().set_reader_menu(true);
                 let controls = snapshot(&ui)?;
-                let projected = projected_controls(&controls, night_mode);
                 let checks =
-                    assert_readable_reader_controls(&projected, profile.is_scribe(), landscape)?;
+                    assert_readable_reader_controls(&controls, profile.is_scribe(), night_mode)?;
                 save_evidence(
                     evidence.as_deref(),
                     &format!("{name}-reader-controls"),
-                    &projected,
+                    &controls,
                 )?;
-                reader_control_reports.push(json!({"case": name, "native_scene_inverted": night_mode,
-                    "conversion_scope": "Software simulation of the backend's full-scene inversion; not hardware scanout", "checks": checks}));
+                reader_control_reports.push(json!({"case": name, "night_mode": night_mode,
+                    "conversion_scope": "Direct themed Slint scene; native full-scene inversion remains disabled so comic pixels stay uninverted", "checks": checks}));
                 ui.global::<State>().set_reader_menu(false);
-                ui.global::<State>().set_native_scene_inverted(false);
                 let closed = snapshot(&ui)?;
                 ensure!(
                     before.as_bytes() == closed.as_bytes(),
@@ -945,7 +989,7 @@ fn sleep_screen_preserves_complete_covers_text_and_retained_reader_at_all_layout
                 );
                 let capture = format!("{name}-to-library-neutral");
                 save_evidence(evidence.as_deref(), &capture, &neutral)?;
-                let checks = assert_text_card(&neutral)?;
+                let checks = assert_text_card(&neutral, night_mode)?;
                 reports.push(json!({"case": capture, "origin_reader_layout": layout,
                     "route": "library", "actual_landscape": false,
                     "size": [neutral.width(), neutral.height()],

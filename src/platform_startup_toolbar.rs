@@ -1,5 +1,7 @@
 //! A startup-only projection for the four fields used by the Library toolbar.
 
+#![cfg_attr(not(any(feature = "kindle", test)), allow(dead_code))]
+
 use super::DeviceStatus;
 use std::{
     sync::{

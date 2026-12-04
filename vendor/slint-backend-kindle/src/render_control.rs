@@ -177,6 +177,7 @@ impl GrayRenderer {
         self.applied_mode
     }
 
+    #[cfg(test)]
     pub(crate) fn write_frame(
         &mut self,
         rgb: &[Rgb8Pixel],

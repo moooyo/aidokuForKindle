@@ -70,6 +70,7 @@ pub(super) struct UsageResult {
     epoch: u64,
     kind: RequestKind,
     snapshot: UsageSnapshot,
+    #[cfg(test)]
     pub stats: UsageScanStats,
 }
 
@@ -445,12 +446,15 @@ fn scan_usage(
         }
     }
     guard.check()?;
+    #[cfg(not(test))]
+    let _ = stats;
     Ok(UsageResult {
         generation: request.generation,
         sequence: request.sequence,
         epoch: guard.epoch,
         kind: request.kind,
         snapshot,
+        #[cfg(test)]
         stats,
     })
 }

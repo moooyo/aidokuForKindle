@@ -42,10 +42,9 @@ const ALLOWED_EVENTS: &[&str] = &[
 pub(super) enum LogOutcome {
     Success,
     Failure,
-    Cancelled,
-    Unavailable,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub(super) struct LogSummary {
     pub enabled: bool,
@@ -65,6 +64,7 @@ pub(super) struct LogManager {
 }
 
 impl LogManager {
+    #[cfg(test)]
     pub fn open(data_dir: &Path, enabled: bool) -> Result<Self> {
         ensure!(
             data_dir.is_dir(),
@@ -145,6 +145,7 @@ impl LogManager {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn summary(&self) -> Result<LogSummary> {
         let state = self.lock()?;
         ensure_directory(&state.root)?;

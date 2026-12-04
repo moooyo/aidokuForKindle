@@ -1,20 +1,32 @@
 //! Background device observations and ownership-aware reading Wi-Fi policy.
 
+#[cfg(feature = "kindle")]
+use std::sync::mpsc::Receiver;
+#[cfg(any(feature = "kindle", test))]
+use std::sync::mpsc;
+#[cfg(feature = "kindle")]
+use std::thread;
 use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender},
+        mpsc::SyncSender,
     },
-    thread::{self, JoinHandle},
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+#[cfg(feature = "kindle")]
+use anyhow::Context;
+#[cfg(any(feature = "kindle", test))]
+use anyhow::{Result, bail};
 
+#[cfg(feature = "kindle")]
 const OBSERVATION_INTERVAL: Duration = Duration::from_secs(10);
 const OBSERVATION_MAX_AGE: Duration = Duration::from_secs(45);
+#[cfg(any(feature = "kindle", test))]
 const WIFI_SERVICE: &str = "com.lab126.wifid";
+#[cfg(any(feature = "kindle", test))]
 const COMMAND_SERVICE: &str = "com.lab126.cmd";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -35,17 +47,20 @@ pub struct DevicePolicyObservation {
     pub error: Option<String>,
 }
 
+#[cfg(any(feature = "kindle", test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WifiState {
     enabled: bool,
     wireless_enabled: bool,
 }
 
+#[cfg(any(feature = "kindle", test))]
 trait DeviceServices {
     fn read(&mut self, service: &str, property: &str) -> Result<String>;
     fn write(&mut self, service: &str, property: &str, value: bool) -> Result<()>;
 }
 
+#[cfg(any(feature = "kindle", test))]
 fn read_switch(services: &mut impl DeviceServices, service: &str, property: &str) -> Result<bool> {
     match services.read(service, property)?.trim() {
         "0" => Ok(false),
@@ -54,6 +69,7 @@ fn read_switch(services: &mut impl DeviceServices, service: &str, property: &str
     }
 }
 
+#[cfg(any(feature = "kindle", test))]
 fn read_wifi(services: &mut impl DeviceServices) -> Result<WifiState> {
     Ok(WifiState {
         enabled: read_switch(services, WIFI_SERVICE, "enable")?,
@@ -61,6 +77,7 @@ fn read_wifi(services: &mut impl DeviceServices) -> Result<WifiState> {
     })
 }
 
+#[cfg(any(feature = "kindle", test))]
 fn connected_state(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "connected" => Some(true),
@@ -69,6 +86,7 @@ fn connected_state(value: &str) -> Option<bool> {
     }
 }
 
+#[cfg(any(feature = "kindle", test))]
 #[derive(Default)]
 struct WifiPolicy {
     original: Option<WifiState>,
@@ -77,6 +95,7 @@ struct WifiPolicy {
     yielded: bool,
 }
 
+#[cfg(any(feature = "kindle", test))]
 impl WifiPolicy {
     fn owns_wifi(&self) -> bool {
         self.original.is_some()
@@ -86,6 +105,7 @@ impl WifiPolicy {
         Some(state) == self.applied || Some(state) == self.attempted
     }
 
+    #[cfg(test)]
     fn reconcile(&mut self, services: &mut impl DeviceServices, disable: bool) -> Result<()> {
         self.reconcile_while(services, disable, || disable)
     }
@@ -229,6 +249,7 @@ pub(super) struct DevicePolicyWorker {
 }
 
 impl DevicePolicyWorker {
+    #[cfg(feature = "kindle")]
     pub(super) fn start() -> Result<Self> {
         let shared = Arc::new(Shared::default());
         shared.restored.store(true, Ordering::Release);
@@ -370,6 +391,7 @@ impl Drop for DevicePolicyWorker {
     }
 }
 
+#[cfg(feature = "kindle")]
 fn run_loop(shared: &Shared, receiver: Receiver<()>, services: &mut impl DeviceServices) {
     let mut policy = WifiPolicy::default();
     loop {
@@ -449,8 +471,10 @@ fn run_loop(shared: &Shared, receiver: Receiver<()>, services: &mut impl DeviceS
     }
 }
 
+#[cfg(feature = "kindle")]
 struct NativeDeviceServices;
 
+#[cfg(feature = "kindle")]
 impl DeviceServices for NativeDeviceServices {
     fn read(&mut self, service: &str, property: &str) -> Result<String> {
         native_command("lipc-get-prop", &[service, property])
@@ -465,6 +489,7 @@ impl DeviceServices for NativeDeviceServices {
     }
 }
 
+#[cfg(feature = "kindle")]
 fn native_command(program: &str, arguments: &[&str]) -> Result<String> {
     #[cfg(all(feature = "kindle", target_os = "linux"))]
     {

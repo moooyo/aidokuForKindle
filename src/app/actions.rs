@@ -1577,10 +1577,6 @@ impl App {
         })
     }
 
-    pub(crate) fn enter_reader(&mut self, chapter_id: &str, page: u32) -> Result<()> {
-        self.enter_reader_at(chapter_id, page, 0, 1.0)
-    }
-
     pub(crate) fn enter_reader_at(
         &mut self,
         chapter_id: &str,

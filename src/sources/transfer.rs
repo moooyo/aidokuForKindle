@@ -626,6 +626,7 @@ impl TransferCoordinator {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn run(
         &self,
         key: &str,

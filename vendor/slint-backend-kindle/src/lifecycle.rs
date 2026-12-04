@@ -128,6 +128,7 @@ impl LifecycleHandle {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn pending_sleep_presentation(&self) -> std::io::Result<Option<u64>> {
         self.state.sleep_presentation.pending()
     }
