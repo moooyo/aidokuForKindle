@@ -48,7 +48,6 @@ fn load_inputs(directory: &Path) -> Result<Vec<Input>> {
         dither: true,
         hardware_dither: false,
         spatial_dither: None,
-        media_acceleration: Default::default(),
         contrast: 0,
     };
     let mut keys = HashSet::new();

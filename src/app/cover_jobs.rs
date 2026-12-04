@@ -560,7 +560,6 @@ impl App {
 
 pub(super) fn cover_options(width: u32, height: u32) -> ImageOptions {
     ImageOptions {
-        media_acceleration: Default::default(),
         width,
         height,
         crop_borders: false,
@@ -1249,8 +1248,7 @@ mod tests {
             let cache = manager.cache();
             let raw = Self::store_raw(cache, &book, 170);
             let options = ImageOptions {
-                media_acceleration: Default::default(),
-                width: 8,
+                        width: 8,
                 height: 12,
                 crop_borders: false,
                 dither: false,

@@ -1060,13 +1060,6 @@ impl App {
     pub(crate) fn sync_interaction_state(&self) {
         if let Some(ui) = self.ui.upgrade() {
             let state = ui.global::<State>();
-            let media = if self.route == "settings"
-                && self.interactions.settings_section == "hardware-acceleration"
-            {
-                self.platform.probe_hardware_media()
-            } else {
-                self.platform.hardware_media_availability()
-            };
             state.set_modal_context(self.modal_context.clone().into());
             state.set_reverse_landscape(self.prefs.reverse_landscape);
             state.set_global_reading_direction(self.prefs.reading_direction.clone().into());
@@ -1092,9 +1085,6 @@ impl App {
             state.set_dither(self.prefs.dither);
             state.set_dither_method(self.prefs.spatial_dither().key().into());
             state.set_hardware_dither_available(self.platform.hardware_y4_available());
-            state.set_hardware_media_available(media.available());
-            state.set_hardware_media_reason(media.reason().into());
-            state.set_hardware_acceleration(media.available() && self.prefs.hardware_acceleration);
             state.set_dither_pending(self.reader_dither_pending());
             state.set_contrast(self.prefs.contrast / 10);
             state.set_keep_awake(self.prefs.keep_awake);
@@ -3779,7 +3769,6 @@ impl App {
                 id,
                 "screen-refresh"
                     | "startup-options"
-                    | "hardware-acceleration"
                     | "frontlight-warmth"
                     | "wifi-sleep-exit"
                     | "storage"
@@ -4616,12 +4605,6 @@ impl App {
 
     fn set_preference(&mut self, key: &str, value: &str) -> Result<()> {
         let before = self.effective_reader_preferences();
-        if key.replace('-', "_") == "hardware_acceleration" && value == "true" {
-            anyhow::ensure!(
-                self.platform.probe_hardware_media().available(),
-                "JPEG hardware acceleration is unavailable on this device"
-            );
-        }
         let mut interaction_changed = false;
         if !extended_preferences::set(&mut self.prefs, key, value)? {
             match key {
@@ -4820,7 +4803,6 @@ impl App {
             || before.crop_borders != after.crop_borders
             || before.dither != after.dither
             || before.normalized_dither_method() != after.normalized_dither_method()
-            || before.hardware_acceleration != after.hardware_acceleration
             || before.contrast != after.contrast
             || before.reader_fit != after.reader_fit;
         self.save_preferences_with_render(render_images)
@@ -5303,42 +5285,6 @@ mod followup_command_tests {
                 .is_err()
         );
         assert_eq!(app.store.preferences().unwrap(), saved);
-    }
-
-    #[test]
-    fn jpeg_acceleration_requires_capability_and_persists_the_automatic_policy() {
-        use crate::native_media::{Acceleration, Availability};
-        let mut fixture = DemoRouteFixture::new("settings", DeviceProfile::Scribe, false);
-        let app = &mut fixture.app;
-        let before = app.prefs.clone();
-        assert!(!before.hardware_acceleration);
-        assert!(
-            app.dispatch("settings", "set", "hardware-acceleration=true")
-                .is_err()
-        );
-        assert_eq!(app.prefs, before);
-        app.platform
-            .set_test_hardware_media_availability(Availability::Available);
-        app.dispatch("settings", "set", "hardware_acceleration=true")
-            .unwrap();
-        assert_eq!(
-            app.prefs.media_acceleration(),
-            Acceleration::DecodeAndResize
-        );
-        assert_eq!(app.store.preferences().unwrap(), app.prefs);
-        app.platform
-            .set_test_hardware_media_availability(Availability::Failed);
-        assert_eq!(
-            app.effective_reader_preferences().media_acceleration(),
-            Acceleration::Off
-        );
-        assert!(
-            app.dispatch("settings", "set", "hardware-acceleration=true")
-                .is_err()
-        );
-        app.dispatch("settings", "set", "hardware-acceleration=false")
-            .unwrap();
-        assert!(!app.store.preferences().unwrap().hardware_acceleration);
     }
 
     #[test]

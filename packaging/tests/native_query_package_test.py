@@ -29,7 +29,7 @@ def executable(dynamic=False):
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Run on test-env")
 class QueryPackageTests(unittest.TestCase):
-    def test_main_application_and_jpeg_worker_still_require_static_linking(self):
+    def test_main_application_still_requires_static_linking(self):
         self.assertTrue(VERIFIER.elf_identity(executable())["static"])
         with self.assertRaises(ValueError):
             VERIFIER.elf_identity(executable(dynamic=True))

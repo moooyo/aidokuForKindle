@@ -1684,15 +1684,6 @@ impl App {
                 }),
             ),
         };
-        let acceleration = if self.prefs.hardware_acceleration {
-            match self.platform.hardware_media_availability() {
-                crate::native_media::Availability::Available => tr("setting_enabled"),
-                crate::native_media::Availability::NotProbed => "—".into(),
-                _ => tr("unavailable"),
-            }
-        } else {
-            tr("off")
-        };
         Ok((
             vec![
                 item(
@@ -1706,12 +1697,6 @@ impl App {
                     "screen-refresh",
                     "screen_refresh",
                     format!("{refresh} · {display}"),
-                    "reading",
-                ),
-                item(
-                    "hardware-acceleration",
-                    "hardware_acceleration",
-                    acceleration,
                     "reading",
                 ),
                 item("manage-sources", "manage_sources", String::new(), "library"),

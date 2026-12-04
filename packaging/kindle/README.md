@@ -33,7 +33,7 @@ Recent-access time is committed at launch and is not changed to the exit time.
 The optional `aidoku-native-query` helper reads a fixed set of firmware LIPC
 properties through one connection per bounded transaction. It uses the native
 ARM hard-float glibc loader; firmware libraries are not included in the bundle.
-The application and JPEG worker remain static. Missing helpers, unsupported
+The application remains static. Missing helpers, unsupported
 firmware ABIs or unavailable initial connections retain the command-line query
 path. A malformed connected portrait transaction still fails without publishing
 calibration. Fresh state checks, deadlines and display ownership are retained.
@@ -52,14 +52,7 @@ uses manual clearing instead of delayed or periodic automatic clearing;
 Kindle uses eligible native page-turn animation. The main tab bar follows
 the original icon-and-label design, with its selection marker at the top.
 Hardware Y4 has post-MDP evidence on the tested Scribe. Physical Paperwhite
-5/6 and optical performance are not newly qualified by that trial. Settings now
-also offer optional JPEG hardware acceleration on supported Scribe 2022 models,
-independently of firmware or kernel version. Actual driver capability is checked.
-It is off by default and uses combined decode
-and resizing only for admitted inputs and geometry. Border trimming, local
-crops, unchanged sizes, PNG and unqualified JPEGs keep software processing.
-The packaged `kindle-jpeg-worker` owns hardware buffers independently of the UI.
-Experimental standalone media probes are not included in this bundle.
+5/6 and optical performance are not newly qualified by that trial.
 Screen-refresh settings include a 256-swatch grayscale test, with one exact
 input value from 0 through 255 per swatch. This describes the test input, not
 a measured count of optically distinguishable panel levels.

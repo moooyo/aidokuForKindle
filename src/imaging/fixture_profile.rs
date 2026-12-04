@@ -33,7 +33,6 @@ pub(crate) struct Case {
 impl Case {
     pub(crate) fn options(&self) -> ImageOptions {
         ImageOptions {
-            media_acceleration: Default::default(),
             width: self.target_width,
             height: self.target_height,
             crop_borders: self.crop_borders,

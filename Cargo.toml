@@ -12,20 +12,10 @@ default-run = "aidoku"
 name = "aidoku"
 path = "src/main.rs"
 
-[[bin]]
-name = "kindle-jpeg-worker"
-path = "src/bin/jpeg_worker.rs"
-required-features = ["kindle"]
-
-[[example]]
-name = "native-media-benchmark"
-required-features = ["native-media-bench"]
-
 [features]
 default = ["desktop"]
 desktop = ["slint/backend-winit", "slint/renderer-software", "slint/unstable-winit-030"]
 kindle = ["dep:slint-backend-kindle"]
-native-media-bench = []
 startup-stage-diagnostics = []
 startup-draw-diagnostics = ["kindle", "startup-stage-diagnostics", "slint-backend-kindle/startup-draw-diagnostics"]
 

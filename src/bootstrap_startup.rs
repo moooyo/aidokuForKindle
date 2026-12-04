@@ -336,12 +336,7 @@ impl Startup {
         }
         self.begin_direct_shelf_workers(platform)?;
         self.drain_ready_events()?;
-        let include_serif_bold = self
-            .prepared
-            .as_ref()
-            .is_some_and(PreparedApp::has_continuation_book);
-        self.fonts.register_library_direct(ui, include_serif_bold)?;
-        self.fonts_registered = true;
+        self.fonts.register_library_core_direct()?;
         // Preallocate the retained Frame #1 buffer while the background SQLite
         // worker finishes preparation, then render the live Library shelf once
         // after attachment instead of drawing a throwaway empty scene twice.
@@ -382,10 +377,11 @@ impl Startup {
         startup_transition(StartupTransition::AttachExit);
         aidoku_kindle::reader_timing::mark("application_attached");
         while !app.borrow_mut().advance_startup()? {}
-        // Verify every visible character on Library Frame #1 is covered by the
-        // compact startup CJK subsets; fall back to full Noto before Frame #1
-        // if any title or custom label contains a codepoint outside the subset.
+        // Register only the minimal Regular Sans / Bold Serif faces required by
+        // the live Library Frame #1 strings so unused startup subsets and
+        // `NotoSansSC-Bold` are never faulted before Frame #1 submits.
         self.fonts.ensure_frame1_coverage(ui)?;
+        self.fonts_registered = true;
         if let Some(path) = self.import.take() {
             app.borrow_mut().dispatch(
                 "local",

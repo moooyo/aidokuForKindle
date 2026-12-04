@@ -70,12 +70,16 @@ def cases(width, height, large):
 
     keyboard_open = tap(126, 76 if large else 60)
     settings = [
-        ("default-direction", "settings-reading"), ("frontlight-warmth", "settings-light"),
-        ("screen-refresh", "settings-refresh"), ("hardware-acceleration", "settings-media"),
-        ("manage-sources", "settings-sources"), ("storage", "settings-storage"),
-        ("categories", "settings-categories"), ("backup", "settings-backup"),
-        ("language", "settings-language"), ("about", "settings-about"),
-        ("startup-options", "settings-startup"),
+        ("default-direction", "settings-reading", 0, 0),
+        ("frontlight-warmth", "settings-light", 0, 1),
+        ("screen-refresh", "settings-refresh", 0, 2),
+        ("manage-sources", "settings-sources", 1, 0),
+        ("storage", "settings-storage", 1, 1),
+        ("categories", "settings-categories", 1, 2),
+        ("backup", "settings-backup", 1, 3),
+        ("language", "settings-language", 2, 0),
+        ("about", "settings-about", 2, 1),
+        ("startup-options", "settings-startup", 2, 2),
     ]
     result = [
         Case("library", "library", expected=(("route", "library"), ("visible_books.length", size))),
@@ -155,12 +159,13 @@ def cases(width, height, large):
         Case("search-scope", "search", (intent("search", "source-picker"),), (("modal_context", "search-scope:results"),)),
         Case("search-scope-typing", "search", (keyboard_open, intent("search", "source-picker")), (("modal_context", "search-scope:typing"),)),
         Case("search-no-results", "search", (intent("search", "query", "No match in the handoff fixture"),), (("search_result_count", 0),)),
-        Case("settings", "library", (dock(4),), (("route", "settings"), ("visible_setting_ids.length", 12))),
+        Case("settings", "library", (dock(4),), (("route", "settings"), ("visible_setting_ids.length", 11))),
         Case("settings-download-queue", "library", (tap(right, toolbar_y), tap(width - 145, 143 if large else 171)), (("route", "library"), ("modal", "downloads"))),
     ]
-    for index, (section, scene) in enumerate(settings):
-        x = 153 if large else width * (0.265 if index % 2 == 0 else 0.735)
-        y = (186 + 284 * (index // 4) + 60 * (index % 4)) if large else (163 + 214 * (index // 4) + 90 * ((index % 4) // 2))
+    for section, scene, group, slot in settings:
+        x = 153 if large else width * (0.265 if slot % 2 == 0 else 0.735)
+        group_y_large = (0, 224, 508)[group]
+        y = (186 + group_y_large + 60 * slot) if large else (163 + 214 * group + 90 * (slot // 2))
         expected = (("route", "sources"),) if section == "manage-sources" else (("settings_section", section),)
         result.append(Case(scene, "settings", (tap(x, y),), expected))
     result.extend([
@@ -187,34 +192,30 @@ def cases(width, height, large):
             tap(width / 2, height - 30, 750),
         ), (("route", "reader"), ("preferences.tap_layout", "l-shaped"), ("preferences.reverse_taps", True), ("reader_page", 11))),
         Case("settings-backup-confirm", "settings", (
-            tap(150 if large else width * 0.735, 650 if large else 467),
+            tap(150 if large else width * 0.735, 590 if large else 467),
             tap(500 if large else 150, 167 if large else 130, 1700),
             tap(width - (75 if large else 73), 285 if large else 230),
         ), (("settings_section", "backup"), ("modal_context", "backup-restore-confirm"), ("settings_details.length", 1))),
         Case("settings-storage-return", "settings", (
-            tap(150 if large else width * 0.735, 530 if large else 377, 1200),
+            tap(150 if large else width * 0.735, 470 if large else 377, 1200),
             tap(width - (75 if large else 78), 326 if large else 280),
             tap(60 if large else 44, 64 if large else 52),
         ), (("route", "settings"), ("settings_section", "storage"))),
         Case("settings-storage-en", "settings", (
             intent("settings", "set", "language=en", 900),
-            tap(150 if large else width * 0.735, 530 if large else 377),
+            tap(150 if large else width * 0.735, 470 if large else 377),
         ), (("preferences.language", "en"), ("settings_section", "storage"))),
         Case("settings-refresh-ja", "settings", (
             intent("settings", "set", "language=ja", 900),
             tap(150 if large else width * 0.265, 306 if large else 253),
         ), (("preferences.language", "ja"), ("settings_section", "screen-refresh"))),
-        Case("settings-media-disabled", "settings", (
-            tap(150 if large else width * 0.735, 366 if large else 253),
-            tap(width - 62 if large else width - 49, 198 if large else 158),
-        ), (("settings_section", "hardware-acceleration"), ("hardware_media_available", False), ("preferences.hardware_acceleration", False))),
         Case("settings-startup-all", "settings", (
-            tap(150 if large else width * 0.265, 874 if large else 681),
+            tap(150 if large else width * 0.265, 814 if large else 681),
             tap(495 if large else width * 0.28, 570 if large else 493),
             tap(620 if large else width / 2, 637 if large else 551),
         ), (("settings_section", "startup-options"), ("settings_details.0.value", "on"), ("settings_details.5.value", "on"), ("active_startup_options.portrait", "native"), ("quick_return_available", False))),
         Case("settings-startup-recommended", "settings", (
-            tap(150 if large else width * 0.265, 874 if large else 681),
+            tap(150 if large else width * 0.265, 814 if large else 681),
             tap(495 if large else width * 0.28, 570 if large else 493),
             tap(756 if large else width * 0.72, 570 if large else 493),
         ), (("settings_section", "startup-options"), ("settings_details.0.value", "on"), ("settings_details.4.value", "on"), ("settings_details.5.value", "off"))),
@@ -223,17 +224,17 @@ def cases(width, height, large):
             tap(width - 62 if large else width - 49, 390 if large else 332), dock(0),
         ), (("route", "library"), ("preferences.night_mode", True))),
         Case("settings-category-create", "settings", (
-            tap(150 if large else width * 0.265, 590 if large else 467),
+            tap(150 if large else width * 0.265, 530 if large else 467),
             tap(width * 0.66 if large else width / 2, 452 if large else 387),
             tap(width * 0.208, height - 38), tap(width * 0.055, height - (274 if large else 216)),
             tap(width * 0.11, height - (199 if large else 156)), tap(width * 0.88, height - 38),
         ), (("settings_section", "categories"), ("modal", ""), ("settings_details.3.title", "qa"))),
         Case("settings-category-rename", "settings", (
-            tap(150 if large else width * 0.265, 590 if large else 467),
+            tap(150 if large else width * 0.265, 530 if large else 467),
             tap(width - 65, 198 if large else 158),
         ), (("modal", "keyboard"), ("keyboard_target", "category-rename:reading"), ("keyboard_text", "在读"))),
         Case("settings-license-open", "settings", (
-            tap(150 if large else width * 0.735, 814 if large else 591),
+            tap(150 if large else width * 0.735, 754 if large else 591),
             tap(width - 65, 378 if large else 320),
         ), (("settings_section", "about"), ("modal", "summary"), ("summary_is_book", False))),
         Case("history-update-download-one", "history", (

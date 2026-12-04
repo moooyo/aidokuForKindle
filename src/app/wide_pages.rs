@@ -501,7 +501,6 @@ mod tests {
             ..Preferences::default()
         };
         let options = ImageOptions {
-            media_acceleration: Default::default(),
             width: 4,
             height: 4,
             crop_borders: false,

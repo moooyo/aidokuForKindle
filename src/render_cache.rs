@@ -318,7 +318,6 @@ struct SourceKey {
     namespace: PathBuf,
     checksum: String,
     encoded_bytes: u64,
-    media_acceleration: crate::native_media::Acceleration,
 }
 
 struct SourceEntry {
@@ -742,7 +741,6 @@ pub fn load_alias(
         || key.dither != options.dither
         || key.hardware_dither != options.hardware_dither
         || key.spatial_dither != options.spatial_dither
-        || key.media_acceleration != options.media_acceleration
         || key.contrast != options.contrast
         || key.vertical
         || key.offset != 0
@@ -978,7 +976,6 @@ fn viewport_key(
 ) -> RenderKey {
     RenderKey {
         source_key,
-        media_acceleration: options.media_acceleration,
         width: options.width,
         height: options.height,
         crop_borders: options.crop_borders,
@@ -1357,7 +1354,6 @@ fn render_for_purpose_inner(
             // adjacent windows. Share this module's existing 12 MiB pool: an
             // ordinary page never inserts its much larger source bitmap.
             let source_key = SourceKey {
-                media_acceleration: options.media_acceleration,
                 namespace: cache.namespace().to_path_buf(),
                 checksum: source_checksum.clone(),
                 encoded_bytes: bytes.len() as u64,
@@ -1504,7 +1500,6 @@ fn attach_retained_raster(
             return None;
         }
         let source_key = SourceKey {
-            media_acceleration: key.render.media_acceleration,
             namespace: key.namespace.clone(),
             checksum: proof.checksum.clone(),
             encoded_bytes: proof.bytes,
@@ -2105,7 +2100,6 @@ mod tests {
 
         fn key(&self, options: &ImageOptions, vertical: bool, offset: u32, zoom: f32) -> RenderKey {
             RenderKey {
-                media_acceleration: options.media_acceleration,
                 source_key: format!(
                     "{}:{}",
                     CacheManager::page_key(&self.page),
@@ -2133,7 +2127,6 @@ mod tests {
 
     fn options() -> ImageOptions {
         ImageOptions {
-            media_acceleration: Default::default(),
             width: 96,
             height: 144,
             crop_borders: false,
@@ -2564,56 +2557,6 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_acceleration_policies_have_separate_rendered_and_retained_sources() {
-        use crate::native_media::Acceleration;
-        let fixture = Fixture::new(artwork());
-        let mut variants = Vec::new();
-        for policy in [
-            Acceleration::Off,
-            Acceleration::Decode,
-            Acceleration::DecodeAndResize,
-        ] {
-            let options = ImageOptions {
-                media_acceleration: policy,
-                ..options()
-            };
-            let frame = render_raster(
-                &fixture.cache,
-                &fixture.page,
-                &fixture.raw,
-                &options,
-                true,
-                0,
-                1.0,
-            )
-            .unwrap();
-            let repeated = render_raster(
-                &fixture.cache,
-                &fixture.page,
-                &fixture.raw,
-                &options,
-                true,
-                0,
-                1.0,
-            )
-            .unwrap();
-            assert!(repeated.memory_hit);
-            assert!(Arc::ptr_eq(&frame.image, &repeated.image));
-            for previous in &variants {
-                assert!(!Arc::ptr_eq(previous, &frame.image));
-            }
-            variants.push(frame.image);
-            let source = SourceKey {
-                namespace: fixture.cache.namespace().to_path_buf(),
-                checksum: fixture.cache.fingerprint(&fixture.raw).unwrap(),
-                encoded_bytes: fs::metadata(&fixture.raw).unwrap().len(),
-                media_acceleration: policy,
-            };
-            assert!(decoded(|state| state.sources.contains_key(&source)));
-        }
-    }
-
-    #[test]
     fn hardware_gray8_and_software_artifacts_have_independent_memory_and_disk_hits() {
         let source = GrayImage::from_fn(256, 4, |x, _| Luma([x as u8]));
         let fixture = Fixture::new(source.clone());
@@ -2712,7 +2655,6 @@ mod tests {
         let retained = prepared.retained_raster.as_ref().unwrap();
         retained.promote(&fixture.cache).unwrap();
         let source_key = SourceKey {
-            media_acceleration: Default::default(),
             namespace: fixture.cache.namespace().to_path_buf(),
             checksum: fixture.cache.fingerprint(&fixture.raw).unwrap(),
             encoded_bytes: fs::metadata(&fixture.raw).unwrap().len(),
@@ -3008,7 +2950,6 @@ mod tests {
         )
         .unwrap();
         let source_key = SourceKey {
-            media_acceleration: Default::default(),
             namespace: fixture.cache.namespace().to_path_buf(),
             checksum: fixture.cache.fingerprint(&fixture.raw).unwrap(),
             encoded_bytes: fs::metadata(&fixture.raw).unwrap().len(),
@@ -3082,7 +3023,6 @@ mod tests {
         let source =
             imaging::ReaderSource::from_test_image(GrayImage::from_raw(1, 1, allocation).unwrap());
         let source_key = SourceKey {
-            media_acceleration: Default::default(),
             namespace: PathBuf::from("memory-test"),
             checksum: "sealed-source".into(),
             encoded_bytes: 1,
@@ -3116,8 +3056,7 @@ mod tests {
             imaging::ReaderSource::from_test_image(GrayImage::from_raw(1, 1, allocation).unwrap());
         memory.remember_source(
             SourceKey {
-                media_acceleration: Default::default(),
-                checksum: "oversized".into(),
+                    checksum: "oversized".into(),
                 ..source_key
             },
             oversized,
@@ -3187,8 +3126,7 @@ mod tests {
                 ..Page::default()
             };
             let key = RenderKey {
-                media_acceleration: Default::default(),
-                source_key: format!("{}:{}", CacheManager::page_key(&page), digest(&bytes)),
+                    source_key: format!("{}:{}", CacheManager::page_key(&page), digest(&bytes)),
                 width: case.target_width,
                 height: case.target_height,
                 crop_borders: case.crop_borders,
@@ -3479,7 +3417,6 @@ mod tests {
             Luma([((x * 7 + y * 13) % 247) as u8])
         }));
         let options = ImageOptions {
-            media_acceleration: Default::default(),
             width: 1_272,
             height: 1_696,
             crop_borders: false,
@@ -3766,8 +3703,7 @@ mod tests {
         let key = DecodedKey {
             namespace: PathBuf::from("memory-test"),
             render: RenderKey {
-                media_acceleration: Default::default(),
-                source_key: name.into(),
+                    source_key: name.into(),
                 width: image.width(),
                 height: image.height(),
                 crop_borders: false,
@@ -3909,7 +3845,6 @@ mod tests {
         let (key2, page2, second) = retained_fixture("vertical-two", GrayImage::new(2, 2));
         let source = imaging::ReaderSource::from_test_image(GrayImage::new(4, 4));
         let source_key = SourceKey {
-            media_acceleration: Default::default(),
             namespace: PathBuf::from("memory-test"),
             checksum: "shared-vertical-source".into(),
             encoded_bytes: 1,
@@ -3963,7 +3898,6 @@ mod tests {
         assert_eq!(history.entries[&key1].access, before);
         assert!(history.entries[&key1].access < history.entries[&second.key].access);
         let source_key = SourceKey {
-            media_acceleration: Default::default(),
             namespace: PathBuf::from("memory-test"),
             checksum: "peek-source".into(),
             encoded_bytes: 1,
@@ -4656,7 +4590,6 @@ mod tests {
         let fixture = Fixture::empty();
         write_long_png(&fixture.raw);
         let options = ImageOptions {
-            media_acceleration: Default::default(),
             width: 256,
             height: 512,
             crop_borders: true,

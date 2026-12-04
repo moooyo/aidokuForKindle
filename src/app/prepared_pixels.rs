@@ -122,6 +122,10 @@ impl PreparedPixels {
         }
     }
 
+    pub(super) fn is_fast_ready(&self) -> bool {
+        self.fast_ready
+    }
+
     pub(super) fn direct_gray(&self) -> Option<&Arc<GrayImage>> {
         match &self.payload {
             PreparedPayload::Gray(gray) => Some(gray),
@@ -191,15 +195,17 @@ impl PreparedPixels {
                 }
             }
             PreparedPayload::Gray(gray) => {
-                let length = width * height as usize;
-                for (index, (output, &value)) in preview
-                    .make_mut_bytes()
-                    .chunks_exact_mut(3)
-                    .zip(&gray.as_raw()[..length])
-                    .enumerate()
-                {
-                    let threshold = (BAYER[(index / width) % 4][index % 4] * 256 + 128) / 16;
-                    output.fill(if u16::from(value) > threshold { 255 } else { 0 });
+                let height = height as usize;
+                let length = width * height;
+                if width > 0 && height > 0 {
+                    for (y, (source_row, output_row)) in gray.as_raw()[..length]
+                        .chunks_exact(width)
+                        .zip(preview.make_mut_bytes().chunks_exact_mut(width * 3))
+                        .enumerate()
+                    {
+                        let thresholds = bayer4_row_thresholds(y, width);
+                        crate::imaging::bayer4_threshold_rgb8(output_row, source_row, &thresholds);
+                    }
                 }
             }
         }
@@ -392,6 +398,64 @@ pub(super) fn prepare_cancellable(image: Arc<GrayImage>) -> anyhow::Result<Prepa
     Ok(prepared)
 }
 
+/// Bayer 4x4 thresholds: `(rank * 256 + 128) / 16 == rank * 16 + 8`, each in `[8, 248]`.
+const BAYER4_THRESHOLDS: [[u8; 4]; 4] = [
+    [8, 136, 40, 168],
+    [200, 72, 232, 104],
+    [56, 184, 24, 152],
+    [248, 120, 216, 88],
+];
+
+/// Phase-aligned 4-column thresholds for row `y`, preserving the established
+/// linear-index Bayer phase even for widths not divisible by four.
+#[inline]
+fn bayer4_row_thresholds(y: usize, width: usize) -> [u8; 4] {
+    let base = BAYER4_THRESHOLDS[y & 3];
+    let phase = (y * width) & 3;
+    [
+        base[phase],
+        base[(phase + 1) & 3],
+        base[(phase + 2) & 3],
+        base[(phase + 3) & 3],
+    ]
+}
+
+/// Prepare a direct `/dev/fb0` Gray8 frame on the worker thread.
+/// In Normal/Kindle/HighQuality modes this keeps the shared grayscale image zero-copy;
+/// in Fast mode it produces a binary 0/255 Gray8 frame via NEON Bayer4 thresholding
+/// without expanding to 3x-larger RGB8.
+pub(super) fn prepare_direct_gray_cancellable(
+    image: Arc<GrayImage>,
+    fast: bool,
+) -> anyhow::Result<PreparedPixels> {
+    if !fast {
+        return Ok(PreparedPixels::from_direct_gray(image));
+    }
+    crate::imaging::check_decode_cancelled()?;
+    let width = image.width() as usize;
+    let height = image.height() as usize;
+    let length = width * height;
+    let mut output = GrayImage::new(image.width(), image.height());
+    if width > 0 && height > 0 {
+        for (y, (source_row, output_row)) in image.as_raw()[..length]
+            .chunks_exact(width)
+            .zip(output.as_mut()[..length].chunks_exact_mut(width))
+            .enumerate()
+        {
+            if y & 31 == 0 {
+                crate::imaging::check_decode_cancelled()?;
+            }
+            let thresholds = bayer4_row_thresholds(y, width);
+            crate::imaging::bayer4_threshold_gray8(output_row, source_row, &thresholds);
+        }
+    }
+    crate::imaging::check_decode_cancelled()?;
+    Ok(PreparedPixels {
+        payload: PreparedPayload::Gray(Arc::new(output)),
+        fast_ready: true,
+    })
+}
+
 /// Prepare the complete Fast payload on its image worker, including read-ahead.
 /// The source stays immutable, and the grayscale RGB cache retains only its
 /// original representation. The private next-frame slot owns this binary RGB.
@@ -403,25 +467,21 @@ pub(super) fn prepare_reader_cancellable(
         return prepare_cancellable(image);
     }
     crate::imaging::check_decode_cancelled()?;
-    const BAYER: [[u16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
     let width = image.width() as usize;
-    let length = width * image.height() as usize;
+    let height = image.height() as usize;
+    let length = width * height;
     let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(image.width(), image.height());
-    // Row iteration avoids a runtime integer division for every source pixel.
-    for (y, (source, output)) in image.as_raw()[..length].chunks(width.max(1))
-        .zip(pixels.make_mut_bytes().chunks_mut((width * 3).max(1))).enumerate()
-    {
-        let thresholds = BAYER[y % 4].map(|rank| (rank * 256 + 128) / 16);
-        // Preserve the established Fast phase even for widths not divisible by four.
-        let phase = (y * width) % 4;
-        for (block, values) in source.chunks(256).enumerate() {
-            crate::imaging::check_decode_cancelled()?;
-            let first = block * 256 * 3;
-            for (offset, (rgb, value)) in output[first..first + values.len() * 3]
-                .chunks_exact_mut(3).zip(values).enumerate()
-            {
-                rgb.fill(if u16::from(*value) > thresholds[(phase + offset) % 4] { 255 } else { 0 });
+    if width > 0 && height > 0 {
+        for (y, (source_row, output_row)) in image.as_raw()[..length]
+            .chunks_exact(width)
+            .zip(pixels.make_mut_bytes().chunks_exact_mut(width * 3))
+            .enumerate()
+        {
+            if y & 31 == 0 {
+                crate::imaging::check_decode_cancelled()?;
             }
+            let thresholds = bayer4_row_thresholds(y, width);
+            crate::imaging::bayer4_threshold_rgb8(output_row, source_row, &thresholds);
         }
     }
     crate::imaging::check_decode_cancelled()?;
@@ -503,6 +563,31 @@ mod tests {
     }
 
     #[test]
+    fn direct_gray_fast_matches_legacy_output_and_stays_gray8() {
+        for (width, height) in [(0, 0), (1, 11), (3, 9), (257, 17), (930, 23), (1860, 13)] {
+            let source = Arc::new(GrayImage::from_fn(width, height, |x, y| {
+                image::Luma([((x * 29 + y * 43) % 256) as u8])
+            }));
+            let legacy = PreparedPixels::from_grayscale(&source)
+                .into_fast_image()
+                .to_rgb8()
+                .unwrap();
+            let direct = prepare_direct_gray_cancellable(source.clone(), true).unwrap();
+            assert!(direct.is_fast_ready());
+            assert!(direct.direct_gray().is_some());
+            assert_eq!(direct.byte_len(), width as usize * height as usize);
+            assert!(direct.as_bytes().iter().all(|v| matches!(*v, 0 | 255)));
+            let materialized = direct.clone().into_fast_image().to_rgb8().unwrap();
+            assert_eq!(materialized.as_bytes(), legacy.as_bytes());
+            let direct_rgb = direct.into_image().to_rgb8().unwrap();
+            assert_eq!(direct_rgb.as_bytes(), legacy.as_bytes());
+            for (x, y, pixel) in source.enumerate_pixels() {
+                assert_eq!(pixel.0[0], ((x * 29 + y * 43) % 256) as u8);
+            }
+        }
+    }
+
+    #[test]
     fn cancelled_fast_preparation_stays_inside_the_reader_cancellation_scope() {
         let source = input(&[77, 136]);
         let cancelled = crate::imaging::DecodeCancellation::new();
@@ -511,6 +596,10 @@ mod tests {
             prepare_reader_cancellable(source.clone(), true)
         }).unwrap_err();
         assert!(crate::imaging::is_decode_cancelled(&error));
+        let direct_error = crate::imaging::with_background_decode(Some(&cancelled), || {
+            prepare_direct_gray_cancellable(source.clone(), true)
+        }).unwrap_err();
+        assert!(crate::imaging::is_decode_cancelled(&direct_error));
         assert_eq!(source.as_raw(), &[77, 136]);
     }
 

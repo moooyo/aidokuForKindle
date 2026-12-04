@@ -475,50 +475,24 @@ fn main() {
     build_turbo_jpeg();
     if env::var_os("CARGO_FEATURE_KINDLE").is_some()
         && env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux")
+        && env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "arm")
     {
-        println!("cargo:rerun-if-changed=src/native_media/codec.c");
-        println!("cargo:rerun-if-changed=scripts/native-codec-probe.c");
-        println!("cargo:rerun-if-changed=scripts/native-codec-bench.h");
-        cc::Build::new()
-            .file("src/native_media/codec.c")
+        println!("cargo:rerun-if-changed=src/imaging/cover_neon.c");
+        // Only this object may use NEON. Rust dispatches after checking AT_HWCAP.
+        let mut cover_kernels = cc::Build::new();
+        cover_kernels
+            .file("src/imaging/cover_neon.c")
             .std("c11")
-            .opt_level(2)
-            .warnings(true)
-            .compile("aidoku_jpeg_worker");
-        if env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "arm") {
-            println!("cargo:rerun-if-changed=src/imaging/cover_neon.c");
-            // Only this object may use NEON. Rust dispatches after checking AT_HWCAP.
-            let mut cover_kernels = cc::Build::new();
-            cover_kernels
-                .file("src/imaging/cover_neon.c")
-                .std("c11")
-                .opt_level(3)
-                .flag("-mfpu=neon")
-                .flag("-fno-fast-math")
-                .flag("-ffp-contract=off");
-            if cover_kernels.get_compiler().is_like_clang() {
-                for feature in ["+d32", "+neon"] {
-                    cover_kernels.flags(["-Xclang", "-target-feature", "-Xclang", feature]);
-                }
+            .opt_level(3)
+            .flag("-mfpu=neon")
+            .flag("-fno-fast-math")
+            .flag("-ffp-contract=off");
+        if cover_kernels.get_compiler().is_like_clang() {
+            for feature in ["+d32", "+neon"] {
+                cover_kernels.flags(["-Xclang", "-target-feature", "-Xclang", feature]);
             }
-            cover_kernels.compile("aidoku_cover_neon");
         }
-    }
-    if env::var_os("CARGO_FEATURE_NATIVE_MEDIA_BENCH").is_some() {
-        assert_eq!(
-            env::var("CARGO_CFG_TARGET_OS").unwrap(),
-            "linux",
-            "Native media benchmarks require the designated Linux verification environment"
-        );
-        println!("cargo:rerun-if-changed=scripts/native-codec-probe.c");
-        println!("cargo:rerun-if-changed=scripts/native-codec-bench.h");
-        cc::Build::new()
-            .file("scripts/native-codec-probe.c")
-            .define("AIDOKU_CODEC_BENCH_LIBRARY", None)
-            .std("c11")
-            .opt_level(2)
-            .warnings(true)
-            .compile("aidoku_codec_bench");
+        cover_kernels.compile("aidoku_cover_neon");
     }
     for locale in ["zh-CN", "zh-TW", "en", "ja"] {
         println!("cargo:rerun-if-changed=assets/i18n/{locale}.json");

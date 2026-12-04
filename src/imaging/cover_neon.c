@@ -510,3 +510,50 @@ void aidoku_gray8_to_rgb8(uint8_t *restrict dst, const uint8_t *restrict src, si
         dst[3 * x + 2] = g;
     }
 }
+
+/* Fast 4-phase Bayer binary threshold Gray8 -> Gray8 (16 px per NEON vcgtq_u8).
+ * Caller supplies the 4 phase-aligned thresholds for this row (each in [8, 248]).
+ * vcgtq_u8 outputs 0xFF where src[x] > thresholds4[x & 3], else 0x00. */
+void aidoku_bayer4_threshold_gray8(
+    uint8_t *restrict dst,
+    const uint8_t *restrict src,
+    size_t count,
+    const uint8_t thresholds4[4]
+) {
+    uint8_t rep[16];
+    for (int i = 0; i < 16; ++i) rep[i] = thresholds4[i & 3];
+    uint8x16_t vth = vld1q_u8(rep);
+    size_t x = 0;
+    for (; count - x >= 16; x += 16) {
+        uint8x16_t px = vld1q_u8(src + x);
+        vst1q_u8(dst + x, vcgtq_u8(px, vth));
+    }
+    for (; x < count; ++x) {
+        dst[x] = src[x] > thresholds4[x & 3u] ? 255u : 0u;
+    }
+}
+
+/* Fast 4-phase Bayer binary threshold Gray8 -> RGB8 (16 px per NEON iter). */
+void aidoku_bayer4_threshold_rgb8(
+    uint8_t *restrict dst,
+    const uint8_t *restrict src,
+    size_t count,
+    const uint8_t thresholds4[4]
+) {
+    uint8_t rep[16];
+    for (int i = 0; i < 16; ++i) rep[i] = thresholds4[i & 3];
+    uint8x16_t vth = vld1q_u8(rep);
+    size_t x = 0;
+    for (; count - x >= 16; x += 16) {
+        uint8x16_t px = vld1q_u8(src + x);
+        uint8x16_t bin = vcgtq_u8(px, vth);
+        uint8x16x3_t rgb = {{ bin, bin, bin }};
+        vst3q_u8(dst + 3 * x, rgb);
+    }
+    for (; x < count; ++x) {
+        uint8_t v = src[x] > thresholds4[x & 3u] ? 255u : 0u;
+        dst[3 * x + 0] = v;
+        dst[3 * x + 1] = v;
+        dst[3 * x + 2] = v;
+    }
+}

@@ -143,7 +143,6 @@ fn derivative_alias(scope: &str) -> String {
 
 fn derivative_key(scope: &str, source_digest: &str) -> RenderKey {
     RenderKey {
-        media_acceleration: Default::default(),
         source_key: format!("aidoku-sleep-cover-v1:{scope}:{source_digest}"),
         width: MAX_COVER_WIDTH,
         height: MAX_COVER_HEIGHT,

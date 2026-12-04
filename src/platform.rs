@@ -262,10 +262,6 @@ pub struct Platform {
     reader_animation_left: Cell<Option<bool>>,
     #[cfg(test)]
     hardware_y4_available_override: Cell<Option<bool>>,
-    #[cfg(test)]
-    hardware_media_available_override: Cell<Option<crate::native_media::Availability>>,
-    #[cfg(test)]
-    jpeg_probe_override: RefCell<Option<Rc<dyn Fn() -> crate::native_media::Availability>>>,
     sleep_requested: Cell<bool>,
     pointer_observer: RefCell<Option<PointerObserver>>,
     device_policies: RefCell<Option<device_policy::DevicePolicyWorker>>,
@@ -310,10 +306,6 @@ impl Platform {
             reader_animation_left: Cell::new(None),
             #[cfg(test)]
             hardware_y4_available_override: Cell::new(None),
-            #[cfg(test)]
-            hardware_media_available_override: Cell::new(None),
-            #[cfg(test)]
-            jpeg_probe_override: RefCell::new(None),
             sleep_requested: Cell::new(false),
             pointer_observer: RefCell::new(None),
             device_policies: RefCell::new(None),
@@ -382,51 +374,6 @@ impl Platform {
             return;
         }
         let _ = (startup_costs, observer);
-    }
-
-    pub fn hardware_media_availability(&self) -> crate::native_media::Availability {
-        #[cfg(test)]
-        if let Some(value) = self.hardware_media_available_override.get() {
-            return value;
-        }
-        if self.kindle {
-            crate::native_media::availability()
-        } else {
-            crate::native_media::Availability::UnsupportedPlatform
-        }
-    }
-
-    pub(crate) fn probe_hardware_media(&self) -> crate::native_media::Availability {
-        #[cfg(test)]
-        if let Some(status) = self.hardware_media_available_override.get() {
-            if status == crate::native_media::Availability::NotProbed
-                && let Some(probe) = self.jpeg_probe_override.borrow_mut().take()
-            {
-                let status = probe();
-                self.hardware_media_available_override.set(Some(status));
-                return status;
-            }
-            return status;
-        }
-        crate::native_media::initialize(self.kindle)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_jpeg_probe(
-        &self,
-        probe: Rc<dyn Fn() -> crate::native_media::Availability>,
-    ) {
-        self.hardware_media_available_override
-            .set(Some(crate::native_media::Availability::NotProbed));
-        self.jpeg_probe_override.replace(Some(probe));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_hardware_media_availability(
-        &self,
-        value: crate::native_media::Availability,
-    ) {
-        self.hardware_media_available_override.set(Some(value));
     }
 
     /// The accepted software output transform, independent of hardware polarity.

@@ -11,7 +11,6 @@ pub(super) fn set(preferences: &mut Preferences, key: &str, value: &str) -> Resu
             preferences.display_mode = crate::display::DisplayMode::parse(value)
                 .context("Unsupported reader display mode")?;
         }
-        "hardware_acceleration" => preferences.hardware_acceleration = boolean(value)?,
         "ahead_chapters" => {
             let count = value.parse::<u8>().context("Parse advance chapter count")?;
             ensure!(

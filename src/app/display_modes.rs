@@ -17,7 +17,6 @@ impl App {
         let fast = preferences.display_mode == DisplayMode::Fast;
         let can_direct = self.platform.is_kindle()
             && self.route == "reader"
-            && !fast
             && second.is_none()
             && self.modal.is_empty()
             && self.message.is_empty()
@@ -33,6 +32,7 @@ impl App {
         let (vw, vh) = self.platform.runtime_logical_size(false);
         let (pw, ph) = (vw.saturating_mul(2), vh.saturating_mul(2));
         if can_direct
+            && (!fast || first.is_fast_ready())
             && let Some(gray) = first.direct_gray().cloned()
             && gray.width() <= pw
             && gray.height() <= ph
@@ -48,8 +48,8 @@ impl App {
             self.platform
                 .set_direct_reader_gray(Some((gray, paper, self.direct_gray_generation)));
             let state = ui.global::<State>();
-            state.set_reader_fast_frame(false);
-            return false;
+            state.set_reader_fast_frame(fast);
+            return fast;
         }
         self.displayed_direct_gray = None;
         self.platform.set_direct_reader_gray(None);
@@ -66,7 +66,6 @@ impl App {
             && self.reader_recovery.is_none()
             && !effective.spread
             && !effective.landscape
-            && effective.display_mode != DisplayMode::Fast
             && self.reader.as_ref().is_some_and(|reader| {
                 !reader.menu_open
                     && !reader.landscape

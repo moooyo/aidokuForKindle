@@ -3,7 +3,7 @@
 
 use std::{fs, hint::black_box, path::PathBuf, time::Instant};
 
-use aidoku_kindle::{imaging, native_media::Acceleration};
+use aidoku_kindle::imaging;
 use anyhow::{Context, Result, ensure};
 use image::GrayImage;
 use serde_json::json;
@@ -87,7 +87,6 @@ fn diffuse_q8(image: &mut GrayImage) {
 
 fn process(bytes: &[u8], width: u32, height: u32, method: &str) -> Result<GrayImage> {
     let mut options = imaging::ImageOptions {
-        media_acceleration: Acceleration::Off,
         width,
         height,
         crop_borders: false,

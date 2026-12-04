@@ -4,7 +4,6 @@ import { Strings } from "strings.slint";
 import { ActionButton, BodyText, Caption, Icon, InlineAction, SegmentedControl, ToggleRow, TitleText } from "widgets.slint";
 import { ReadingOptions, LightOptions, RefreshOptions } from "native-controls.slint";
 import { SettingsSectionLabel, SettingsValueRow } from "settings-controls.slint";
-import { HardwareOptions } from "hardware-options.slint";
 import { DitherSelector } from "dither-controls.slint";
 import { GrayscaleTest } from "grayscale-test.slint";
 import { StartupSettings } from "settings-startup.slint";
@@ -148,7 +147,6 @@ export component SettingsBody inherits Rectangle {
             dither := DitherSelector { x: 0px; y: refresh.height + root.section-gap; width: root.width; }
             test := GrayscaleTest { x: 0px; y: dither.y + dither.height + root.section-gap; width: root.width; }
         }
-        if root.section == "hardware-acceleration": HardwareOptions { x: 0px; y: 0px; width: root.width; }
         if root.section == "storage": StorageSettings { x: 0px; y: 0px; width: root.width; }
         if root.section == "categories": CategoriesSettings { x: 0px; y: 0px; width: root.width; }
         if root.section == "backup": BackupSettings { x: 0px; y: 0px; width: root.width; }

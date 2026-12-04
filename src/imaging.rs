@@ -16,7 +16,9 @@ pub(crate) mod fixture_profile;
 pub use decode_scheduler::{
     DecodeCancellation, check_decode_cancelled, is_decode_cancelled, with_background_decode,
 };
-pub(crate) use cover_kernels::expand_gray8_to_rgb8;
+pub(crate) use cover_kernels::{
+    bayer4_threshold_gray8, bayer4_threshold_rgb8, expand_gray8_to_rgb8,
+};
 pub(crate) use decode_scheduler::{
     decode_permit, try_spare_decode_permit, with_decode_cancellation, without_decode_cancellation,
 };
@@ -75,7 +77,6 @@ pub struct ImageOptions {
     pub hardware_dither: bool,
     /// None retains legacy non-Reader processing and its existing cache identity.
     pub spatial_dither: Option<SpatialDither>,
-    pub media_acceleration: crate::native_media::Acceleration,
     pub contrast: i32,
 }
 
@@ -88,7 +89,6 @@ impl Default for ImageOptions {
             dither: true,
             hardware_dither: false,
             spatial_dither: None,
-            media_acceleration: crate::native_media::Acceleration::Off,
             contrast: 0,
         }
     }
@@ -272,21 +272,6 @@ fn decode_raster(
     if needs_png_streaming(bytes)? {
         return Ok(render_streaming_png_with_algorithm(bytes, options, None, algorithm)?.image);
     }
-    if matches!(algorithm, RasterAlgorithm::BiliTriangle)
-        && !options.crop_borders
-        && options.media_acceleration == crate::native_media::Acceleration::DecodeAndResize
-        && let Some((width, height)) = crate::native_media::information(bytes)
-    {
-        let target = fit_dimensions(width, height, options.width, options.height);
-        if target != (width, height)
-            && let Some(mut output) = crate::native_media::decode(bytes, Some(target))
-        {
-            check_decode_cancelled()?;
-            apply_contrast(&mut output, options.contrast);
-            quantize_raster(&mut output, options, algorithm)?;
-            return Ok(output);
-        }
-    }
     let kernels = if local_cover { cover_kernels::available() } else { None };
     let mut gray = if local_cover {
         crate::reader_timing::mark(if kernels.is_some() {
@@ -306,7 +291,7 @@ fn decode_raster(
             }
         }
     } else if matches!(algorithm, RasterAlgorithm::BiliTriangle) {
-        decode_reader_grayscale_with_acceleration(bytes, options.media_acceleration)?
+        decode_reader_grayscale(bytes)?
     } else {
         decode_grayscale_for_algorithm(bytes, algorithm)?
     };
@@ -427,10 +412,7 @@ pub(crate) fn render_vertical_raster_with_source(
         source
     } else {
         ReaderSource {
-            image: Arc::new(decode_reader_grayscale_with_acceleration(
-                bytes,
-                options.media_acceleration,
-            )?),
+            image: Arc::new(decode_reader_grayscale(bytes)?),
         }
     };
     let crop = if options.crop_borders {
@@ -1149,23 +1131,6 @@ fn try_decode_reader_png_grayscale(bytes: &[u8]) -> Result<Option<GrayImage>> {
         .map(Some)
 }
 
-fn decode_reader_grayscale_with_acceleration(
-    bytes: &[u8],
-    acceleration: crate::native_media::Acceleration,
-) -> Result<GrayImage> {
-    check_decode_cancelled()?;
-    // Decoder-only processing is retained for explicit benchmark comparisons.
-    // The user-facing automatic policy never pays that measured slower path.
-    if acceleration == crate::native_media::Acceleration::Decode {
-        let image = crate::native_media::decode(bytes, None);
-        check_decode_cancelled()?;
-        if let Some(image) = image {
-            return Ok(image);
-        }
-    }
-    decode_reader_grayscale(bytes)
-}
-
 fn decode_grayscale_for_algorithm(bytes: &[u8], algorithm: RasterAlgorithm) -> Result<GrayImage> {
     match algorithm {
         RasterAlgorithm::Lanczos3 => decode_grayscale(bytes),
@@ -1409,7 +1374,6 @@ mod tests {
 
     fn options(width: u32, height: u32) -> ImageOptions {
         ImageOptions {
-            media_acceleration: Default::default(),
             width,
             height,
             crop_borders: false,

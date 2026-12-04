@@ -10,7 +10,6 @@ pub mod imaging;
 pub mod input;
 pub mod local;
 pub mod localization;
-pub mod native_media;
 #[cfg(all(feature = "kindle", target_os = "linux"))]
 pub mod native_presentation;
 #[cfg(all(target_os = "linux", any(test, feature = "kindle")))]

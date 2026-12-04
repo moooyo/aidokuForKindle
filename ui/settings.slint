@@ -13,7 +13,6 @@ export component SettingsPage inherits Rectangle {
     property <string> section-title: root.section == "default-direction" ? Strings.turn-and-zoom :
         root.section == "frontlight-warmth" ? Strings.frontlight-warmth :
         root.section == "screen-refresh" ? Strings.screen-refresh :
-        root.section == "hardware-acceleration" ? Strings.hardware-acceleration :
         root.section == "storage" ? Strings.download-management :
         root.section == "categories" ? Strings.category :
         root.section == "backup" ? Strings.backup-restore :
@@ -30,10 +29,10 @@ export component SettingsPage inherits Rectangle {
     property <length> title-height: State.large-screen ? 76px : Theme.toolbar-height;
     property <length> group-heading-height: State.large-screen ? 44px : 34px;
     property <length> entry-height: State.large-screen ? 60px : 90px;
-    property <int> entries-per-group: 4;
     property <int> columns: State.large-screen ? 1 : 2;
     property <length> column-gap: State.large-screen ? 0px : 16px;
-    property <length> group-height: root.group-heading-height + root.entry-height * root.entries-per-group / root.columns;
+    property <length> reading-group-height: root.group-heading-height + root.entry-height * (State.large-screen ? 3 : 2);
+    property <length> content-group-height: root.group-heading-height + root.entry-height * (State.large-screen ? 4 : 2);
 
     if root.home || State.large-screen: Rectangle {
         x: 0px; y: 0px; width: State.large-screen ? root.sidebar-width : root.width; height: root.height;
@@ -56,13 +55,17 @@ export component SettingsPage inherits Rectangle {
             x: Theme.margin; y: root.title-height;
             width: parent.width - Theme.margin * 2; height: parent.height - self.y;
             for heading[group] in [Strings.setting-reading-display, Strings.content, Strings.general]: SettingsSectionLabel {
-                x: 0px; y: group * root.group-height; width: parent.width;
+                x: 0px;
+                y: group == 0 ? 0px : (group == 1 ? root.reading-group-height : root.reading-group-height + root.content-group-height);
+                width: parent.width;
                 height: root.group-heading-height - 8px; text: heading; vertical-alignment: bottom;
             }
             for item[index] in State.settings: SettingsEntry {
-                property <int> slot: mod(index, root.entries-per-group);
+                property <int> group-index: item.group == "reading" ? 0 : (item.group == "library" ? 1 : 2);
+                property <int> slot: self.group-index == 0 ? index : (self.group-index == 1 ? index - 3 : index - 7);
+                property <length> group-y: self.group-index == 0 ? 0px : (self.group-index == 1 ? root.reading-group-height : root.reading-group-height + root.content-group-height);
                 x: mod(self.slot, root.columns) * (self.width + root.column-gap);
-                y: floor(index / root.entries-per-group) * root.group-height + root.group-heading-height + floor(self.slot / root.columns) * root.entry-height;
+                y: self.group-y + root.group-heading-height + floor(self.slot / root.columns) * root.entry-height;
                 width: (parent.width - (root.columns - 1) * root.column-gap) / root.columns;
                 height: root.entry-height;
                 entry: item;

@@ -18,7 +18,7 @@ import zipfile
 
 
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".cargo/config.toml",
-                "scripts/native-codec-probe.c", "scripts/native-codec-bench.h", "scripts/build-native-query.sh",
+                "scripts/build-native-query.sh",
                 "scripts/build-native-catalog-entry.sh", "scripts/build-startup-portrait.sh",
                 "scripts/build-native-launcher.sh")
 SOURCE_DIRECTORIES = ("src", "ui", "assets", "vendor", "examples")
@@ -120,7 +120,6 @@ def main() -> int:
     parser.add_argument("--source-manifest", type=Path, required=True)
     parser.add_argument("--expected-source-sha256", required=True)
     parser.add_argument("--expected-application-sha256", required=True)
-    parser.add_argument("--expected-helper-sha256", required=True)
     parser.add_argument("--expected-native-query-sha256", required=True)
     parser.add_argument("--expected-startup-portrait-sha256")
     parser.add_argument("--expected-native-launcher-sha256")
@@ -161,7 +160,7 @@ def main() -> int:
                 and manifest.get("source_manifest_algorithm") == stored.get("algorithm"),
                 "The package manifest binds the exact verified production source", manifest.get("source_sha256"))
         inputs = expected_inputs(root)
-        expected_names = set(inputs) | {"aidoku/app/aidoku", "aidoku/app/kindle-jpeg-worker", "aidoku/app/aidoku-native-query"}
+        expected_names = set(inputs) | {"aidoku/app/aidoku", "aidoku/app/aidoku-native-query"}
         if arguments.expected_startup_portrait_sha256 is not None:
             expected_names.add("aidoku/app/aidoku-startup-portrait")
         if arguments.expected_native_launcher_sha256 is not None:
@@ -189,7 +188,7 @@ def main() -> int:
                         and "\\" not in name and not info.is_dir(),
                         f"The package member has a safe runtime-free path: {name}")
                 mode = info.external_attr >> 16
-                expected_mode = 0o755 if name.endswith(".sh") or name in ("aidoku/app/aidoku", "aidoku/app/kindle-jpeg-worker", "aidoku/app/aidoku-native-query", "aidoku/app/aidoku-startup-portrait", "aidoku/app/aidoku-launcher", "aidoku/native-catalog/aidoku-library-dispatch", "aidoku/native-catalog/aidoku-catalog-client") else 0o644
+                expected_mode = 0o755 if name.endswith(".sh") or name in ("aidoku/app/aidoku", "aidoku/app/aidoku-native-query", "aidoku/app/aidoku-startup-portrait", "aidoku/app/aidoku-launcher", "aidoku/native-catalog/aidoku-library-dispatch", "aidoku/native-catalog/aidoku-catalog-client") else 0o644
                 require(info.create_system == 3 and stat.S_ISREG(mode) and stat.S_IMODE(mode) == expected_mode,
                         f"The member has correct Unix file permissions: {name}", oct(mode))
                 content = archive.read(info)
@@ -206,10 +205,6 @@ def main() -> int:
                     "The archived application matches the frozen native executable", sha256(application))
             identity = elf_identity(application)
             require(identity["static"] is True, "The archived application is a static ARM ELF32", identity)
-            helper = archive.read("aidoku/app/kindle-jpeg-worker")
-            require(sha256(helper) == arguments.expected_helper_sha256,
-                    "The JPEG worker matches the frozen native executable", sha256(helper))
-            require(elf_identity(helper)["static"] is True, "The JPEG worker is a static ARM ELF32")
             query_helper = archive.read("aidoku/app/aidoku-native-query")
             require(sha256(query_helper) == arguments.expected_native_query_sha256,
                     "The native query helper matches the frozen executable", sha256(query_helper))

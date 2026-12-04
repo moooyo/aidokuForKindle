@@ -114,7 +114,10 @@ pub struct Fonts {
     using_startup_sans: bool,
     using_startup_serif: bool,
     using_startup_numbers: bool,
+    startup_sans_bold_registered: bool,
+    startup_sans_regular_registered: bool,
     startup_serif_registered: bool,
+    startup_numbers_semibold_registered: bool,
     startup_numbers_regular_registered: bool,
     startup_numbers_bold_registered: bool,
     locale_fallback_wired: bool,
@@ -190,63 +193,28 @@ impl Fonts {
         Ok(self.registered == BUNDLED_FONTS.len())
     }
 
-    /// Register the compact pixel-identical startup CJK and numeral subsets
-    /// required for Library Frame #1. Complete Noto CJK, full Literata, and
-    /// `LocaleFallback.otf` are deferred until immediately after Frame #1
-    /// submits via `register_deferred_direct()`, or promoted earlier via
-    /// `ensure_frame1_coverage()` when any visible Frame #1 label needs them.
-    pub fn register_library_direct(
-        &mut self,
-        ui: &AppWindow,
-        include_serif_bold: bool,
-    ) -> Result<()> {
-        register_face(
-            Arc::new(STARTUP_SANS_REGULAR_BYTES),
-            STARTUP_SANS_FAMILY,
-            400.0,
-        )?;
-        register_face(Arc::new(STARTUP_SANS_BOLD_BYTES), STARTUP_SANS_FAMILY, 700.0)?;
-        self.using_startup_sans = true;
-        if include_serif_bold {
-            register_face(
-                Arc::new(STARTUP_SERIF_BOLD_BYTES),
-                STARTUP_SERIF_FAMILY,
-                700.0,
-            )?;
-            self.startup_serif_registered = true;
+    /// Pre-register only the tiny startup faces unconditionally required by every
+    /// Library Frame #1 (`StartupSansSC-Bold` 164 KiB and `StartupLiterata-SemiBold`
+    /// 26 KiB) while SQLite opens in parallel. Regular Sans and Bold Serif are
+    /// deferred until `ensure_frame1_coverage()` inspects actual visible titles,
+    /// avoiding double-faulting unused startup subsets on populated shelves.
+    pub fn register_library_core_direct(&mut self) -> Result<()> {
+        if !self.startup_sans_bold_registered {
+            register_face(Arc::new(STARTUP_SANS_BOLD_BYTES), STARTUP_SANS_FAMILY, 700.0)?;
+            self.startup_sans_bold_registered = true;
         }
-        self.using_startup_serif = true;
-
-        // StatusBar time/battery always renders in weight 600. Weights 400 and
-        // 700 are registered lazily when continuation/pager/unread widgets exist.
-        register_face(
-            Arc::new(STARTUP_NUMBERS_SEMIBOLD_BYTES),
-            STARTUP_NUMBERS_FAMILY,
-            600.0,
-        )?;
-        if include_serif_bold {
+        if !self.startup_numbers_semibold_registered {
             register_face(
-                Arc::new(STARTUP_NUMBERS_REGULAR_BYTES),
+                Arc::new(STARTUP_NUMBERS_SEMIBOLD_BYTES),
                 STARTUP_NUMBERS_FAMILY,
-                400.0,
+                600.0,
             )?;
-            self.startup_numbers_regular_registered = true;
+            self.startup_numbers_semibold_registered = true;
         }
+        self.using_startup_sans = true;
+        self.using_startup_serif = true;
         self.using_startup_numbers = true;
-
         self.deferred_pending = true;
-        #[cfg(feature = "startup-stage-diagnostics")]
-        {
-            startup_transition(StartupTransition::FontsReady);
-            startup_transition(StartupTransition::FontsReceived);
-        }
-        aidoku_kindle::reader_timing::mark("fonts_loaded");
-        self.publish_families_named(
-            ui,
-            STARTUP_SANS_FAMILY,
-            STARTUP_SERIF_FAMILY,
-            STARTUP_NUMBERS_FAMILY,
-        );
         Ok(())
     }
 
@@ -266,9 +234,13 @@ impl Fonts {
         Ok(())
     }
 
-    /// Inspect live Library Frame #1 strings and promote any family to the full
-    /// Noto CJK / Literata / LocaleFallback face before Frame #1 renders if a
-    /// visible title, locale, pager, or custom label requires it.
+    /// Inspect live Library Frame #1 strings and register only the minimal face
+    /// needed for each weight before Frame #1 renders:
+    /// - Never faults `StartupSansSC-Regular` (841 KiB) or `StartupSerifSC-Bold`
+    ///   (2.27 MiB) when a visible title already requires full Noto SC.
+    /// - Keeps `StartupSansSC-Bold` (164 KiB) for weight 700 even when weight 400
+    ///   uses `NotoSansSC-Regular` (1.60 MiB), avoiding `NotoSansSC-Bold` (1.60 MiB)
+    ///   whenever all visible bold labels are covered by the compact bold subset.
     pub fn ensure_frame1_coverage(&mut self, ui: &AppWindow) -> Result<()> {
         if !self.using_startup_sans && !self.using_startup_serif && !self.using_startup_numbers {
             return Ok(());
@@ -286,8 +258,10 @@ impl Fonts {
             !has_continuation || covers_text(STARTUP_SERIF_BOLD_RANGES, current.title.as_str());
         let mut serif_full_covered =
             !has_continuation || covers_text(FULL_SERIF_SC_RANGES, current.title.as_str());
-        let mut sans_startup_covered = true;
-        let mut sans_full_covered = true;
+        let mut sans_regular_startup_covered = true;
+        let mut sans_regular_full_covered = true;
+        let mut sans_bold_startup_covered = true;
+        let mut sans_bold_full_covered = true;
 
         for index in 0..books.row_count() {
             if let Some(book) = books.row_data(index) {
@@ -295,20 +269,20 @@ impl Fonts {
                     any_unread = true;
                 }
                 if self.using_startup_sans {
-                    if sans_startup_covered
+                    if sans_regular_startup_covered
                         && (!covers_text(STARTUP_SANS_REGULAR_RANGES, book.title.as_str())
                             || !covers_text(
                                 STARTUP_SANS_REGULAR_RANGES,
                                 book.display_title.as_str(),
                             ))
                     {
-                        sans_startup_covered = false;
+                        sans_regular_startup_covered = false;
                     }
-                    if sans_full_covered
+                    if sans_regular_full_covered
                         && (!covers_text(FULL_SANS_SC_RANGES, book.title.as_str())
                             || !covers_text(FULL_SANS_SC_RANGES, book.display_title.as_str()))
                     {
-                        sans_full_covered = false;
+                        sans_regular_full_covered = false;
                     }
                 }
                 // Empty cover placeholders without a pending cover image render
@@ -331,6 +305,7 @@ impl Fonts {
             }
         }
 
+        let mut sans_family = STARTUP_SANS_FAMILY;
         if self.using_startup_sans {
             let extra_regular = [
                 state.get_current_chapter(),
@@ -339,19 +314,19 @@ impl Fonts {
                 state.get_category_completed_name(),
                 state.get_message(),
             ];
-            if sans_startup_covered
+            if sans_regular_startup_covered
                 && extra_regular
                     .iter()
                     .any(|text| !covers_text(STARTUP_SANS_REGULAR_RANGES, text.as_str()))
             {
-                sans_startup_covered = false;
+                sans_regular_startup_covered = false;
             }
-            if sans_full_covered
+            if sans_regular_full_covered
                 && extra_regular
                     .iter()
                     .any(|text| !covers_text(FULL_SANS_SC_RANGES, text.as_str()))
             {
-                sans_full_covered = false;
+                sans_regular_full_covered = false;
             }
             let active_bold = match state.get_library_filter() {
                 1 => Some(state.get_category_reading_name()),
@@ -360,14 +335,49 @@ impl Fonts {
                 _ => None,
             };
             if let Some(label) = active_bold {
-                if sans_startup_covered && !covers_text(STARTUP_SANS_BOLD_RANGES, label.as_str()) {
-                    sans_startup_covered = false;
+                if !covers_text(STARTUP_SANS_BOLD_RANGES, label.as_str()) {
+                    sans_bold_startup_covered = false;
                 }
-                if sans_full_covered && !covers_text(FULL_SANS_SC_RANGES, label.as_str()) {
-                    sans_full_covered = false;
+                if !covers_text(FULL_SANS_SC_RANGES, label.as_str()) {
+                    sans_bold_full_covered = false;
                 }
             }
-            if !sans_startup_covered {
+
+            if sans_regular_startup_covered && sans_bold_startup_covered {
+                if !self.startup_sans_bold_registered {
+                    register_face(Arc::new(STARTUP_SANS_BOLD_BYTES), STARTUP_SANS_FAMILY, 700.0)?;
+                    self.startup_sans_bold_registered = true;
+                }
+                if !self.startup_sans_regular_registered {
+                    register_face(
+                        Arc::new(STARTUP_SANS_REGULAR_BYTES),
+                        STARTUP_SANS_FAMILY,
+                        400.0,
+                    )?;
+                    self.startup_sans_regular_registered = true;
+                }
+            } else if sans_bold_startup_covered {
+                if !self.startup_sans_bold_registered {
+                    register_face(Arc::new(STARTUP_SANS_BOLD_BYTES), STARTUP_SANS_FAMILY, 700.0)?;
+                    self.startup_sans_bold_registered = true;
+                }
+                if !self.startup_sans_regular_registered {
+                    // Pair full NotoSansSC-Regular (400) with compact StartupSansSC-Bold
+                    // (700, 164 KiB) under STARTUP_SANS_FAMILY so NotoSansSC-Bold (1.60 MiB)
+                    // stays completely untouched before Frame #1 submits.
+                    let (_, weight, _, bytes) = BUNDLED_FONTS[0];
+                    register_face_with_override(
+                        Arc::new(bytes),
+                        STARTUP_SANS_FAMILY,
+                        weight,
+                        Some(STARTUP_SANS_FAMILY),
+                    )?;
+                    self.startup_sans_regular_registered = true;
+                }
+                if !sans_regular_full_covered {
+                    need_locale_fallback = true;
+                }
+            } else {
                 for index in [0usize, 2] {
                     let (family, weight, _, bytes) = BUNDLED_FONTS[index];
                     let bit = 1u16 << index;
@@ -376,14 +386,15 @@ impl Fonts {
                         self.registered_mask |= bit;
                     }
                 }
-                if !sans_full_covered {
+                if !sans_regular_full_covered || !sans_bold_full_covered {
                     need_locale_fallback = true;
                 }
-                ui.global::<Theme>().set_sans("Noto Sans CJK SC".into());
+                sans_family = "Noto Sans CJK SC";
                 self.using_startup_sans = false;
             }
         }
 
+        let mut serif_family = STARTUP_SERIF_FAMILY;
         if self.using_startup_serif && need_serif {
             if serif_startup_covered {
                 if !self.startup_serif_registered {
@@ -405,12 +416,20 @@ impl Fonts {
                 if !serif_full_covered {
                     need_locale_fallback = true;
                 }
-                ui.global::<Theme>().set_serif("Noto Serif CJK SC".into());
+                serif_family = "Noto Serif CJK SC";
                 self.using_startup_serif = false;
             }
         }
 
         if self.using_startup_numbers {
+            if !self.startup_numbers_semibold_registered {
+                register_face(
+                    Arc::new(STARTUP_NUMBERS_SEMIBOLD_BYTES),
+                    STARTUP_NUMBERS_FAMILY,
+                    600.0,
+                )?;
+                self.startup_numbers_semibold_registered = true;
+            }
             let multi_page = state.get_page_count() > 1;
             if (has_continuation || multi_page) && !self.startup_numbers_regular_registered {
                 register_face(
@@ -433,6 +452,14 @@ impl Fonts {
         if need_locale_fallback {
             self.ensure_locale_fallback()?;
         }
+
+        #[cfg(feature = "startup-stage-diagnostics")]
+        {
+            startup_transition(StartupTransition::FontsReady);
+            startup_transition(StartupTransition::FontsReceived);
+        }
+        aidoku_kindle::reader_timing::mark("fonts_loaded");
+        self.publish_families_named(ui, sans_family, serif_family, STARTUP_NUMBERS_FAMILY);
         Ok(())
     }
 
@@ -537,8 +564,24 @@ fn covers_text(ranges: &[(u32, u32)], text: &str) -> bool {
 }
 
 fn register_face(bytes: FontBytes, family: &str, weight: f32) -> Result<()> {
+    register_face_with_override(bytes, family, weight, None)
+}
+
+fn register_face_with_override(
+    bytes: FontBytes,
+    family: &str,
+    weight: f32,
+    family_override: Option<&str>,
+) -> Result<()> {
     let mut collection = slint::fontique_010::shared_collection();
-    let registered = collection.register_fonts(fontique::Blob::new(bytes), None);
+    let info_override = family_override.map(|family_name| fontique::FontInfoOverride {
+        family_name: Some(family_name),
+        width: None,
+        style: None,
+        weight: None,
+        axes: None,
+    });
+    let registered = collection.register_fonts(fontique::Blob::new(bytes), info_override);
     ensure!(
         registered.iter().any(|(id, faces)| {
             collection.family_name(*id) == Some(family)
@@ -775,5 +818,35 @@ mod tests {
         assert!(covers_text(FULL_SERIF_SC_RANGES, "葬送的芙莉莲"));
         assert!(!covers_text(FULL_SANS_SC_RANGES, "한글"));
         assert!(!covers_text(FULL_SERIF_SC_RANGES, "한글"));
+    }
+
+    #[test]
+    fn full_regular_pairs_with_startup_bold_via_family_override() {
+        let mut collection = fontique::Collection::new(fontique::CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        let bold = collection.register_fonts(
+            fontique::Blob::new(Arc::new(STARTUP_SANS_BOLD_BYTES)),
+            None,
+        );
+        let regular = collection.register_fonts(
+            fontique::Blob::new(Arc::new(BUNDLED_FONTS[0].3)),
+            Some(fontique::FontInfoOverride {
+                family_name: Some(STARTUP_SANS_FAMILY),
+                width: None,
+                style: None,
+                weight: None,
+                axes: None,
+            }),
+        );
+        assert!(bold.iter().any(|(id, faces)| {
+            collection.family_name(*id) == Some(STARTUP_SANS_FAMILY)
+                && faces.iter().any(|f| f.weight().value() == 700.0)
+        }));
+        assert!(regular.iter().any(|(id, faces)| {
+            collection.family_name(*id) == Some(STARTUP_SANS_FAMILY)
+                && faces.iter().any(|f| f.weight().value() == 400.0)
+        }));
     }
 }

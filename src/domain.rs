@@ -132,7 +132,6 @@ pub struct Preferences {
     pub dither: bool,
     #[serde(deserialize_with = "deserialize_dither_method")]
     pub dither_method: String,
-    pub hardware_acceleration: bool,
     pub contrast: i32,
     pub reader_fit: String,
     pub brightness: u8,
@@ -178,7 +177,6 @@ impl Default for Preferences {
             crop_borders: true,
             dither: true,
             dither_method: "bayer8".into(),
-            hardware_acceleration: false,
             contrast: 0,
             reader_fit: "page".into(),
             brightness: 12,
@@ -216,14 +214,6 @@ impl Default for Preferences {
 }
 
 impl Preferences {
-    pub fn media_acceleration(&self) -> crate::native_media::Acceleration {
-        if !self.hardware_acceleration {
-            crate::native_media::Acceleration::Off
-        } else {
-            crate::native_media::Acceleration::DecodeAndResize
-        }
-    }
-
     pub fn normalized_dither_method(&self) -> &'static str {
         match self.dither_method.as_str() {
             "hardware" => "hardware",
@@ -394,24 +384,6 @@ pub fn compound_id(source_id: &str, remote_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn jpeg_acceleration_defaults_off_and_selects_the_automatic_combination() {
-        let mut preferences: Preferences = serde_json::from_str("{}").unwrap();
-        assert!(!preferences.hardware_acceleration);
-        assert_eq!(
-            preferences.media_acceleration(),
-            crate::native_media::Acceleration::Off
-        );
-        preferences.hardware_acceleration = true;
-        assert_eq!(
-            preferences.media_acceleration(),
-            crate::native_media::Acceleration::DecodeAndResize
-        );
-        let restored: Preferences =
-            serde_json::from_str(&serde_json::to_string(&preferences).unwrap()).unwrap();
-        assert_eq!(restored, preferences);
-    }
 
     #[test]
     fn legacy_dithering_preferences_migrate_without_enabling_an_off_choice() {

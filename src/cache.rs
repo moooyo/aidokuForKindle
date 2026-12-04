@@ -55,11 +55,6 @@ pub struct RenderKey {
     pub hardware_dither: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_dither: Option<crate::imaging::SpatialDither>,
-    #[serde(
-        default,
-        skip_serializing_if = "crate::native_media::Acceleration::is_off"
-    )]
-    pub media_acceleration: crate::native_media::Acceleration,
     pub contrast: i32,
     pub vertical: bool,
     pub offset: u32,
@@ -2906,7 +2901,6 @@ mod tests {
     }
     fn render(source: &str) -> RenderKey {
         RenderKey {
-            media_acceleration: Default::default(),
             source_key: source.into(),
             width: 100,
             height: 200,
@@ -2928,18 +2922,6 @@ mod tests {
         assert_eq!(software, render("legacy"));
         assert!(!software.hardware_dither);
         assert_eq!(serde_json::to_string(&software).unwrap(), legacy);
-        let mut accelerated = software.clone();
-        accelerated.media_acceleration = crate::native_media::Acceleration::Decode;
-        let mut resized = accelerated.clone();
-        resized.media_acceleration = crate::native_media::Acceleration::DecodeAndResize;
-        assert_ne!(
-            render_key(&software).unwrap(),
-            render_key(&accelerated).unwrap()
-        );
-        assert_ne!(
-            render_key(&resized).unwrap(),
-            render_key(&accelerated).unwrap()
-        );
         let mut hardware = software.clone();
         hardware.hardware_dither = true;
         assert_ne!(
