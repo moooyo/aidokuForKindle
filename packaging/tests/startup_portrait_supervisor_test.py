@@ -6,9 +6,12 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -523,6 +526,169 @@ signal.pause()
             if parent.poll() is None:
                 parent.kill()
             parent.wait(timeout=1)
+
+    def _run_mock_dbus_server(self, sock_path, replies, inject_signal=True):
+        def pad(buf, align):
+            rem = len(buf) % align
+            if rem:
+                buf.extend(b'\x00' * (align - rem))
+
+        def enc_str(buf, s):
+            b = s.encode('utf-8')
+            pad(buf, 4)
+            buf.extend(struct.pack('<I', len(b)))
+            buf.extend(b + b'\x00')
+
+        def enc_hdr_field(buf, code, sig, val):
+            pad(buf, 8)
+            buf.extend(bytes([code, 1, ord(sig), 0]))
+            if sig == 'u':
+                pad(buf, 4)
+                buf.extend(struct.pack('<I', val))
+            elif sig == 'g':
+                b = val.encode('ascii')
+                buf.extend(bytes([len(b)]) + b + b'\x00')
+            else:
+                enc_str(buf, val)
+
+        def build_msg(mtype, serial, fields, body):
+            fbuf = bytearray()
+            for code, sig, val in fields:
+                enc_hdr_field(fbuf, code, sig, val)
+            hdr = bytearray(struct.pack('<BBBBIII', ord('l'), mtype, 0, 1, len(body), serial, len(fbuf)))
+            hdr.extend(fbuf)
+            pad(hdr, 8)
+            hdr.extend(body)
+            return bytes(hdr)
+
+        def read_exact(rfile, n):
+            out = bytearray()
+            while len(out) < n:
+                chunk = rfile.read(n - len(out))
+                if not chunk:
+                    return None
+                out.extend(chunk)
+            return bytes(out)
+
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        srv.listen(1)
+        srv.settimeout(3.0)
+        seen_calls = []
+
+        def serve():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(3.0)
+                rfile = conn.makefile('rb', buffering=0)
+                nul = read_exact(rfile, 1)
+                if nul != b'\x00':
+                    return
+                auth_line = rfile.readline()
+                if not auth_line.startswith(b'AUTH EXTERNAL ') or not auth_line.endswith(b'\r\n'):
+                    return
+                conn.sendall(b'OK 0123456789abcdef0123456789abcdef\r\n')
+                begin_line = rfile.readline()
+                if begin_line != b'BEGIN\r\n':
+                    return
+                out_serial = 1
+                while True:
+                    hdr = read_exact(rfile, 16)
+                    if not hdr:
+                        break
+                    _, _, _, _, body_len, serial, fields_len = struct.unpack('<BBBBIII', hdr)
+                    padded = (fields_len + 7) & ~7
+                    payload = read_exact(rfile, padded + body_len)
+                    if payload is None:
+                        break
+                    # Parse member (code 3) and dest (code 6)
+                    pos = 0
+                    dest = member = ''
+                    while pos < fields_len:
+                        pos = (pos + 7) & ~7
+                        code = payload[pos]
+                        slen = payload[pos + 1]
+                        sig = chr(payload[pos + 2])
+                        pos += 2 + slen + 1
+                        if sig in ('s', 'o'):
+                            pos = (pos + 3) & ~3
+                            n = struct.unpack_from('<I', payload, pos)[0]
+                            pos += 4
+                            val = payload[pos:pos + n].decode('utf-8')
+                            pos += n + 1
+                            if code == 3:
+                                member = val
+                            elif code == 6:
+                                dest = val
+                        elif sig == 'u':
+                            pos = (pos + 3) & ~3
+                            pos += 4
+                        elif sig == 'g':
+                            n = payload[pos]
+                            pos += 1 + n + 1
+                    seen_calls.append((dest, member))
+                    if member == 'Hello':
+                        if inject_signal:
+                            sig_body = bytearray()
+                            enc_str(sig_body, ':1.42')
+                            out_serial += 1
+                            conn.sendall(build_msg(4, out_serial, [(1, 'o', '/org/freedesktop/DBus'), (2, 's', 'org.freedesktop.DBus'), (3, 's', 'NameAcquired'), (8, 'g', 's')], sig_body))
+                        body = bytearray()
+                        enc_str(body, ':1.42')
+                        out_serial += 1
+                        conn.sendall(build_msg(2, out_serial, [(5, 'u', serial), (8, 'g', 's')], body))
+                    else:
+                        status, text = replies[(dest, member)]
+                        body = bytearray(struct.pack('<I', status))
+                        enc_str(body, text)
+                        out_serial += 1
+                        conn.sendall(build_msg(2, out_serial, [(5, 'u', serial), (8, 'g', 'us')], body))
+            srv.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        return thread, seen_calls
+
+    def test_direct_dbus_wire_protocol_publishes_calibration_and_skips_signals(self):
+        sock_path = self.root / 'dbus.sock'
+        replies = {
+            ('com.lab126.blanket', 'getloadStr'): (0, 'screensaver blankwindow'),
+            ('com.lab126.powerd', 'getstateStr'): (0, 'active'),
+            ('com.lab126.winmgr', 'getepdcModeStr'): (0, 'Y8'),
+            ('com.lab126.winmgr', 'getaccelerometerStr'): (0, 'U'),
+        }
+        thread, seen = self._run_mock_dbus_server(sock_path, replies, inject_signal=True)
+        env = dict(self.env, AIDOKU_TEST_DBUS_SOCKET=str(sock_path))
+        worker = self.launch(caps=True, profile='scribe', env_override=env)
+        self.gate(worker)
+        eventually(lambda: self.done.exists())
+        thread.join(timeout=2)
+        self.assertTrue(self.was_success())
+        self.assertEqual(self.output.read_bytes(), b'PUBLISHED 1\n')
+        record = json.loads(self.calibration.read_text())
+        self.assertEqual(record['native_mode'], 'Y8')
+        self.assertEqual(record['native_direction'], 'U')
+        self.assertIn(('org.freedesktop.DBus', 'Hello'), seen)
+        self.assertIn(('com.lab126.winmgr', 'getaccelerometerStr'), seen)
+
+    def test_direct_dbus_nonzero_lipc_status_is_rejected(self):
+        sock_path = self.root / 'dbus-err.sock'
+        replies = {
+            ('com.lab126.blanket', 'getloadStr'): (0, 'screensaver'),
+            ('com.lab126.powerd', 'getstateStr'): (2, ''),
+            ('com.lab126.winmgr', 'getepdcModeStr'): (0, 'Y8'),
+            ('com.lab126.winmgr', 'getaccelerometerStr'): (0, 'U'),
+        }
+        thread, _ = self._run_mock_dbus_server(sock_path, replies, inject_signal=False)
+        env = dict(self.env, AIDOKU_TEST_DBUS_SOCKET=str(sock_path))
+        worker = self.launch(caps=True, profile='scribe', env_override=env)
+        self.gate(worker)
+        eventually(lambda: self.done.exists())
+        thread.join(timeout=2)
+        self.assertFalse(self.was_success())
 
 
 if __name__ == '__main__':
