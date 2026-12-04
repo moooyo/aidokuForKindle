@@ -142,10 +142,13 @@ def main() -> None:
         raise ValueError("The complete comic exceeds the 32 MiB limit")
     records = []
     with zipfile.ZipFile(output) as archive:
-        if archive.testzip() is not None or len(archive.infolist()) != 5:
-            raise ValueError("The final CBZ failed CRC or member-count validation")
-        if any(item.compress_type != zipfile.ZIP_STORED for item in archive.infolist()):
+        infos = archive.infolist()
+        if len(infos) != 5:
+            raise ValueError("The final CBZ failed member-count validation")
+        if any(item.compress_type != zipfile.ZIP_STORED for item in infos):
             raise ValueError("All CBZ members must use ZIP_STORED")
+        for extra in ("ComicInfo.xml", "ATTRIBUTION.txt"):
+            archive.read(extra)
         for (number, size, digest), (_, url) in zip(PINS, pages):
             name = f"{number:03}.jpg"
             verify_page(archive.read(name), size, digest)

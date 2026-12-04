@@ -8,7 +8,6 @@ It never changes guest Wi-Fi or USB configuration.
 
 from __future__ import annotations
 
-import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -137,7 +136,7 @@ class SleepNetworkFixture:
         self.thread = threading.Thread(target=self.server.serve_forever, name="sleep-http-fixture", daemon=True)
         self.thread.start()
         self.base_url = f"http://{guest_host}:{self.server.server_address[1]}"
-        (output / "fixture.json").write_text(json.dumps({"base_url": self.base_url, "pages": pages, "images": [{"source": str(path), "sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)} for path, payload in zip(images, self.payloads)], "scope": "Controlled HTTP over guest USB NAT; no RF or USB ownership manipulation."}, indent=2) + "\n")
+        (output / "fixture.json").write_text(json.dumps({"base_url": self.base_url, "pages": pages, "images": [{"source": str(path), "bytes": len(payload)} for path, payload in zip(images, self.payloads)], "scope": "Controlled HTTP over guest USB NAT; no RF or USB ownership manipulation."}, indent=2) + "\n")
 
     def snapshot(self) -> dict:
         with self.lock:

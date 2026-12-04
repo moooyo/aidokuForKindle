@@ -224,7 +224,6 @@ class SleepVerifier:
         record: dict[str, Any] = {"scope": scope, "command": command, "started_utc": dt.datetime.now(dt.timezone.utc).isoformat(), "stdout": str(stdout_path), "stderr": str(stderr_path)}
         if payload is not None:
             record["stdin_bytes"] = len(payload)
-            record["stdin_sha256"] = digest(payload)
         self.commands.append(record)
         try:
             completed = subprocess.run([str(self.guest_ssh), command], input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=False)

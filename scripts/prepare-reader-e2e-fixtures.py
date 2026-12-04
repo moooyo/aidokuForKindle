@@ -10,6 +10,7 @@ while mutable state is reset. Native operators seed at their own device path.
 from __future__ import annotations
 
 import argparse
+import filecmp
 import hashlib
 import importlib.util
 import io
@@ -47,6 +48,15 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def check_no_symlinks(directory: Path) -> int:
+    count = 0
+    for path in sorted(directory.rglob("*")):
+        require(not path.is_symlink(), "Fixture inputs cannot contain symbolic links")
+        if path.is_file():
+            count += 1
+    return count
+
+
 def inventory(directory: Path) -> list[dict]:
     result = []
     for path in sorted(directory.rglob("*")):
@@ -65,7 +75,7 @@ def owned_paths(root: Path, snapshot: Path, active: Path) -> tuple[Path, Path, P
     snapshot = snapshot.resolve(strict=True)
     require(snapshot.is_dir() and snapshot.is_relative_to(root / "snapshots"), "The snapshot must belong to this fixture root")
     require(snapshot != expected_active and expected_active not in snapshot.parents, "The active directory cannot be its own snapshot")
-    inventory(snapshot)
+    check_no_symlinks(snapshot)
     return root, snapshot, expected_active
 
 
@@ -117,7 +127,7 @@ def restore(root: Path, snapshot: Path, active: Path, require_source_identity: b
     root, snapshot, active = owned_paths(root, snapshot, active)
     if active.exists():
         require(active.is_dir(), "The owned active path must be a directory")
-        inventory(active)
+        check_no_symlinks(active)
     originals = verify_sources(root, snapshot, active, require_source_identity)
     desired = {path.relative_to(snapshot) for path in snapshot.rglob("*") if path.is_file()}
     if active.exists():
@@ -131,14 +141,14 @@ def restore(root: Path, snapshot: Path, active: Path, require_source_identity: b
     unchanged = 0
     for relative in sorted(desired):
         source, target = snapshot / relative, active / relative
-        if target.is_file() and target.stat().st_size == source.stat().st_size and sha256(target) == sha256(source):
+        if target.is_file() and target.stat().st_size == source.stat().st_size and filecmp.cmp(source, target, shallow=False):
             # Even copy2/utime on equal bytes changes ctime and the local page key.
             unchanged += 1
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     require(verify_sources(root, snapshot, active, require_source_identity) == originals, "Source identity changed during mutable-state restoration")
-    return {"restored": True, "snapshot": str(snapshot), "active": str(active), "files": len(inventory(active)), "unchanged_files_not_rewritten": unchanged, "immutable_source_count": originals, "source_identity_preserved": bool(originals)}
+    return {"restored": True, "snapshot": str(snapshot), "active": str(active), "files": check_no_symlinks(active), "unchanged_files_not_rewritten": unchanged, "immutable_source_count": originals, "source_identity_preserved": bool(originals)}
 
 
 def actions(path: Path, entries: list[tuple[int, str, str, str]]) -> Path:

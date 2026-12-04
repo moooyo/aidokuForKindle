@@ -140,8 +140,10 @@ def _usage_observation(suite: Any, case: dict[str, Any]) -> dict[str, Any]:
             if not path.is_file() or not 0 < size <= MAX_PAGE_BYTES:
                 continue
             canonical = str(path)
-            entry = files.setdefault(canonical, {"path": canonical, "bytes": size,
-                                                  "sha256": _digest(path), "references": []})
+            entry = files.get(canonical)
+            if entry is None:
+                entry = {"path": canonical, "bytes": size, "sha256": _digest(path), "references": []}
+                files[canonical] = entry
             entry["references"].append({"book_id": book, "chapter_id": chapter, "position": position})
             by_book[book].add(canonical)
             titles[book] = title

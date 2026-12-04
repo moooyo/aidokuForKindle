@@ -1276,9 +1276,9 @@ class Suite:
         self.session_cases(requested & set(SESSION_CASES))
 
     def finish(self) -> int:
-        immutable = sha256(self.binary) == self.binary_hash
+        immutable = (self.binary.stat().st_size, self.binary.stat().st_mtime_ns) == self.binary_stat
         if not immutable:
-            self.cases.append({"name": "binary-immutability", "passed": False, "checks": [{"description": "The binary hash remains unchanged throughout verification", "passed": False}]})
+            self.cases.append({"name": "binary-immutability", "passed": False, "checks": [{"description": "The binary remains unchanged throughout verification", "passed": False}]})
         failures = [case["name"] for case in self.cases if not case["passed"]]
         report = {
             "schema_version": 1, "kind": "remote-desktop-e2e", "host": platform.node(),

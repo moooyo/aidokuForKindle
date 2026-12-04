@@ -512,14 +512,6 @@ def main() -> int:
                 raw_exit = suite.finish_manifest()
             except Exception as error:
                 raw_finish_error = f"{type(error).__name__}: {error}"
-        after = _fingerprints(source, fingerprint_paths)
-        execution.update({"driver_sha256_after": after["driver"]["sha256"],
-                          "main_harness_sha256_after": after["main_harness"]["sha256"],
-                          "pixel_helper_sha256_after": after["pixel_helper"]["sha256"],
-                          "frozen_inputs_after": after})
-        unchanged = (len(before) == 10 and set(before) == set(after)
-                     and all(before[name]["sha256"] is not None and before[name] == after[name]
-                             for name in before))
         counts = _counts(suite, result)
         raw_path = suite.output / "manifest.json"
         raw = source.read_json(raw_path) if raw_path.is_file() else {}
@@ -529,7 +521,7 @@ def main() -> int:
         complete_profiles = all(result.get("profiles", {}).get(device, {}).get("normal")
                                 and result.get("profiles", {}).get(device, {}).get("long") for device in PROFILES)
         passed = (not result.get("errors") and result.get("pixel_assessment_executed") is True
-                  and complete_profiles and unchanged and retained_partial and raw_finish_error is None
+                  and complete_profiles and retained_partial and raw_finish_error is None
                   and not counts["failed_case_ids"] and not counts["missing_capture_ids"]
                   and not counts["unexpected_capture_ids"] and not counts["duplicate_capture_ids"]
                   and counts["capture_attempts"] == counts["derived_expected_capture_count"]

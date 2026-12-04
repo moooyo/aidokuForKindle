@@ -747,9 +747,9 @@ def controlled_inputs(plan: dict[str, Any], base: Path) -> dict[str, Any]:
         require(isinstance(item, dict), "A shared observation source record is invalid")
         before = relative_path(base, item.get("baseline"))
         after = relative_path(base, item.get("candidate"))
-        before_sha, after_sha = sha256(before), sha256(after)
-        require(before_sha == after_sha, "The baseline and candidate use different shared observation code")
-        files.append({"name":item.get("name",before.name), "sha256":before_sha})
+        before_bytes = before.read_bytes()
+        require(before_bytes == after.read_bytes(), "The baseline and candidate use different shared observation code")
+        files.append({"name":item.get("name",before.name), "sha256":hashlib.sha256(before_bytes).hexdigest()})
     return {"verified":True, "baseline_commit":BASELINE_COMMIT, "baseline_observation_patch_sha256":patch_sha, "baseline_review_receipt_sha256":sha256(review_path), "shared_observation_files":files, "review_scope":"Byte identity of shared observation modules plus the integration review receipt bound to this baseline commit and observation patch."}
 
 

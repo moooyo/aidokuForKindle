@@ -298,7 +298,6 @@ def finish(suite: Any, harness: Any, groups: list[str], confirmation: str) -> in
         "kind": "remote-hardware-dither-ui",
         "requested_groups": groups,
         "remote_worker_confirmation": confirmation,
-        "verification_script_sha256": harness.sha256(Path(__file__).resolve()),
         "native_acceptance": False,
         "manual_design_review_required": True,
         "evidence_scope": "Desktop pointer selection, durable dither preferences, unchanged reading anchors, "

@@ -982,7 +982,7 @@ class GestureVerifier(base.SleepVerifier):
         super().write_report(setup_error)
         path = self.output / "report.json"
         report = json.loads(path.read_text())
-        report.update({"kind": "native-retained-sleep-gesture-regressions", "test_script_sha256": base.digest(Path(__file__).read_bytes()), "shared_driver_sha256": base.digest(Path(__file__).with_name("verify-sleep-wake.py").read_bytes()), "gesture_resource_errors": self.resource_errors, "global_qmp_input_cleanup_incomplete": self.unsafe_input})
+        report.update({"kind": "native-retained-sleep-gesture-regressions", "gesture_resource_errors": self.resource_errors, "global_qmp_input_cleanup_incomplete": self.unsafe_input})
         report["coverage_limits"].append("These cases observe resulting page/menu/frame state after hardware input and powerd transitions; they do not directly expose internal Timer or seek-preview execution.")
         path.write_text(json.dumps(report, indent=2) + "\n")
 

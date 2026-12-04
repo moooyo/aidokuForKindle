@@ -322,7 +322,7 @@ class Verifier:
             stock = self.output / f"{name}.stock-before.png"
             self.qmp("screendump", str(stock))
             result.artifacts.append(str(stock))
-            command = ("unset AIDOKU_LOCK_DIR AIDOKU_FRAMEBUFFER AIDOKU_CATALOG_NOTIFY_HELPER AIDOKU_CATALOG_NOTIFY_SHA256; "
+            command = ("unset AIDOKU_LOCK_DIR AIDOKU_FRAMEBUFFER AIDOKU_CATALOG_NOTIFY_HELPER; "
                        f"export AIDOKU_HOME={root} AIDOKU_MANAGED_LIBRARY=1 AIDOKU_LAUNCHER_DIAGNOSTICS=launcher-v1; "
                        f"exec sh {root}/launch.sh --foreground")
             with log_path.open("wb") as log:

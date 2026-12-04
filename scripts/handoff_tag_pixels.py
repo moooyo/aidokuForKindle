@@ -162,14 +162,15 @@ def observe_neutral(
             suite.check(case, "The neutral native outline has no label-mask-sized white interruption",
                         all(value <= 3 for value in frame["longest_missing_edge_runs"].values()), frame)
     suite.check(case, "Real native outlines expose a nonempty neutral tag page", bool(boxes), boxes)
+    original_sha256 = _sha256(original_path)
     if prior:
         earlier = [tuple(item["rectangle"]) for item in prior.get("controls", [])]
         current = [(left, top, right - left, bottom - top) for left, top, right, bottom in boxes]
         suite.check(case, "The qualification observes the same unchanged native outlines as the full recipe",
-                    current == earlier and prior.get("original_sha256") == _sha256(original_path),
+                    current == earlier and prior.get("original_sha256") == original_sha256,
                     {"current": current, "earlier": earlier})
     case["c6_native_tag_observation"] = {
-        "original_screenshot": str(original_path), "original_sha256": _sha256(original_path),
+        "original_screenshot": str(original_path), "original_sha256": original_sha256,
         "region": list(region), "boxes": [list(box) for box in boxes],
         "frame_pixels": frames,
         "method": "Connected components of unchanged native outlines, ordered by actual row and horizontal position",

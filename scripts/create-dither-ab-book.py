@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import hashlib
 import io
 import json
 from pathlib import Path
@@ -129,11 +128,11 @@ def main() -> None:
             content = target.read_bytes()
             zipped.writestr(target.name, content)
             records.append({"page": index, "subject": subject, "method": method,
-                            "sha256": hashlib.sha256(content).hexdigest(), "size": [width, height]})
+                            "bytes": len(content), "size": [width, height]})
     manifest = {"pages": records, "archive": archive.name,
-                "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
-                "source_chart_sha256": hashlib.sha256(args.chart.read_bytes()).hexdigest(),
-                "demo_art_sha256": hashlib.sha256((root / "assets/demo/page-01.png").read_bytes()).hexdigest(),
+                "archive_bytes": archive.stat().st_size,
+                "source_chart": str(args.chart),
+                "demo_art": "assets/demo/page-01.png",
                 "comic_scope": "Existing illustrative demo line art with a synthetic continuous lighting field; not a real manga quality ranking."}
     (args.output / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=True, indent=2) + "\n")
     print(json.dumps({"output": str(args.output), "pages": len(records), "archive_bytes": archive.stat().st_size}))
