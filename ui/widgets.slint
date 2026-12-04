@@ -573,12 +573,11 @@ export component Cover inherits Rectangle {
     accessible-label: root.book.title;
     accessible-checkable: root.selection-mode;
     accessible-checked: root.selected;
-    background: Theme.paper;
     border-width: 1px;
     border-color: Theme.ink;
     border-radius: Theme.control-radius;
-    if root.book.cover.width == 0: TitleText { x: 8px; y: 8px; width: max(0px, parent.width - 16px); height: max(0px, parent.height - 16px); font-size: min(State.large-screen ? 20px : 17px, root.width / 6px * 1px); text: root.book.title; wrap: word-wrap; horizontal-alignment: TextHorizontalAlignment.center; }
-    Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; source: root.book.cover; image-fit: cover; accessible-role: none; }
+    if root.book.cover.width == 0 && !root.book.cover-pending: TitleText { x: 8px; y: 8px; width: max(0px, parent.width - 16px); height: max(0px, parent.height - 16px); font-size: min(State.large-screen ? 20px : 17px, root.width / 6px * 1px); text: root.book.title; wrap: word-wrap; horizontal-alignment: TextHorizontalAlignment.center; }
+    if root.book.cover.width > 0: Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; source: root.book.cover; image-fit: cover; accessible-role: none; }
     if root.book.unread > 0 && root.show-badge: Rectangle {
         x: parent.width - self.width; y: 0px;
         width: max(24px, count.preferred-width + 10px); height: State.large-screen ? 24px : 22px;

@@ -310,6 +310,7 @@ pub struct App {
     cover_inflight: Vec<u64>,
     startup_cover_publication: Option<cover_jobs::StartupCoverPublication>,
     cover_view: Vec<String>,
+    visible_library_books: HashMap<String, Book>,
     cover_retry_after: HashMap<String, Instant>,
     source_revision: u64,
     source_configuration_revision: Arc<AtomicU64>,
@@ -506,6 +507,7 @@ impl App {
             cover_inflight: Vec::new(),
             startup_cover_publication: None,
             cover_view: Vec::new(),
+            visible_library_books: HashMap::new(),
             cover_retry_after: HashMap::new(),
             source_revision: 0,
             source_configuration_revision: Arc::new(AtomicU64::new(0)),
@@ -697,6 +699,7 @@ impl App {
                             self.cover_pending.remove(id);
                             self.cover_retry_after
                                 .insert(id.clone(), Instant::now() + Duration::from_secs(30));
+                            self.mark_cover_dirty();
                             eprintln!("aidoku: cover {id}: {error:#}");
                         } else if matches!(message.context.kind, JobKind::SleepCover) {
                             if !imaging::is_decode_cancelled(&error) {
@@ -1042,6 +1045,7 @@ impl App {
         self.cover_pending.clear();
         self.cover_queue.clear();
         self.cover_view.clear();
+        self.visible_library_books.clear();
         self.cover_retry_after.clear();
     }
 
@@ -2123,6 +2127,7 @@ mod tests {
                 cover_inflight: Vec::new(),
                 startup_cover_publication: None,
                 cover_view: Vec::new(),
+                visible_library_books: HashMap::new(),
                 cover_retry_after: HashMap::new(),
                 source_revision: 0,
                 source_configuration_revision: Arc::new(AtomicU64::new(0)),

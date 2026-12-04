@@ -693,6 +693,7 @@ impl App {
                         ))
                         .into(),
                         cover,
+                        cover_pending: false,
                         unread: book.unread.min(i32::MAX as u32) as i32,
                         downloaded: false,
                         in_library: book.in_library,

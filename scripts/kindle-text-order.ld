@@ -20,6 +20,7 @@ SECTIONS {
     *(.text.*_8harfrust*)
     *(.text.*_6skrifa*)
     *(.text.*_5swash*)
+    *(.text.*_4zeno*)
     *(.text.*_10read_fonts*)
     *(.text.*_8rusqlite*)
     *(.text.sqlite3*)

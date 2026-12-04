@@ -210,13 +210,10 @@ impl App {
             });
         }
 
-        let detail_page_count = if show_current_cover {
-            self.sync_current_book_view(&state, &sources, &time, large)?
-        } else {
-            1
-        };
         let mut library_page_count = 1;
+        let mut preloaded_current_book: Option<BookViewMetadata> = None;
         if show_library {
+            self.visible_library_books.clear();
             let library_empty = context
                 .library_counts
                 .as_ref()
@@ -229,6 +226,8 @@ impl App {
             } else {
                 let library_page_size = if large { 15 } else { 8 };
                 let batched = state.get_optimized_library_projection();
+                let current_id = self.current_book_id.clone();
+                let mut visible_books = HashMap::with_capacity(library_page_size + 1);
                 crate::reader_timing::mark("library_page_projection_started");
                 let visible = self.store.project_library_grid(
                     LibraryQuery {
@@ -245,6 +244,14 @@ impl App {
                     library_page_size,
                     batched,
                     |mut book, metadata| {
+                        visible_books.insert(book.id.clone(), book.clone());
+                        if current_id.as_deref() == Some(book.id.as_str()) {
+                            preloaded_current_book = Some(BookViewMetadata {
+                                book: Some(book.clone()),
+                                progress: metadata.progress.clone(),
+                                downloaded: metadata.downloaded,
+                            });
+                        }
                         if self.options.demo
                             && let Some(path) =
                                 crate::demo::library_cover(&self.data_dir, &book, large)
@@ -254,6 +261,7 @@ impl App {
                         self.book_item(&book, &metadata, true)
                     },
                 )?;
+                self.visible_library_books = visible_books;
                 self.page = visible.page;
                 library_page_count = visible.total.div_ceil(library_page_size).max(1);
                 let mut rows = visible.items;
@@ -270,7 +278,14 @@ impl App {
                     "library_page_projection_rowwise"
                 });
             }
+        } else {
+            self.visible_library_books.clear();
         }
+        let detail_page_count = if show_current_cover {
+            self.sync_current_book_view(&state, &sources, &time, large, preloaded_current_book)?
+        } else {
+            1
+        };
 
         if show_library && large {
             if context.daily_update_count == 0 {
@@ -1065,28 +1080,39 @@ impl App {
         sources: &[SourceConfig],
         time: &str,
         large: bool,
+        preloaded: Option<BookViewMetadata>,
     ) -> Result<usize> {
-        let metadata = self
-            .current_book_id
-            .as_deref()
-            .map(|id| self.store.book_view_metadata(id))
-            .transpose()?
-            .unwrap_or_default();
+        let metadata = match preloaded {
+            Some(metadata) => metadata,
+            None => self
+                .current_book_id
+                .as_deref()
+                .map(|id| self.store.book_view_metadata(id))
+                .transpose()?
+                .unwrap_or_default(),
+        };
         let Some(book) = metadata.book.as_ref() else {
             state.set_current_book(BookItem::default());
-            state.set_book_description(Default::default());
-            state.set_book_tags(Default::default());
-            state.set_book_tag_items(model(Vec::<slint::SharedString>::new()));
-            state.set_book_metadata(Default::default());
-            state.set_book_details(model(Vec::<SettingItem>::new()));
-            state.set_chapters(model(Vec::<ChapterItem>::new()));
-            state.set_chapter_count(0);
-            state.set_can_locate_chapter(false);
-            state.set_unread_count(0);
-            state.set_downloaded_count(0);
+            if self.route != "library" {
+                state.set_book_description(Default::default());
+                state.set_book_tags(Default::default());
+                state.set_book_tag_items(model(Vec::<slint::SharedString>::new()));
+                state.set_book_metadata(Default::default());
+                state.set_book_details(model(Vec::<SettingItem>::new()));
+                state.set_chapters(model(Vec::<ChapterItem>::new()));
+                state.set_chapter_count(0);
+                state.set_can_locate_chapter(false);
+                state.set_unread_count(0);
+                state.set_downloaded_count(0);
+            }
             clear_current_chapter_view(state);
             return Ok(1);
         };
+        if self.route == "library" {
+            self.visible_library_books
+                .entry(book.id.clone())
+                .or_insert_with(|| book.clone());
+        }
         let mut display_book = book.clone();
         if self.options.demo && self.route == "library" {
             if let Some(path) = crate::demo::library_cover(&self.data_dir, book, large) {
@@ -1094,11 +1120,16 @@ impl App {
             }
         }
         state.set_current_book(self.book_item(&display_book, &metadata, true));
-        state.set_book_description(description_preview(&book.description).into());
-        state.set_book_tags(book.tags.join(" · ").into());
-        state.set_book_tag_items(model(book.tags.iter().cloned().map(Into::into)));
+        let is_detail = self.route == "detail";
+        if is_detail {
+            state.set_book_description(description_preview(&book.description).into());
+            state.set_book_tags(book.tags.join(" · ").into());
+            state.set_book_tag_items(model(book.tags.iter().cloned().map(Into::into)));
+        }
         let progress = metadata.progress.as_ref();
-        state.set_can_locate_chapter(progress.is_some());
+        if is_detail {
+            state.set_can_locate_chapter(progress.is_some());
+        }
         let mut selected_chapter = self
             .reader
             .as_ref()
@@ -1130,36 +1161,38 @@ impl App {
                 .unwrap_or(chapter.page_count.max(1));
             state.set_reader_page(page as i32);
             state.set_reader_total(total as i32);
-            state.set_reader_menu(reader.is_some_and(|reader| reader.menu_open));
-            state.set_reader_bookmarked(self.store.has_bookmark(
-                &chapter.id,
-                reader.map(|reader| reader.page).unwrap_or(page),
-            )?);
-            state.set_next_downloaded(
-                self.store
-                    .next_chapter_downloaded(&book.id, chapter.number)?,
-            );
-            let mode = reader
-                .map(|reader| reader.footer_mode)
-                .unwrap_or(self.prefs.footer_mode);
-            state.set_reader_footer(
-                match mode % 4 {
-                    1 => format!(
-                        "{} {} {}",
-                        tr("chapter_remaining"),
-                        total.saturating_sub(page),
-                        tr("pages_unit")
-                    ),
-                    2 => time.to_owned(),
-                    3 => String::new(),
-                    _ => format!("{page} / {total}"),
-                }
-                .into(),
-            );
+            if is_detail {
+                state.set_reader_menu(reader.is_some_and(|reader| reader.menu_open));
+                state.set_reader_bookmarked(self.store.has_bookmark(
+                    &chapter.id,
+                    reader.map(|reader| reader.page).unwrap_or(page),
+                )?);
+                state.set_next_downloaded(
+                    self.store
+                        .next_chapter_downloaded(&book.id, chapter.number)?,
+                );
+                let mode = reader
+                    .map(|reader| reader.footer_mode)
+                    .unwrap_or(self.prefs.footer_mode);
+                state.set_reader_footer(
+                    match mode % 4 {
+                        1 => format!(
+                            "{} {} {}",
+                            tr("chapter_remaining"),
+                            total.saturating_sub(page),
+                            tr("pages_unit")
+                        ),
+                        2 => time.to_owned(),
+                        3 => String::new(),
+                        _ => format!("{page} / {total}"),
+                    }
+                    .into(),
+                );
+            }
         } else {
             clear_current_chapter_view(state);
         }
-        if self.route != "detail" {
+        if !is_detail {
             return Ok(1);
         }
         let summary = self.store.chapter_view_summary(
@@ -1382,6 +1415,7 @@ impl App {
                 } else {
                     Image::default()
                 },
+                cover_pending: false,
                 unread: book.unread as i32,
                 downloaded: metadata.next_downloaded
                     || reader.chapters().iter().any(|entry| entry.downloaded),
@@ -1474,6 +1508,7 @@ impl App {
 
     pub(super) fn cover_book_for_view(&self, id: &str) -> Result<Option<Book>> {
         let visible = match self.route.as_str() {
+            "library" => self.visible_library_books.get(id).cloned(),
             "catalog" | "sources" => self.catalog.iter().find(|book| book.id == id).cloned(),
             "search" => self
                 .search_results
@@ -1529,6 +1564,15 @@ impl App {
 
     fn book_item(&self, book: &Book, metadata: &BookViewMetadata, load_cover: bool) -> BookItem {
         let source = metadata.book.as_ref().unwrap_or(book);
+        let cover = if load_cover {
+            self.view_cover(book)
+        } else {
+            Image::default()
+        };
+        let cover_pending = load_cover
+            && !book.cover.is_empty()
+            && cover.size().width == 0
+            && !self.cover_retry_after.contains_key(&book.id);
         BookItem {
             id: book.id.clone().into(),
             title: book.title.clone().into(),
@@ -1549,11 +1593,8 @@ impl App {
                 tr("chapters_unit")
             )
             .into(),
-            cover: if load_cover {
-                self.view_cover(book)
-            } else {
-                Image::default()
-            },
+            cover,
+            cover_pending,
             unread: source.unread as i32,
             downloaded: metadata.downloaded,
             in_library: source.in_library,

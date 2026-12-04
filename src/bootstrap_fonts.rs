@@ -279,53 +279,95 @@ impl Fonts {
         let mut need_locale_fallback =
             !matches!(state.get_language().as_str(), "zh-CN" | "en" | "");
 
-        if self.using_startup_sans {
-            let mut sans_covered = true;
-            for index in 0..books.row_count() {
-                if let Some(book) = books.row_data(index) {
-                    if book.unread > 0 {
-                        any_unread = true;
-                    }
-                    if sans_covered
+        let current = state.get_current_book();
+        let has_continuation = !current.id.is_empty() && !state.get_selection_mode();
+        let mut need_serif = has_continuation;
+        let mut serif_startup_covered =
+            !has_continuation || covers_text(STARTUP_SERIF_BOLD_RANGES, current.title.as_str());
+        let mut serif_full_covered =
+            !has_continuation || covers_text(FULL_SERIF_SC_RANGES, current.title.as_str());
+        let mut sans_startup_covered = true;
+        let mut sans_full_covered = true;
+
+        for index in 0..books.row_count() {
+            if let Some(book) = books.row_data(index) {
+                if book.unread > 0 {
+                    any_unread = true;
+                }
+                if self.using_startup_sans {
+                    if sans_startup_covered
                         && (!covers_text(STARTUP_SANS_REGULAR_RANGES, book.title.as_str())
                             || !covers_text(
                                 STARTUP_SANS_REGULAR_RANGES,
                                 book.display_title.as_str(),
                             ))
                     {
-                        sans_covered = false;
+                        sans_startup_covered = false;
+                    }
+                    if sans_full_covered
+                        && (!covers_text(FULL_SANS_SC_RANGES, book.title.as_str())
+                            || !covers_text(FULL_SANS_SC_RANGES, book.display_title.as_str()))
+                    {
+                        sans_full_covered = false;
+                    }
+                }
+                // Empty cover placeholders without a pending cover image render
+                // `TitleText` in `Theme.serif`.
+                if book.cover.size().width == 0 && !book.cover_pending {
+                    need_serif = true;
+                    if self.using_startup_serif {
+                        if serif_startup_covered
+                            && !covers_text(STARTUP_SERIF_BOLD_RANGES, book.title.as_str())
+                        {
+                            serif_startup_covered = false;
+                        }
+                        if serif_full_covered
+                            && !covers_text(FULL_SERIF_SC_RANGES, book.title.as_str())
+                        {
+                            serif_full_covered = false;
+                        }
                     }
                 }
             }
-            if sans_covered {
-                let extra_regular = [
-                    state.get_current_chapter(),
-                    state.get_category_reading_name(),
-                    state.get_category_planned_name(),
-                    state.get_category_completed_name(),
-                    state.get_message(),
-                ];
-                if extra_regular
+        }
+
+        if self.using_startup_sans {
+            let extra_regular = [
+                state.get_current_chapter(),
+                state.get_category_reading_name(),
+                state.get_category_planned_name(),
+                state.get_category_completed_name(),
+                state.get_message(),
+            ];
+            if sans_startup_covered
+                && extra_regular
                     .iter()
                     .any(|text| !covers_text(STARTUP_SANS_REGULAR_RANGES, text.as_str()))
-                {
-                    sans_covered = false;
+            {
+                sans_startup_covered = false;
+            }
+            if sans_full_covered
+                && extra_regular
+                    .iter()
+                    .any(|text| !covers_text(FULL_SANS_SC_RANGES, text.as_str()))
+            {
+                sans_full_covered = false;
+            }
+            let active_bold = match state.get_library_filter() {
+                1 => Some(state.get_category_reading_name()),
+                2 => Some(state.get_category_planned_name()),
+                3 => Some(state.get_category_completed_name()),
+                _ => None,
+            };
+            if let Some(label) = active_bold {
+                if sans_startup_covered && !covers_text(STARTUP_SANS_BOLD_RANGES, label.as_str()) {
+                    sans_startup_covered = false;
+                }
+                if sans_full_covered && !covers_text(FULL_SANS_SC_RANGES, label.as_str()) {
+                    sans_full_covered = false;
                 }
             }
-            if sans_covered {
-                let active_bold = match state.get_library_filter() {
-                    1 => Some(state.get_category_reading_name()),
-                    2 => Some(state.get_category_planned_name()),
-                    3 => Some(state.get_category_completed_name()),
-                    _ => None,
-                };
-                if let Some(label) = active_bold
-                    && !covers_text(STARTUP_SANS_BOLD_RANGES, label.as_str())
-                {
-                    sans_covered = false;
-                }
-            }
-            if !sans_covered {
+            if !sans_startup_covered {
                 for index in [0usize, 2] {
                     let (family, weight, _, bytes) = BUNDLED_FONTS[index];
                     let bit = 1u16 << index;
@@ -334,23 +376,16 @@ impl Fonts {
                         self.registered_mask |= bit;
                     }
                 }
-                need_locale_fallback = true;
+                if !sans_full_covered {
+                    need_locale_fallback = true;
+                }
                 ui.global::<Theme>().set_sans("Noto Sans CJK SC".into());
                 self.using_startup_sans = false;
             }
-        } else {
-            for index in 0..books.row_count() {
-                if books.row_data(index).is_some_and(|book| book.unread > 0) {
-                    any_unread = true;
-                    break;
-                }
-            }
         }
 
-        let current = state.get_current_book();
-        let has_continuation = !current.id.is_empty() && !state.get_selection_mode();
-        if self.using_startup_serif && has_continuation {
-            if covers_text(STARTUP_SERIF_BOLD_RANGES, current.title.as_str()) {
+        if self.using_startup_serif && need_serif {
+            if serif_startup_covered {
                 if !self.startup_serif_registered {
                     register_face(
                         Arc::new(STARTUP_SERIF_BOLD_BYTES),
@@ -367,7 +402,9 @@ impl Fonts {
                     register_face(Arc::new(bytes), family, weight)?;
                     self.registered_mask |= bit;
                 }
-                need_locale_fallback = true;
+                if !serif_full_covered {
+                    need_locale_fallback = true;
+                }
                 ui.global::<Theme>().set_serif("Noto Serif CJK SC".into());
                 self.using_startup_serif = false;
             }
@@ -728,5 +765,15 @@ mod tests {
         ));
         assert!(!covers_text(STARTUP_SANS_REGULAR_RANGES, "测试𠀀😀"));
         assert!(!covers_text(STARTUP_SERIF_BOLD_RANGES, "测试𠀀😀"));
+    }
+
+    #[test]
+    fn full_sc_ranges_cover_level2_characters_without_locale_fallback() {
+        assert!(!covers_text(STARTUP_SANS_REGULAR_RANGES, "葬送的芙莉莲"));
+        assert!(!covers_text(STARTUP_SERIF_BOLD_RANGES, "葬送的芙莉莲"));
+        assert!(covers_text(FULL_SANS_SC_RANGES, "葬送的芙莉莲"));
+        assert!(covers_text(FULL_SERIF_SC_RANGES, "葬送的芙莉莲"));
+        assert!(!covers_text(FULL_SANS_SC_RANGES, "한글"));
+        assert!(!covers_text(FULL_SERIF_SC_RANGES, "한글"));
     }
 }

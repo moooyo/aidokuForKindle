@@ -224,6 +224,7 @@ impl App {
         // A result may contain hundreds of books. Only the currently visible
         // rows are eligible for the single cover worker after sync_view.
         self.cover_view.clear();
+        self.visible_library_books.clear();
         Ok(())
     }
 
