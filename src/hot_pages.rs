@@ -13,9 +13,10 @@ mod imp {
 
     const PAGE_SIZE: usize = 4096;
     const MERGE_GAP_BYTES: usize = 16 * 1024;
-    const MAX_COLD_RESIDENT_PAGES: usize = 3072; // 12 MiB; reject warm/post-copy page cache
+    const UPGRADE_MERGE_GAP_BYTES: usize = 0; // avoid double-expanding already-prefetched gaps
+    const MAX_COLD_RESIDENT_PAGES: usize = 2560; // 10 MiB; reject warm/post-copy page cache
     const MAX_RECORDED_RANGES: usize = 512;
-    const MAX_RECORDED_BYTES: usize = 12 * 1024 * 1024;
+    const MAX_RECORDED_BYTES: usize = 10 * 1024 * 1024;
 
     pub(super) fn maybe_record(has_continuation: bool) {
         let Some(out_path) = std::env::var_os("AIDOKU_HOT_PAGES_PATH") else {
@@ -29,11 +30,17 @@ mod imp {
         if upgrade_only && !has_continuation {
             return;
         }
+        let merge_gap = if upgrade_only {
+            UPGRADE_MERGE_GAP_BYTES
+        } else {
+            MERGE_GAP_BYTES
+        };
         let _ = record_for_file(
             Path::new("/proc/self/exe"),
             Path::new(&out_path),
             &stamp,
             has_continuation,
+            merge_gap,
         );
     }
 
@@ -42,6 +49,7 @@ mod imp {
         out_path: &Path,
         stamp: &str,
         has_continuation: bool,
+        merge_gap: usize,
     ) -> std::io::Result<bool> {
         if stamp.is_empty()
             || stamp.len() > 160
@@ -60,7 +68,7 @@ mod imp {
         if total_resident == 0 || total_resident > MAX_COLD_RESIDENT_PAGES {
             return Ok(false);
         }
-        let ranges = merge_resident_ranges(&resident, len, MERGE_GAP_BYTES);
+        let ranges = merge_resident_ranges(&resident, len, merge_gap);
         if ranges.is_empty() || ranges.len() > MAX_RECORDED_RANGES {
             return Ok(false);
         }
@@ -193,7 +201,8 @@ mod imp {
             fs::write(&exe, vec![0x55u8; 64 * 1024]).unwrap();
             // Touching via read ensures pages are resident (16 pages <= 3072).
             let _ = fs::read(&exe).unwrap();
-            let wrote = record_for_file(&exe, &out, "65536:123|100:123", true).unwrap();
+            let wrote =
+                record_for_file(&exe, &out, "65536:123|100:123", true, MERGE_GAP_BYTES).unwrap();
             assert!(wrote);
             let content = fs::read_to_string(&out).unwrap();
             let mut lines = content.lines();

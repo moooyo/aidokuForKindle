@@ -217,12 +217,13 @@ class NativeLauncherParityTests(launcher_test.LauncherTests):
         self.stop_launcher()
         self.assert_recovered()
 
-        # Write a matching v1 hot-pages profile with has_continuation=1 and verify
-        # the launcher accepts it, clears the record env var, and runs cleanly.
+        # Write a matching v1 hot-pages profile with has_continuation=0 and verify
+        # warm launches (resident in tmpfs page cache) never export upgrade recording
+        # env vars that could pollute hot-pages.v1 with deferred-font pages.
         stamp = (var_local / "aidoku-app-cache/stamp").read_text(encoding="utf-8").strip()
         aidoku_size = (cache_app / "aidoku").stat().st_size
         hot_file = var_local / "aidoku-app-cache/hot-pages.v1"
-        hot_file.write_text(f"v1 {stamp} {aidoku_size} 1\n0 {aidoku_size:x}\n", encoding="utf-8")
+        hot_file.write_text(f"v1 {stamp} {aidoku_size} 0\n0 {aidoku_size:x}\n", encoding="utf-8")
         before_starts = len(self.traces("started"))
         self.log = (self.root / "launcher-prefetch.log").open("wb")
         self.launcher = subprocess.Popen(
@@ -234,11 +235,12 @@ class NativeLauncherParityTests(launcher_test.LauncherTests):
         )
         launcher_test.wait_for(
             lambda: len(self.traces("started")) > before_starts and self.phase() == "active",
-            description="hot-pages valid profile launch",
+            description="hot-pages warm launch skips upgrade recording",
         )
         app_pid = int((self.lock / "application-pid").read_text().strip())
         app_env = Path(f"/proc/{app_pid}/environ").read_bytes().decode("utf-8", "replace")
         self.assertNotIn("AIDOKU_HOT_PAGES_PATH=", app_env)
+        self.assertNotIn("AIDOKU_HOT_PAGES_UPGRADE_ONLY=", app_env)
         self.stop_launcher()
         self.assert_recovered()
 

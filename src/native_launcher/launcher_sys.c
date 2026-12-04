@@ -699,19 +699,22 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
         setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
         return;
     }
-    if (!has_cont) {
-        setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
-        setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
-        setenv("AIDOKU_HOT_PAGES_UPGRADE_ONLY", "1", 1);
-    }
 
     int afd = open(aidoku_path, O_RDONLY | O_CLOEXEC);
     if (afd < 0) return;
 
-    /* Skip prefetch completely on warm starts where hot pages are already in RAM. */
+    /* Skip prefetch AND upgrade recording on warm starts where hot pages are
+     * already in RAM so deferred fonts/decoders from prior runs never pollute
+     * hot-pages.v1. */
     if (sample_pages_resident(afd, aidoku_size, ranges, range_count)) {
         close(afd);
         return;
+    }
+
+    if (!has_cont) {
+        setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
+        setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
+        setenv("AIDOKU_HOT_PAGES_UPGRADE_ONLY", "1", 1);
     }
 
     pid_t pid = fork();
