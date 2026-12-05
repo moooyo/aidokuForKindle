@@ -34,6 +34,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../../third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.h"
+
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE (1U << 0)
 #endif
@@ -472,19 +474,14 @@ static bool capture_lease(const struct lease_context *ctx, struct lease_identity
     return true;
 }
 
-/* ---- Direct read-only LIPC over system D-Bus Unix socket ---- */
-
-enum {
-    DBUS_MAX_FRAME_BYTES = 8192,
-};
+/* ---- Direct read-only LIPC over shared kindle-dev-kit D-Bus Unix socket ---- */
 
 #ifdef AIDOKU_STARTUP_PORTRAIT_TEST
 typedef void LipcHandle;
 #endif
 
 struct lipc_api {
-    int dbus_fd;
-    uint32_t dbus_serial;
+    struct kindle_dbus_client dbus;
 #ifdef AIDOKU_STARTUP_PORTRAIT_TEST
     void *library;
     LipcHandle *handle;
@@ -495,344 +492,13 @@ struct lipc_api {
 #endif
 };
 
-static int remaining_ms(uint64_t deadline_ms) {
-    uint64_t now = monotonic_ms();
-    if (now == UINT64_MAX || now >= deadline_ms) return 0;
-    uint64_t diff = deadline_ms - now;
-    return diff > (uint64_t)INT_MAX ? INT_MAX : (int)diff;
-}
-
-static bool dbus_write_all(int fd, const void *buf, size_t len, uint64_t deadline_ms) {
-    const unsigned char *p = (const unsigned char *)buf;
-    while (len > 0) {
-        int timeout = remaining_ms(deadline_ms);
-        if (timeout <= 0) return false;
-        struct pollfd pfd = {.fd = fd, .events = POLLOUT};
-        int pr = poll(&pfd, 1, timeout);
-        if (pr < 0 && errno == EINTR) continue;
-        if (pr <= 0) return false;
-        ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        p += (size_t)n;
-        len -= (size_t)n;
-    }
-    return true;
-}
-
-static bool dbus_read_exact(int fd, void *buf, size_t len, uint64_t deadline_ms) {
-    unsigned char *p = (unsigned char *)buf;
-    while (len > 0) {
-        int timeout = remaining_ms(deadline_ms);
-        if (timeout <= 0) return false;
-        struct pollfd pfd = {.fd = fd, .events = POLLIN};
-        int pr = poll(&pfd, 1, timeout);
-        if (pr < 0 && errno == EINTR) continue;
-        if (pr <= 0) return false;
-        ssize_t n = read(fd, p, len);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        p += (size_t)n;
-        len -= (size_t)n;
-    }
-    return true;
-}
-
-static bool dbus_read_line_crlf(int fd, char *buf, size_t cap, uint64_t deadline_ms) {
-    size_t used = 0;
-    while (used + 1 < cap) {
-        char c = 0;
-        if (!dbus_read_exact(fd, &c, 1, deadline_ms)) return false;
-        buf[used++] = c;
-        if (used >= 2 && buf[used - 2] == '\r' && buf[used - 1] == '\n') {
-            buf[used] = '\0';
-            return true;
-        }
-    }
-    return false;
-}
-
-struct dbus_msg_buf {
-    unsigned char data[1024];
-    size_t len;
-    bool overflow;
-};
-
-static void dmb_align(struct dbus_msg_buf *m, size_t align) {
-    while ((m->len % align) != 0) {
-        if (m->len >= sizeof(m->data)) { m->overflow = true; return; }
-        m->data[m->len++] = 0;
-    }
-}
-
-static void dmb_u8(struct dbus_msg_buf *m, uint8_t v) {
-    if (m->len >= sizeof(m->data)) { m->overflow = true; return; }
-    m->data[m->len++] = v;
-}
-
-static void dmb_u32(struct dbus_msg_buf *m, uint32_t v) {
-    dmb_align(m, 4);
-    if (m->overflow || sizeof(m->data) - m->len < 4) { m->overflow = true; return; }
-    memcpy(m->data + m->len, &v, 4);
-    m->len += 4;
-}
-
-static void dmb_str(struct dbus_msg_buf *m, const char *s) {
-    size_t n = strlen(s);
-    dmb_u32(m, (uint32_t)n);
-    if (m->overflow || sizeof(m->data) - m->len < n + 1) { m->overflow = true; return; }
-    memcpy(m->data + m->len, s, n + 1);
-    m->len += n + 1;
-}
-
-static void dmb_hdr_field(struct dbus_msg_buf *m, uint8_t code, char sig, const char *val) {
-    dmb_align(m, 8);
-    dmb_u8(m, code);
-    dmb_u8(m, 1);
-    dmb_u8(m, (uint8_t)sig);
-    dmb_u8(m, 0);
-    dmb_str(m, val);
-}
-
-static bool dbus_encode_empty_call(struct dbus_msg_buf *m, uint32_t serial,
-                                   const char *dest, const char *path,
-                                   const char *iface, const char *member) {
-    m->len = 0;
-    m->overflow = false;
-    dmb_u8(m, 'l'); /* little-endian */
-    dmb_u8(m, 1);   /* METHOD_CALL */
-    dmb_u8(m, 0);   /* flags */
-    dmb_u8(m, 1);   /* protocol version 1 */
-    dmb_u32(m, 0);  /* body length = 0 */
-    dmb_u32(m, serial);
-    size_t arr_len_pos = m->len;
-    dmb_u32(m, 0);  /* header fields array byte length placeholder */
-    size_t arr_start = m->len;
-    dmb_hdr_field(m, 1, 'o', path);
-    dmb_hdr_field(m, 2, 's', iface);
-    dmb_hdr_field(m, 3, 's', member);
-    dmb_hdr_field(m, 6, 's', dest);
-    if (m->overflow) return false;
-    uint32_t arr_len = (uint32_t)(m->len - arr_start);
-    memcpy(m->data + arr_len_pos, &arr_len, 4);
-    dmb_align(m, 8);
-    return !m->overflow;
-}
-
-static uint32_t dbus_next_serial(struct lipc_api *api) {
-    uint32_t serial = ++api->dbus_serial;
-    if (serial == 0) serial = ++api->dbus_serial;
-    return serial;
-}
-
-static bool dbus_send_empty_call(struct lipc_api *api, const char *dest, const char *path,
-                                 const char *iface, const char *member,
-                                 uint64_t deadline_ms, uint32_t *serial_out) {
-    uint32_t serial = dbus_next_serial(api);
-    struct dbus_msg_buf m;
-    if (!dbus_encode_empty_call(&m, serial, dest, path, iface, member)) return false;
-    if (!dbus_write_all(api->dbus_fd, m.data, m.len, deadline_ms)) return false;
-    *serial_out = serial;
-    return true;
-}
-
-struct dbus_frame {
-    uint8_t mtype;
-    uint32_t reply_serial;
-    char body_sig[32];
-    unsigned char *payload;
-    const unsigned char *body;
-    uint32_t body_len;
-};
-
-static bool dbus_read_frame(int fd, uint64_t deadline_ms, struct dbus_frame *out) {
-    memset(out, 0, sizeof(*out));
-    unsigned char hdr[16];
-    if (!dbus_read_exact(fd, hdr, sizeof(hdr), deadline_ms)) return false;
-    if (hdr[0] != 'l' || hdr[3] != 1) return false;
-    uint8_t mtype = hdr[1];
-    uint32_t body_len = 0, fields_len = 0;
-    memcpy(&body_len, hdr + 4, 4);
-    memcpy(&fields_len, hdr + 12, 4);
-    if (fields_len > DBUS_MAX_FRAME_BYTES || body_len > DBUS_MAX_FRAME_BYTES) return false;
-    size_t fields_padded = (fields_len + 7U) & ~7U;
-    size_t total_payload = fields_padded + body_len;
-    unsigned char *payload = malloc(total_payload + 1);
-    if (!payload) return false;
-    if (total_payload > 0 && !dbus_read_exact(fd, payload, total_payload, deadline_ms)) {
-        free(payload);
-        return false;
-    }
-
-    uint32_t reply_serial = 0;
-    char body_sig[32] = {0};
-    size_t pos = 0;
-    while (pos < fields_len) {
-        pos = (pos + 7U) & ~7U;
-        if (pos + 3 > fields_len) break;
-        uint8_t code = payload[pos++];
-        uint8_t siglen = payload[pos++];
-        if (siglen == 0 || pos + siglen + 1 > fields_len) break;
-        char vsig = (char)payload[pos];
-        pos += (size_t)siglen + 1;
-        if (vsig == 'u') {
-            pos = (pos + 3U) & ~3U;
-            if (pos + 4 > fields_len) break;
-            uint32_t v = 0;
-            memcpy(&v, payload + pos, 4);
-            pos += 4;
-            if (code == 5) reply_serial = v;
-        } else if (vsig == 's' || vsig == 'o') {
-            pos = (pos + 3U) & ~3U;
-            if (pos + 4 > fields_len) break;
-            uint32_t sl = 0;
-            memcpy(&sl, payload + pos, 4);
-            pos += 4;
-            if (sl >= fields_len - pos) break;
-            pos += (size_t)sl + 1;
-        } else if (vsig == 'g') {
-            if (pos >= fields_len) break;
-            uint8_t sl = payload[pos++];
-            if ((size_t)sl >= fields_len - pos) break;
-            if (code == 8 && sl < sizeof(body_sig)) {
-                memcpy(body_sig, payload + pos, sl);
-                body_sig[sl] = '\0';
-            }
-            pos += (size_t)sl + 1;
-        } else {
-            break;
-        }
-    }
-
-    out->mtype = mtype;
-    out->reply_serial = reply_serial;
-    memcpy(out->body_sig, body_sig, sizeof(out->body_sig));
-    out->payload = payload;
-    out->body = payload + fields_padded;
-    out->body_len = body_len;
-    return true;
-}
-
-static bool dbus_extract_string_body(const struct dbus_frame *f, bool expect_lipc_status,
-                                     char *out_str, size_t out_cap, size_t *out_len) {
-    if (f->mtype != 2) return false;
-    if (expect_lipc_status) {
-        if (strcmp(f->body_sig, "us") == 0 && f->body_len >= 9) {
-            uint32_t st = 0, slen = 0;
-            memcpy(&st, f->body, 4);
-            memcpy(&slen, f->body + 4, 4);
-            if (st == 0 && slen < f->body_len - 8 && f->body[8 + slen] == '\0' && slen < out_cap) {
-                memcpy(out_str, f->body + 8, slen);
-                out_str[slen] = '\0';
-                if (out_len) *out_len = slen;
-                return true;
-            }
-        }
-        return false;
-    }
-    if (strcmp(f->body_sig, "s") == 0 && f->body_len >= 5) {
-        uint32_t slen = 0;
-        memcpy(&slen, f->body, 4);
-        if (slen < f->body_len - 4 && f->body[4 + slen] == '\0' && slen < out_cap) {
-            memcpy(out_str, f->body + 4, slen);
-            out_str[slen] = '\0';
-            if (out_len) *out_len = slen;
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool dbus_recv_string_reply(struct lipc_api *api, uint32_t want_serial,
-                                   bool expect_lipc_status, uint64_t deadline_ms,
-                                   char *out_str, size_t out_cap, size_t *out_len) {
-    for (;;) {
-        struct dbus_frame f;
-        if (!dbus_read_frame(api->dbus_fd, deadline_ms, &f)) return false;
-        if ((f.mtype == 2 || f.mtype == 3) && f.reply_serial == want_serial) {
-            bool ok = dbus_extract_string_body(&f, expect_lipc_status, out_str, out_cap, out_len);
-            free(f.payload);
-            return ok;
-        }
-        free(f.payload);
-    }
-}
-
-static bool lipc_open_dbus_session(struct lipc_api *api, const char *socket_path, uint64_t deadline_ms) {
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return false;
-    struct sockaddr_un sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sun_family = AF_UNIX;
-    if (strlen(socket_path) >= sizeof(sa.sun_path)) {
-        close(fd);
-        return false;
-    }
-    strcpy(sa.sun_path, socket_path);
-    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
-        close(fd);
-        return false;
-    }
-
-    char uid_dec[32], auth[128];
-    int uid_len = snprintf(uid_dec, sizeof(uid_dec), "%u", (unsigned)geteuid());
-    if (uid_len <= 0 || (size_t)uid_len >= sizeof(uid_dec)) {
-        close(fd);
-        return false;
-    }
-    size_t pos = 0;
-    auth[pos++] = '\0';
-    memcpy(auth + pos, "AUTH EXTERNAL ", 14);
-    pos += 14;
-    for (int i = 0; i < uid_len; ++i) {
-        int w = snprintf(auth + pos, sizeof(auth) - pos, "%02x", (unsigned char)uid_dec[i]);
-        if (w != 2) { close(fd); return false; }
-        pos += 2;
-    }
-    if (sizeof(auth) - pos < 2) { close(fd); return false; }
-    auth[pos++] = '\r';
-    auth[pos++] = '\n';
-
-    char line[256];
-    if (!dbus_write_all(fd, auth, pos, deadline_ms) ||
-        !dbus_read_line_crlf(fd, line, sizeof(line), deadline_ms) ||
-        strncmp(line, "OK ", 3) != 0) {
-        close(fd);
-        return false;
-    }
-
-    api->dbus_fd = fd;
-    api->dbus_serial = 0;
-    uint32_t hello_serial = dbus_next_serial(api);
-    struct dbus_msg_buf hello;
-    if (!dbus_encode_empty_call(&hello, hello_serial, "org.freedesktop.DBus",
-                                "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello")) {
-        close(fd);
-        api->dbus_fd = -1;
-        return false;
-    }
-    /* Pipeline BEGIN\r\n and org.freedesktop.DBus.Hello in one socket write. */
-    unsigned char begin_and_hello[7 + sizeof(hello.data)];
-    memcpy(begin_and_hello, "BEGIN\r\n", 7);
-    memcpy(begin_and_hello + 7, hello.data, hello.len);
-    char unique_name[128];
-    if (!dbus_write_all(fd, begin_and_hello, 7 + hello.len, deadline_ms) ||
-        !dbus_recv_string_reply(api, hello_serial, false, deadline_ms,
-                                unique_name, sizeof(unique_name), NULL)) {
-        close(fd);
-        api->dbus_fd = -1;
-        return false;
-    }
-    return true;
-}
-
 static bool lipc_open_session(struct lipc_api *api, uint64_t deadline_ms) {
     memset(api, 0, sizeof(*api));
-    api->dbus_fd = -1;
+    api->dbus.fd = -1;
 #ifdef AIDOKU_STARTUP_PORTRAIT_TEST
     const char *test_sock = getenv("AIDOKU_TEST_DBUS_SOCKET");
     if (test_sock && *test_sock) {
-        return lipc_open_dbus_session(api, test_sock, deadline_ms);
+        return kindle_dbus_connect(&api->dbus, test_sock, deadline_ms);
     }
     const char *override = getenv("AIDOKU_TEST_LIPC_LIBRARY");
     if (!override || !*override) return false;
@@ -846,32 +512,33 @@ static bool lipc_open_session(struct lipc_api *api, uint64_t deadline_ms) {
     if (!api->open || !api->close || !api->get_string || !api->free_string) {
         dlclose(api->library);
         memset(api, 0, sizeof(*api));
-        api->dbus_fd = -1;
+        api->dbus.fd = -1;
         return false;
     }
     api->handle = api->open();
     if (!api->handle) {
         dlclose(api->library);
         memset(api, 0, sizeof(*api));
-        api->dbus_fd = -1;
+        api->dbus.fd = -1;
         return false;
     }
     return true;
 #else
-    return lipc_open_dbus_session(api, "/var/run/dbus/system_bus_socket", deadline_ms);
+    return kindle_dbus_connect(&api->dbus, KINDLE_DBUS_DEFAULT_SOCKET, deadline_ms);
 #endif
 }
 
 static void lipc_close_session(struct lipc_api *api) {
-    if (api->dbus_fd >= 0) close(api->dbus_fd);
+    kindle_dbus_close(&api->dbus);
 #ifdef AIDOKU_STARTUP_PORTRAIT_TEST
     if (api->handle && api->close) api->close(api->handle);
     if (api->library) dlclose(api->library);
 #endif
     memset(api, 0, sizeof(*api));
-    api->dbus_fd = -1;
+    api->dbus.fd = -1;
 }
 
+#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
 static bool is_rust_ascii_ws(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0c';
 }
@@ -894,46 +561,31 @@ static bool normalize_lipc_string(const char *raw, size_t len, bool trim, size_t
     *out_len = span;
     return true;
 }
+#endif
 
 static bool lipc_query_string(struct lipc_api *api, const char *service,
                               const char *property, uint64_t deadline_ms,
                               bool trim, size_t max_len,
                               char out[MAX_NATIVE_VALUE_BYTES + 1], size_t *out_len) {
-    if (!deadline_ok(deadline_ms)) return false;
-    char raw_buf[MAX_NATIVE_VALUE_BYTES + 2];
-    const char *raw = NULL;
-    size_t len = 0;
+    if (!deadline_ok(deadline_ms) || max_len > MAX_NATIVE_VALUE_BYTES) return false;
 #ifdef AIDOKU_STARTUP_PORTRAIT_TEST
-    char *heap_raw = NULL;
-    if (api->dbus_fd < 0) {
+    if (api->dbus.fd < 0) {
+        char *heap_raw = NULL;
         int status = api->get_string(api->handle, service, property, &heap_raw);
         if (!deadline_ok(deadline_ms)) {
             if (status == 0 && heap_raw) api->free_string(heap_raw);
             return false;
         }
         if (status != 0 || heap_raw == NULL) return false;
-        len = strnlen(heap_raw, max_len + 1);
-        raw = heap_raw;
-    } else
-#endif
-    {
-        char member[128];
-        int mn = snprintf(member, sizeof(member), "get%sStr", property);
-        if (mn <= 0 || (size_t)mn >= sizeof(member)) return false;
-        uint32_t serial = 0;
-        if (!dbus_send_empty_call(api, service, "/default", service, member, deadline_ms, &serial) ||
-            !dbus_recv_string_reply(api, serial, true, deadline_ms,
-                                    raw_buf, sizeof(raw_buf), &len))
-            return false;
-        if (!deadline_ok(deadline_ms)) return false;
-        raw = raw_buf;
+        size_t len = strnlen(heap_raw, max_len + 1);
+        bool ok = normalize_lipc_string(heap_raw, len, trim, max_len, out, out_len);
+        api->free_string(heap_raw);
+        return ok;
     }
-
-    bool ok = normalize_lipc_string(raw, len, trim, max_len, out, out_len);
-#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
-    if (heap_raw) api->free_string(heap_raw);
 #endif
-    return ok;
+    return kindle_dbus_lipc_get_string(&api->dbus, service, property, trim,
+                                       deadline_ms, out, max_len + 1, out_len) &&
+           deadline_ok(deadline_ms);
 }
 
 struct lipc_batch_item {
@@ -943,102 +595,54 @@ struct lipc_batch_item {
     bool optional;
     size_t max_len;
     uint64_t item_deadline_ms;
-    uint32_t serial;
-    bool done;
     bool ok;
     char val[MAX_NATIVE_VALUE_BYTES + 1];
     size_t val_len;
 };
 
-/* Pipeline up to 4 read-only LIPC queries in one D-Bus socket write and match
- * replies by serial (handling out-of-order daemon responses and signals). */
+/* Pipeline up to 4 read-only LIPC queries in one D-Bus socket write via
+ * shared `kindle_dbus_lipc_query_batch`. */
 static bool lipc_query_batch(struct lipc_api *api, struct lipc_batch_item *items,
                              size_t count, uint64_t deadline_ms) {
     if (count == 0 || count > 4) return false;
     for (size_t i = 0; i < count; ++i) {
-        items[i].serial = 0;
-        items[i].done = false;
         items[i].ok = false;
         items[i].val[0] = '\0';
         items[i].val_len = 0;
     }
 #ifdef AIDOKU_STARTUP_PORTRAIT_TEST
-    if (api->dbus_fd < 0) {
+    if (api->dbus.fd < 0) {
         for (size_t i = 0; i < count; ++i) {
             uint64_t dl = items[i].item_deadline_ms ? items[i].item_deadline_ms : deadline_ms;
             items[i].ok = lipc_query_string(api, items[i].service, items[i].property, dl,
                                             items[i].trim, items[i].max_len,
                                             items[i].val, &items[i].val_len);
-            items[i].done = true;
             if (!items[i].ok && !items[i].optional) return false;
         }
         return true;
     }
 #endif
     if (!deadline_ok(deadline_ms)) return false;
-    unsigned char wire[4096];
-    size_t wire_len = 0;
+    struct kindle_lipc_query queries[4];
+    memset(queries, 0, sizeof(queries));
     for (size_t i = 0; i < count; ++i) {
-        char member[128];
-        int mn = snprintf(member, sizeof(member), "get%sStr", items[i].property);
-        if (mn <= 0 || (size_t)mn >= sizeof(member)) return false;
-        uint32_t serial = dbus_next_serial(api);
-        struct dbus_msg_buf call;
-        if (!dbus_encode_empty_call(&call, serial, items[i].service, "/default",
-                                    items[i].service, member))
-            return false;
-        if (call.len > sizeof(wire) - wire_len) return false;
-        memcpy(wire + wire_len, call.data, call.len);
-        wire_len += call.len;
-        items[i].serial = serial;
+        if (items[i].max_len > MAX_NATIVE_VALUE_BYTES) return false;
+        queries[i].service = items[i].service;
+        queries[i].property = items[i].property;
+        queries[i].trim = items[i].trim;
+        queries[i].optional = items[i].optional;
+        queries[i].max_len = items[i].max_len;
+        queries[i].item_deadline_ms = items[i].item_deadline_ms;
     }
-    if (!dbus_write_all(api->dbus_fd, wire, wire_len, deadline_ms)) return false;
-
-    for (;;) {
-        size_t pending_req = 0;
-        uint64_t opt_deadline = 0;
-        bool any_pending = false;
-        for (size_t i = 0; i < count; ++i) {
-            if (items[i].done) continue;
-            any_pending = true;
-            if (!items[i].optional) {
-                pending_req++;
-            } else {
-                uint64_t dl = items[i].item_deadline_ms ? items[i].item_deadline_ms : deadline_ms;
-                if (dl > opt_deadline) opt_deadline = dl;
-            }
+    bool ok = kindle_dbus_lipc_query_batch(&api->dbus, queries, count, deadline_ms);
+    for (size_t i = 0; i < count; ++i) {
+        if (queries[i].ok && queries[i].value_len <= MAX_NATIVE_VALUE_BYTES) {
+            memcpy(items[i].val, queries[i].value, queries[i].value_len + 1);
+            items[i].val_len = queries[i].value_len;
+            items[i].ok = true;
         }
-        if (!any_pending) return true;
-
-        uint64_t wait_dl = (pending_req > 0) ? deadline_ms : opt_deadline;
-        if (!deadline_ok(wait_dl)) return (pending_req == 0);
-
-        struct dbus_frame f;
-        if (!dbus_read_frame(api->dbus_fd, wait_dl, &f)) {
-            return (pending_req == 0);
-        }
-        if (f.mtype == 2 || f.mtype == 3) {
-            for (size_t i = 0; i < count; ++i) {
-                if (items[i].done || items[i].serial != f.reply_serial) continue;
-                items[i].done = true;
-                uint64_t item_dl = items[i].item_deadline_ms ? items[i].item_deadline_ms : deadline_ms;
-                char raw_buf[MAX_NATIVE_VALUE_BYTES + 2];
-                size_t raw_len = 0;
-                if (deadline_ok(item_dl) &&
-                    dbus_extract_string_body(&f, true, raw_buf, sizeof(raw_buf), &raw_len) &&
-                    normalize_lipc_string(raw_buf, raw_len, items[i].trim, items[i].max_len,
-                                          items[i].val, &items[i].val_len)) {
-                    items[i].ok = true;
-                }
-                if (!items[i].ok && !items[i].optional) {
-                    free(f.payload);
-                    return false;
-                }
-                break;
-            }
-        }
-        free(f.payload);
     }
+    return ok;
 }
 
 static bool stock_sleep_modules(const char *value, size_t len) {

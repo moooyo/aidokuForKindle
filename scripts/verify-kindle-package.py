@@ -21,7 +21,7 @@ SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "
                 "scripts/build-native-query.sh",
                 "scripts/build-native-catalog-entry.sh", "scripts/build-startup-portrait.sh",
                 "scripts/build-native-launcher.sh")
-SOURCE_DIRECTORIES = ("src", "ui", "assets", "vendor", "examples")
+SOURCE_DIRECTORIES = ("src", "ui", "assets", "vendor", "examples", "third_party/kindle-dev-kit")
 SOURCE_ALGORITHM = "sha256-of-canonical-sorted-relative-file-records-v1"
 
 
@@ -35,7 +35,11 @@ def source_manifest(root: Path) -> dict[str, object]:
         directory = root / name
         if not directory.is_dir():
             raise ValueError(f"Missing production source directory: {name}")
-        files.extend(path for path in directory.rglob("*") if path.is_file())
+        files.extend(
+            path
+            for path in directory.rglob("*")
+            if path.is_file() and ".git" not in path.relative_to(root).parts and "__pycache__" not in path.relative_to(root).parts
+        )
     records = [
         {"path": path.relative_to(root).as_posix(), "bytes": path.stat().st_size, "sha256": sha256(path.read_bytes())}
         for path in sorted(files, key=lambda path: path.relative_to(root).as_posix())
@@ -63,6 +67,7 @@ def expected_inputs(root: Path) -> dict[str, Path]:
     }
     groups = {
         "backend": ("vendor/slint-backend-kindle", ("LICENSE-MIT", "LICENSE-APACHE", "UPSTREAM_REVISION", "PATCHES.md", "AIDOKU_PROVENANCE.md")),
+        "kindle-dev-kit": ("third_party/kindle-dev-kit", ("LICENSE", "THIRD_PARTY_NOTICES.md")),
         "image-triangle": ("vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
         "libjpeg-turbo": ("vendor/libjpeg-turbo-3.1.0", ("LICENSE.md", "README.ijg", "AIDOKU_PROVENANCE.md")),
         "pinyin": ("assets/pinyin", ("LICENSE-AOSP.txt", "README.md")),

@@ -7,4 +7,7 @@ mkdir -p "$(dirname "$out")"
 "${ZIG_BIN_DIR:+$ZIG_BIN_DIR/}zig" cc -target arm-linux-musleabihf \
     -mcpu=cortex_a8 -mfpu=vfpv3-d16 -mfloat-abi=hard \
     -std=c11 -O2 -Wall -Wextra -Werror -fstack-protector-strong \
-    -static -s "$dir/../src/native_query/startup_portrait.c" -pthread -o "$out"
+    -static -s \
+    "$dir/../src/native_query/startup_portrait.c" \
+    "$dir/../third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.c" \
+    -pthread -o "$out"

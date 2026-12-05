@@ -19,18 +19,23 @@ import time
 from typing import Iterator
 
 CANONICAL_LOCK_MODULE = Path("/usr/local/lib/kindle-physical/device_lock.py")
+SHARED_DEV_KIT_LOCK_MODULE = (
+    Path(__file__).resolve().parents[1] / "third_party/kindle-dev-kit/tools/device_lock.py"
+)
 
 
 def _load_canonical_module():
-    if not CANONICAL_LOCK_MODULE.is_file():
-        raise RuntimeError(
-            f"Canonical physical Kindle lock module is missing: {CANONICAL_LOCK_MODULE}"
-        )
-    spec = importlib.util.spec_from_file_location(
-        "kindle_physical_device_lock", CANONICAL_LOCK_MODULE
+    module_path = (
+        CANONICAL_LOCK_MODULE if CANONICAL_LOCK_MODULE.is_file() else SHARED_DEV_KIT_LOCK_MODULE
     )
+    if not module_path.is_file():
+        raise RuntimeError(
+            f"Canonical physical Kindle lock module is missing: {CANONICAL_LOCK_MODULE} "
+            f"(fallback {SHARED_DEV_KIT_LOCK_MODULE} also missing)"
+        )
+    spec = importlib.util.spec_from_file_location("kindle_physical_device_lock", module_path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to load {CANONICAL_LOCK_MODULE}")
+        raise RuntimeError(f"Unable to load {module_path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

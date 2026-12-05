@@ -108,6 +108,15 @@ and do not establish licensing or availability of any real provider's catalog.
 The original PDF and third-party manga content are not distributed by this
 repository as part of the application source.
 
+## Shared Kindle Dev Kit
+
+- Upstream: [moooyo/kindle-dev-kit](https://github.com/moooyo/kindle-dev-kit).
+- Pinned submodule path: `third_party/kindle-dev-kit`.
+- License: MIT, retained verbatim in `third_party/kindle-dev-kit/LICENSE` and
+  `third_party/kindle-dev-kit/THIRD_PARTY_NOTICES.md`.
+- Adopted components: `crates/kindle-hot-pages`, `c/hot_pages`, `c/dbus_lipc`,
+  `tools/device_lock.py`, and `tools/byte_verified_zip.py`.
+
 ## Rust dependencies and tools
 
 Cargo dependencies retain their upstream licenses and copyright notices. Slint

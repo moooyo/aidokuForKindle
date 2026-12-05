@@ -9,7 +9,11 @@ import json
 from pathlib import Path
 import re
 import stat
+import sys
 import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "third_party/kindle-dev-kit/tools"))
+import byte_verified_zip  # noqa: E402
 
 
 def source_metadata(path: Path | None) -> dict[str, object]:
@@ -105,33 +109,12 @@ def main() -> None:
     }, indent=2) + "\n", encoding="utf-8")
     if arguments.byte_verified:
         expected_names = [entry["path"] for entry in manifest]
-        verified_members = []
-        with zipfile.ZipFile(output, "r") as archive:
-            actual_names = archive.namelist()
-            if actual_names != expected_names:
-                raise ValueError("Archive member list differs from staging inventory")
-            bad = archive.testzip()
-            if bad is not None:
-                raise ValueError(f"Archive CRC verification failed on member: {bad}")
-            for entry in manifest:
-                relative = entry["path"]
-                info = archive.getinfo(relative)
-                archived = archive.read(relative)
-                staged = (staging / relative).read_bytes()
-                if archived != staged:
-                    raise ValueError(f"Byte-for-byte mismatch between staging and archive for {relative}")
-                verified_members.append({
-                    "path": relative,
-                    "bytes": len(archived),
-                    "crc32": f"{info.CRC:08x}",
-                })
-        receipt_path = output.with_suffix(".byte-verification.json")
-        receipt_path.write_text(json.dumps({
-            "artifact": output.name,
-            "member_count": len(verified_members),
-            "byte_verified": True,
-            "members": verified_members,
-        }, indent=2) + "\n", encoding="utf-8")
+        byte_verified_zip.verify_zip_against_staging(
+            output,
+            staging,
+            expected_paths=expected_names,
+            receipt_path=output.with_suffix(".byte-verification.json"),
+        )
     print(output)
 
 

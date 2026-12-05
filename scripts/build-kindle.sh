@@ -32,6 +32,7 @@ sh "$SCRIPT_DIR/build-native-catalog-entry.sh" "$NATIVE_CATALOG_DIR"
 
 mkdir -p "$STAGING_ROOT/aidoku/app" "$STAGING_ROOT/aidoku/assets" \
     "$STAGING_ROOT/aidoku/licenses/launcher" "$STAGING_ROOT/aidoku/licenses/backend" \
+    "$STAGING_ROOT/aidoku/licenses/kindle-dev-kit" \
     "$STAGING_ROOT/aidoku/licenses/image-triangle" \
     "$STAGING_ROOT/aidoku/licenses/libjpeg-turbo" \
     "$STAGING_ROOT/aidoku/licenses/pinyin" "$STAGING_ROOT/aidoku/licenses/sources" \
@@ -57,6 +58,9 @@ install -m 644 packaging/kual/menu.json packaging/kual/config.xml "$STAGING_ROOT
 install -m 755 packaging/kual/set-profile.sh "$STAGING_ROOT/extensions/aidoku/"
 for notice in LICENSE-MIT LICENSE-APACHE UPSTREAM_REVISION PATCHES.md AIDOKU_PROVENANCE.md; do
     install -m 644 "vendor/slint-backend-kindle/$notice" "$STAGING_ROOT/aidoku/licenses/backend/$notice"
+done
+for notice in LICENSE THIRD_PARTY_NOTICES.md; do
+    install -m 644 "third_party/kindle-dev-kit/$notice" "$STAGING_ROOT/aidoku/licenses/kindle-dev-kit/$notice"
 done
 for notice in README.md LICENSE-MIT LICENSE-APACHE; do
     install -m 644 "vendor/image-triangle-reference-0.25.10/$notice" "$STAGING_ROOT/aidoku/licenses/image-triangle/$notice"

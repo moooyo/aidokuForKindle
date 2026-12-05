@@ -1,5 +1,6 @@
 /* System, process, cache, bounded native-read, and display helpers for aidoku-launcher. */
 #include "launcher_internal.h"
+#include "../../third_party/kindle-dev-kit/c/hot_pages/kindle_hot_pages.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -552,45 +553,15 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
 
 /* ---- Self-learning mincore(2) cold-start hot-page prefetcher ---- */
 
-#define HOT_PAGES_MAX_RANGES 512
-#define HOT_PAGES_MAX_FILE_BYTES 32768
-#define HOT_PAGES_MAX_TOTAL_BYTES (12ULL * 1024ULL * 1024ULL)
-#define HOT_PAGES_PREFETCH_MERGE_GAP (32ULL * 1024ULL)
 #define HOT_PAGES_DB_MAX_BYTES (4ULL * 1024ULL * 1024ULL)
 #define HOT_PAGES_HELPER_MAX_BYTES (512ULL * 1024ULL)
-#define HOT_PAGES_IOPRIO_CLASS_SHIFT 13
-#define HOT_PAGES_IOPRIO_WHO_PROCESS 1
-#define HOT_PAGES_IOPRIO_CLASS_RT 1
-#define HOT_PAGES_IOPRIO_CLASS_BE 2
-#define HOT_PAGES_IOPRIO_VALUE(cls, data) (((cls) << HOT_PAGES_IOPRIO_CLASS_SHIFT) | (data))
-
-struct hot_range {
-    uint64_t off;
-    uint64_t len;
-};
-
-static bool parse_hex_u64_strict(const char *s, size_t len, uint64_t *out) {
-    if (len == 0 || len > 16) return false;
-    uint64_t v = 0;
-    for (size_t i = 0; i < len; ++i) {
-        char c = s[i];
-        uint64_t d;
-        if (c >= '0' && c <= '9') d = (uint64_t)(c - '0');
-        else if (c >= 'a' && c <= 'f') d = (uint64_t)(c - 'a' + 10);
-        else if (c >= 'A' && c <= 'F') d = (uint64_t)(c - 'A' + 10);
-        else return false;
-        v = (v << 4) | d;
-    }
-    *out = v;
-    return true;
-}
 
 static bool sample_pages_resident(int fd, uint64_t file_size,
-                                  const struct hot_range *ranges, size_t count) {
+                                  const struct kindle_hp_run *runs, size_t count) {
     if (count == 0) return true;
     size_t indices[4] = {0, count / 3, (2 * count) / 3, count - 1};
     for (int i = 0; i < 4; ++i) {
-        uint64_t page_off = ranges[indices[i]].off & ~4095ULL;
+        uint64_t page_off = runs[indices[i]].offset & ~4095ULL;
         if (page_off >= file_size) continue;
         size_t map_len = (file_size - page_off < 4096ULL) ? (size_t)(file_size - page_off) : 4096U;
         void *m = mmap(NULL, map_len, PROT_READ, MAP_SHARED, fd, (off_t)page_off);
@@ -601,28 +572,6 @@ static bool sample_pages_resident(int fd, uint64_t file_size,
         if (rc != 0 || !(vec & 1)) return false;
     }
     return true;
-}
-
-static size_t coalesce_hot_ranges(struct hot_range *ranges, size_t count,
-                                  uint64_t merge_gap, uint64_t max_total_bytes) {
-    if (count <= 1) return count;
-    uint64_t total_bytes = 0;
-    for (size_t i = 0; i < count; ++i) total_bytes += ranges[i].len;
-    size_t out = 1;
-    for (size_t i = 1; i < count; ++i) {
-        struct hot_range *prev = &ranges[out - 1];
-        uint64_t prev_end = prev->off + prev->len;
-        if (ranges[i].off >= prev_end) {
-            uint64_t gap = ranges[i].off - prev_end;
-            if (gap <= merge_gap && gap <= max_total_bytes - total_bytes) {
-                prev->len += gap + ranges[i].len;
-                total_bytes += gap;
-                continue;
-            }
-        }
-        ranges[out++] = ranges[i];
-    }
-    return out;
 }
 
 static bool sample_prefix_resident(int fd, uint64_t file_size) {
@@ -636,34 +585,19 @@ static bool sample_prefix_resident(int fd, uint64_t file_size) {
     return (rc == 0 && (vec & 1) != 0);
 }
 
-static void prefetch_fd_prefix(int fd, uint64_t limit, char *buf, size_t bufsz) {
-    uint64_t off = 0;
-    uint64_t rem = limit;
-    while (rem > 0) {
-        size_t chunk = (rem > bufsz) ? bufsz : (size_t)rem;
-        ssize_t n = pread(fd, buf, chunk, (off_t)off);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        off += (uint64_t)n;
-        rem -= (uint64_t)n;
-    }
-}
-
-static int open_prefetch_db(const struct launcher_state *st, uint64_t *out_limit) {
+static bool resolve_prefetch_db(const struct launcher_state *st,
+                                char db_path[PATH_MAX],
+                                uint64_t *out_limit) {
     *out_limit = 0;
-    if (!st->data_dir[0]) return -1;
-    char db_path[PATH_MAX];
-    if (!join_path(db_path, st->data_dir, "library.sqlite3")) return -1;
-    int fd = open(db_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return -1;
-    struct stat dst;
-    if (fstat(fd, &dst) != 0 || !S_ISREG(dst.st_mode) || dst.st_size <= 0) {
-        close(fd);
-        return -1;
+    db_path[0] = '\0';
+    if (!st->data_dir[0] || !join_path(db_path, st->data_dir, "library.sqlite3")) return false;
+    struct kindle_hp_stamp dst;
+    if (!kindle_hp_stat_file(db_path, &dst) || dst.size == 0) {
+        db_path[0] = '\0';
+        return false;
     }
-    uint64_t sz = (uint64_t)dst.st_size;
-    *out_limit = (sz > HOT_PAGES_DB_MAX_BYTES) ? HOT_PAGES_DB_MAX_BYTES : sz;
-    return fd;
+    *out_limit = (dst.size > HOT_PAGES_DB_MAX_BYTES) ? HOT_PAGES_DB_MAX_BYTES : dst.size;
+    return true;
 }
 
 void start_hot_pages_prefetch(struct launcher_state *st) {
@@ -681,98 +615,43 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
                       join_path(hot_path, st->cache_root, "hot-pages.v1") &&
                       join_path(aidoku_path, st->app_dir, "aidoku");
 
-    struct hot_range ranges[HOT_PAGES_MAX_RANGES];
+    struct kindle_hp_run *runs = NULL;
     size_t range_count = 0;
     bool valid = false;
-    int recorded_flags = 0;
-    uint64_t aidoku_size = 0;
+    uint8_t recorded_flags = 0;
+    struct kindle_hp_stamp aidoku_stamp = {0};
 
     if (have_cache) {
-        struct stat ast;
-        if (stat(aidoku_path, &ast) == 0 && S_ISREG(ast.st_mode) && ast.st_size > 0) {
-            aidoku_size = (uint64_t)ast.st_size;
-            int hfd = open(hot_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-            if (hfd >= 0) {
-                struct stat hst;
-                if (fstat(hfd, &hst) == 0 && S_ISREG(hst.st_mode) && hst.st_size > 0 && hst.st_size <= HOT_PAGES_MAX_FILE_BYTES) {
-                    char *buf = malloc(HOT_PAGES_MAX_FILE_BYTES + 1);
-                    size_t len = 0;
-                    if (buf && read_all_bounded(hfd, buf, HOT_PAGES_MAX_FILE_BYTES, &len)) {
-                        buf[len] = '\0';
-                        char *nl = strchr(buf, '\n');
-                        if (nl) {
-                            *nl = '\0';
-                            /* Header: "v1 <stamp> <size> <0..3>" */
-                            if (strncmp(buf, "v1 ", 3) == 0) {
-                                char *p_stamp = buf + 3;
-                                char *sp1 = strchr(p_stamp, ' ');
-                                if (sp1) {
-                                    *sp1 = '\0';
-                                    char *p_size = sp1 + 1;
-                                    char *sp2 = strchr(p_size, ' ');
-                                    if (sp2) {
-                                        *sp2 = '\0';
-                                        char *p_flags = sp2 + 1;
-                                        uint64_t parsed_size = 0;
-                                        if (strcmp(p_stamp, st->cache_stamp) == 0 &&
-                                            parse_u64_strict(p_size, strlen(p_size), &parsed_size) &&
-                                            parsed_size == aidoku_size &&
-                                            p_flags[0] >= '0' && p_flags[0] <= '3' && p_flags[1] == '\0') {
-                                            recorded_flags = p_flags[0] - '0';
-                                            bool ok = true;
-                                            uint64_t total_bytes = 0;
-                                            char *cur = nl + 1;
-                                            while (*cur) {
-                                                char *line_end = strchr(cur, '\n');
-                                                if (line_end) *line_end = '\0';
-                                                if (*cur != '\0') {
-                                                    if (range_count >= HOT_PAGES_MAX_RANGES) { ok = false; break; }
-                                                    char *sep = strchr(cur, ' ');
-                                                    uint64_t roff = 0, rlen = 0;
-                                                    if (!sep ||
-                                                        !parse_hex_u64_strict(cur, (size_t)(sep - cur), &roff) ||
-                                                        !parse_hex_u64_strict(sep + 1, strlen(sep + 1), &rlen) ||
-                                                        rlen == 0 || roff >= aidoku_size ||
-                                                        rlen > aidoku_size - roff ||
-                                                        rlen > HOT_PAGES_MAX_TOTAL_BYTES - total_bytes) {
-                                                        ok = false;
-                                                        break;
-                                                    }
-                                                    ranges[range_count].off = roff;
-                                                    ranges[range_count].len = rlen;
-                                                    range_count++;
-                                                    total_bytes += rlen;
-                                                }
-                                                if (!line_end) break;
-                                                cur = line_end + 1;
-                                            }
-                                            valid = ok && (range_count > 0);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    free(buf);
+        if (kindle_hp_stat_file(aidoku_path, &aidoku_stamp) && aidoku_stamp.size > 0) {
+            runs = (struct kindle_hp_run *)malloc(KINDLE_HP_MAX_RUNS * sizeof(*runs));
+            if (runs) {
+                struct kindle_hp_header hdr = {0};
+                if (kindle_hp_load_file(hot_path, &aidoku_stamp, true,
+                                        &hdr, runs, KINDLE_HP_MAX_RUNS, &range_count)) {
+                    recorded_flags = hdr.flags & 0x03U;
+                    valid = (range_count > 0);
                 }
-                close(hfd);
             }
         } else {
             have_cache = false;
         }
     }
 
-    int afd = -1;
+    bool prefetch_exe = false;
     if (valid) {
-        afd = open(aidoku_path, O_RDONLY | O_CLOEXEC);
+        int afd = open(aidoku_path, O_RDONLY | O_CLOEXEC);
         if (afd < 0) {
             valid = false;
-        } else if (sample_pages_resident(afd, aidoku_size, ranges, range_count)) {
-            /* Skip prefetch AND upgrade recording on warm starts where hot pages are
-             * already in RAM so deferred fonts/decoders from prior runs never pollute
-             * hot-pages.v1. */
+        } else {
+            bool warm = sample_pages_resident(afd, aidoku_stamp.size, runs, range_count);
             close(afd);
-            return;
+            if (warm) {
+                /* Skip prefetch AND upgrade recording on warm starts where hot pages
+                 * are already in RAM so deferred fonts/decoders never pollute hot-pages.v1. */
+                free(runs);
+                return;
+            }
+            prefetch_exe = true;
         }
     }
 
@@ -780,46 +659,47 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
         if (!valid) {
             setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
             setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
-        } else if (recorded_flags < 3) {
+        } else if (recorded_flags < 3U) {
             char flags_buf[4];
-            snprintf(flags_buf, sizeof(flags_buf), "%d", recorded_flags);
+            snprintf(flags_buf, sizeof(flags_buf), "%u", (unsigned)recorded_flags);
             setenv("AIDOKU_HOT_PAGES_PATH", hot_path, 1);
             setenv("AIDOKU_HOT_PAGES_STAMP", st->cache_stamp, 1);
             setenv("AIDOKU_HOT_PAGES_RECORDED_FLAGS", flags_buf, 1);
         }
     }
 
+    char db_path[PATH_MAX];
     uint64_t db_limit = 0;
-    int dbfd = open_prefetch_db(st, &db_limit);
-    if (dbfd >= 0 && !valid && sample_prefix_resident(dbfd, db_limit)) {
-        close(dbfd);
-        dbfd = -1;
+    bool prefetch_db = resolve_prefetch_db(st, db_path, &db_limit);
+    if (prefetch_db && !valid) {
+        int dbfd = open(db_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (dbfd >= 0) {
+            if (sample_prefix_resident(dbfd, db_limit)) prefetch_db = false;
+            close(dbfd);
+        } else {
+            prefetch_db = false;
+        }
     }
 
-    if (afd < 0 && dbfd < 0) return;
-
-    if (afd >= 0 && range_count > 1) {
-        /* Bridge <=32 KiB gaps at read time so upgraded hot-pages.v1 profiles
-         * issue fewer sequential eMMC DMA bursts without bloating the recorded file. */
-        range_count = coalesce_hot_ranges(ranges, range_count,
-                                          HOT_PAGES_PREFETCH_MERGE_GAP,
-                                          HOT_PAGES_MAX_TOTAL_BYTES);
+    if (!prefetch_exe && !prefetch_db) {
+        free(runs);
+        return;
     }
 
-    int pfd = -1;
-    uint64_t p_limit = 0;
+    if (prefetch_exe && range_count > 1) {
+        /* Bridge <=32 KiB gaps at read time via shared kindle-dev-kit helper so
+         * upgraded hot-pages.v1 profiles issue fewer sequential eMMC DMA bursts. */
+        range_count = kindle_hp_coalesce_runs(runs, range_count,
+                                              KINDLE_HP_DEFAULT_COALESCE_GAP,
+                                              KINDLE_HP_DEFAULT_MAX_BYTES);
+    }
+
     char portrait_path[PATH_MAX];
+    bool prefetch_portrait = false;
     if (join_path(portrait_path, st->app_dir, "aidoku-startup-portrait")) {
-        pfd = open(portrait_path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-        if (pfd >= 0) {
-            struct stat pst;
-            if (fstat(pfd, &pst) == 0 && S_ISREG(pst.st_mode) && pst.st_size > 0) {
-                uint64_t sz = (uint64_t)pst.st_size;
-                p_limit = (sz > HOT_PAGES_HELPER_MAX_BYTES) ? HOT_PAGES_HELPER_MAX_BYTES : sz;
-            } else {
-                close(pfd);
-                pfd = -1;
-            }
+        struct kindle_hp_stamp pst;
+        if (kindle_hp_stat_file(portrait_path, &pst) && pst.size > 0) {
+            prefetch_portrait = true;
         }
     }
 
@@ -829,48 +709,23 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
         if (st->lock_fd >= 0) close(st->lock_fd);
         if (st->sig_pipe[0] >= 0) close(st->sig_pipe[0]);
         if (st->sig_pipe[1] >= 0) close(st->sig_pipe[1]);
-#ifdef SYS_ioprio_set
-        /* Keep bulk sequential eMMC DMA reads ahead of 4 KiB CFQ ping-pong;
-         * fall back silently to BE/0 or default priority when unprivileged. */
-        if (syscall(SYS_ioprio_set, HOT_PAGES_IOPRIO_WHO_PROCESS, 0,
-                    HOT_PAGES_IOPRIO_VALUE(HOT_PAGES_IOPRIO_CLASS_RT, 0)) != 0) {
-            (void)syscall(SYS_ioprio_set, HOT_PAGES_IOPRIO_WHO_PROCESS, 0,
-                          HOT_PAGES_IOPRIO_VALUE(HOT_PAGES_IOPRIO_CLASS_BE, 0));
+        kindle_hp_set_ioprio(KINDLE_HP_IOPRIO_RT0);
+        if (prefetch_portrait) {
+            (void)kindle_hp_prefetch_prefix(portrait_path, HOT_PAGES_HELPER_MAX_BYTES,
+                                            KINDLE_HP_DEFAULT_CHUNK_BYTES, false);
         }
-#endif
-        const size_t bufsz = 512U * 1024U;
-        char *buf = malloc(bufsz);
-        if (buf) {
-            if (pfd >= 0) {
-                prefetch_fd_prefix(pfd, p_limit, buf, bufsz);
-            }
-            if (dbfd >= 0) {
-                prefetch_fd_prefix(dbfd, db_limit, buf, bufsz);
-            }
-            if (afd >= 0) {
-                for (size_t i = 0; i < range_count; ++i) {
-                    uint64_t off = ranges[i].off;
-                    uint64_t rem = ranges[i].len;
-                    while (rem > 0) {
-                        size_t chunk = (rem > bufsz) ? bufsz : (size_t)rem;
-                        ssize_t n = pread(afd, buf, chunk, (off_t)off);
-                        if (n < 0 && errno == EINTR) continue;
-                        if (n <= 0) break;
-                        off += (uint64_t)n;
-                        rem -= (uint64_t)n;
-                    }
-                }
-            }
-            free(buf);
+        if (prefetch_db) {
+            (void)kindle_hp_prefetch_prefix(db_path, db_limit,
+                                            KINDLE_HP_DEFAULT_CHUNK_BYTES, false);
         }
-        if (pfd >= 0) close(pfd);
-        if (dbfd >= 0) close(dbfd);
-        if (afd >= 0) close(afd);
+        if (prefetch_exe && runs && range_count > 0) {
+            (void)kindle_hp_pread_runs(aidoku_path, runs, range_count,
+                                       KINDLE_HP_DEFAULT_CHUNK_BYTES);
+        }
+        free(runs);
         _exit(0);
     }
-    if (pfd >= 0) close(pfd);
-    if (dbfd >= 0) close(dbfd);
-    if (afd >= 0) close(afd);
+    free(runs);
     if (pid > 0) st->prefetch_pid = pid;
 }
 

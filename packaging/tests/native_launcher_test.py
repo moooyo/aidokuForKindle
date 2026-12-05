@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -72,6 +73,7 @@ def compile_native_launcher(build_dir: Path) -> Path:
             "-DAIDOKU_NATIVE_LAUNCHER_TEST",
             str(REPOSITORY / "src/native_launcher/launcher.c"),
             str(REPOSITORY / "src/native_launcher/launcher_sys.c"),
+            str(REPOSITORY / "third_party/kindle-dev-kit/c/hot_pages/kindle_hot_pages.c"),
             "-o",
             str(binary),
         ],
@@ -216,13 +218,24 @@ class NativeLauncherParityTests(launcher_test.LauncherTests):
         self.stop_launcher()
         self.assert_recovered()
 
-        # Write a matching v1 hot-pages profile with has_continuation=0 and verify
+        # Write a matching KHOT0001 binary hot-pages profile with flags=0 and verify
         # warm launches (resident in tmpfs page cache) never export upgrade recording
         # env vars that could pollute hot-pages.v1 with deferred-font pages.
-        stamp = (var_local / "aidoku-app-cache/stamp").read_text(encoding="utf-8").strip()
-        aidoku_size = (cache_app / "aidoku").stat().st_size
+        st = (cache_app / "aidoku").stat()
         hot_file = var_local / "aidoku-app-cache/hot-pages.v1"
-        hot_file.write_text(f"v1 {stamp} {aidoku_size} 0\n0 {aidoku_size:x}\n", encoding="utf-8")
+        hot_payload = (
+            struct.pack(
+                "<8sQqqBBBBI",
+                b"KHOT0001",
+                st.st_size,
+                int(st.st_mtime_ns // 1_000_000_000),
+                int(st.st_mtime_ns % 1_000_000_000),
+                0, 0, 0, 0,
+                1,
+            )
+            + struct.pack("<QI", 0, st.st_size)
+        )
+        hot_file.write_bytes(hot_payload)
         before_starts = len(self.traces("started"))
         self.log = (self.root / "launcher-prefetch.log").open("wb")
         self.launcher = subprocess.Popen(
