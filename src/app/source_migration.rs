@@ -69,7 +69,7 @@ impl App {
         self.clear_reader_recovery();
         self.reader = None;
         self.displayed_reader = None;
-        self.displayed_image_leases.clear();
+        self.clear_displayed_image_leases();
         self.committed_progress = None;
         self.committed_progress_dirty = false;
         self.resume_reader_repair = false;

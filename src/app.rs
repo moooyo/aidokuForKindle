@@ -136,8 +136,9 @@ enum JobResult {
         first_path: PathBuf,
         second_path: Option<PathBuf>,
         paths: Vec<CachedPage>,
-        prepared: bool,
-        prepared_leases: Option<Vec<crate::cache::CacheLease>>,
+        prepared: reader_pipeline::PreparedHitKind,
+        prepared_leases: Option<Arc<Vec<crate::cache::CacheLease>>>,
+        source_proofs: Vec<crate::render_cache::SourceProof>,
     },
     ReaderPreparationStale,
     Prefetched(reader_pipeline::Prefetched),
@@ -269,7 +270,8 @@ pub struct App {
     direct_gray_generation: u64,
     dither_preview_key: Option<(u32, u32, imaging::SpatialDither)>,
     reader_recovery: Option<ReaderRecovery>,
-    displayed_image_leases: Vec<crate::cache::CacheLease>,
+    displayed_image_leases: Arc<Vec<crate::cache::CacheLease>>,
+    displayed_reader_frame: Option<Box<reader_pipeline::PreparedPrevFrame>>,
     resume_reader_repair: bool,
     resume_frame_pending: bool,
     reader_image_jobs_started: u64,
@@ -341,7 +343,9 @@ pub struct App {
     reader_inflight: Option<u64>,
     reader_image_cancel: Option<imaging::DecodeCancellation>,
     reader_next_frame: reader_pipeline::NextFrameSlot,
+    reader_prev_frame: Option<Box<reader_pipeline::PreparedPrevFrame>>,
     reader_next_frame_hits: u64,
+    reader_prev_frame_hits: u64,
     reader_next_frame_misses: u64,
     reader_dirty: bool,
     reader_refresh: RefreshRequest,
@@ -462,7 +466,8 @@ impl App {
             direct_gray_generation: 0,
             dither_preview_key: None,
             reader_recovery: None,
-            displayed_image_leases: Vec::new(),
+            displayed_image_leases: Arc::new(Vec::new()),
+            displayed_reader_frame: None,
             resume_reader_repair: false,
             resume_frame_pending: false,
             reader_image_jobs_started: 0,
@@ -534,7 +539,9 @@ impl App {
             reader_inflight: None,
             reader_image_cancel: None,
             reader_next_frame: reader_pipeline::NextFrameSlot::default(),
+            reader_prev_frame: None,
             reader_next_frame_hits: 0,
+            reader_prev_frame_hits: 0,
             reader_next_frame_misses: 0,
             reader_dirty: false,
             reader_refresh: RefreshRequest::None,
@@ -963,6 +970,9 @@ impl App {
                     eprintln!("aidoku: save reader progress: {error:#}");
                 }
             }
+            if let Err(error) = self.checkpoint_navigation(false) {
+                eprintln!("aidoku: checkpoint navigation: {error:#}");
+            }
             if self.prefetch_dirty {
                 if let Err(error) = self.start_reader_prefetch() {
                     self.prefetch_dirty = false;
@@ -1028,7 +1038,7 @@ impl App {
         self.cancel_pending_user_network();
         self.cancel_reader_image();
         self.cancel_reader_prefetch();
-        self.clear_reader_next_frame();
+        self.clear_reader_retained_frames();
         self.invalidate_automatic_updates();
         self.source_revision = self.source_revision.wrapping_add(1);
         self.source_configurations = None;
@@ -1175,137 +1185,32 @@ impl App {
                 paths,
                 prepared,
                 prepared_leases,
+                source_proofs,
             } => {
-                let raw_paths = paths
-                    .iter()
-                    .map(|cached| cached.path.clone())
-                    .collect::<Vec<_>>();
-                let manifest_current = self.save_cached_paths(&chapter_id, paths)?;
-                if context.reader_generation != self.reader_generation || self.route != "reader" {
-                    return Ok(());
-                }
-                if !manifest_current {
-                    self.reader_generation = self.reader_generation.wrapping_add(1);
-                    self.reader_dirty = true;
-                    self.start_reader_image_job()?;
-                    return Ok(());
-                }
-                let mut rerender = false;
-                let mut accepted = false;
-                if let Some(reader) = &mut self.reader {
-                    if reader.current_chapter().id == chapter_id
-                        && reader.page == page
-                        && reader.vertical_offset == offset
-                    {
-                        if preferences.reading_direction == "vertical" {
-                            reader.set_vertical_dimensions(scaled_height, viewport_height);
-                            rerender = reader.vertical_offset != offset;
-                        }
-                        accepted = !rerender;
-                    }
-                }
-                if rerender {
-                    // Resolving a previous page's bottom or a cropped image can
-                    // change the requested offset. Publish only that resolved frame.
-                    self.reader_generation = self.reader_generation.wrapping_add(1);
-                    self.reader_dirty = true;
-                    self.start_reader_image_job()?;
-                } else if accepted {
-                    if let Some(ui) = self.ui.upgrade() {
-                        if prepared {
-                            self.reader_next_frame_hits =
-                                self.reader_next_frame_hits.saturating_add(1);
-                        }
-                        self.displayed_image_leases = match prepared_leases {
-                            Some(leases) => leases,
-                            None => {
-                                let mut leases = Vec::new();
-                                for path in std::iter::once(&first_path)
-                                    .chain(second_path.iter())
-                                    .chain(raw_paths.iter())
-                                {
-                                    if let Ok(lease) = self.disk_cache.lease_path(path) {
-                                        leases.push(lease);
-                                    }
-                                }
-                                leases
-                            }
-                        };
-                        if let Some(reader) = self.reader.as_mut() {
-                            reader.set_wide_page(wide, wide_half);
-                        }
-                        let animation = self.page_animation_direction(&preferences);
-                        let fast =
-                            self.publish_display_pixels_or_direct(&ui, first, second, &preferences);
-                        self.platform.arm_reader_animation(animation);
-                        if let Some(reader) = self.reader.as_ref() {
-                            self.displayed_reader = Some(DisplayedReader {
-                                session: ReaderSession {
-                                    book_id: reader.current_chapter().book_id.clone(),
-                                    chapter_id: reader.current_chapter().id.clone(),
-                                    page: reader.page,
-                                    total: reader.total,
-                                    vertical_offset: reader.vertical_offset,
-                                    zoom: reader.zoom,
-                                    wide_half: reader.wide_half,
-                                    wide_page: reader.is_wide_page(),
-                                    landscape: reader.landscape,
-                                    spread: reader.spread,
-                                    menu_open: false,
-                                    scaled_height,
-                                    viewport_height,
-                                },
-                                preferences,
-                                hardware_dither: hardware_dither && !fast,
-                                first_path,
-                                second_path,
-                            });
-                            self.resume_reader_repair = false;
-                        }
-                        self.sync_presented_reader_dithering();
-                        if self.reader_recovery.is_some()
-                            || self.modal_context == "reader-action-error"
-                        {
-                            self.clear_reader_recovery();
-                            if let Some(reader) = &mut self.reader {
-                                reader.menu_open = false;
-                            }
-                        }
-                        self.committed_progress = if self.prefs.incognito {
-                            None
-                        } else {
-                            self.reader
-                                .as_ref()
-                                .map(|reader| reader.progress(chrono::Utc::now().timestamp()))
-                        };
-                        self.committed_progress_dirty = self.committed_progress.is_some();
-                        self.frame_refresh = Some(refresh_kind(context.reader_refresh));
-                        self.reader_refresh = RefreshRequest::None;
-                        let defer_post_frame = self.platform.is_kindle();
-                        if defer_post_frame {
-                            self.post_frame_maintenance = Some((
-                                self.platform.sleep_status().frame_send_count,
-                                Instant::now(),
-                            ));
-                        } else {
-                            self.save_reader_progress()?;
-                        }
-                        self.queue_displayed_tracking_progress()?;
-                        crate::reader_timing::prepare_publication(crate::reader_timing::token(
-                            context.reader_generation,
-                            context.lifecycle_generation,
-                        ));
-                        if !self.replay_pending_wide_navigation()? {
-                            self.prefetch_dirty = true;
-                            if !defer_post_frame {
-                                if let Err(error) = self.start_reader_prefetch() {
-                                    self.prefetch_dirty = false;
-                                    eprintln!("aidoku: read-ahead: {error:#}");
-                                }
-                            }
-                        }
-                    }
-                }
+                self.apply_reader_image_frame(
+                    context.reader_generation,
+                    context.lifecycle_generation,
+                    context.reader_refresh,
+                    reader_pipeline::ReaderImageFrame {
+                        chapter_id,
+                        page,
+                        offset,
+                        first,
+                        second,
+                        wide,
+                        wide_half,
+                        scaled_height,
+                        viewport_height,
+                        preferences,
+                        hardware_dither,
+                        first_path,
+                        second_path,
+                        paths,
+                    },
+                    prepared,
+                    prepared_leases,
+                    source_proofs,
+                )?;
             }
             JobResult::ReaderPreparationStale => {
                 self.reader_next_frame_misses = self.reader_next_frame_misses.saturating_add(1);
@@ -1544,9 +1449,202 @@ impl App {
         }
     }
 
+    fn apply_reader_image_frame(
+        &mut self,
+        reader_generation: u64,
+        lifecycle_generation: u64,
+        reader_refresh: RefreshRequest,
+        frame: reader_pipeline::ReaderImageFrame,
+        prepared: reader_pipeline::PreparedHitKind,
+        prepared_leases: Option<Arc<Vec<crate::cache::CacheLease>>>,
+        source_proofs: Vec<crate::render_cache::SourceProof>,
+    ) -> Result<()> {
+        let retain_snapshot = (!source_proofs.is_empty()
+            && frame.byte_len() <= reader_pipeline::MAX_PREV_FRAME_BYTES)
+            .then(|| frame.clone());
+        let reader_pipeline::ReaderImageFrame {
+            chapter_id,
+            page,
+            offset,
+            first,
+            second,
+            wide,
+            wide_half,
+            scaled_height,
+            viewport_height,
+            preferences,
+            hardware_dither,
+            first_path,
+            second_path,
+            paths,
+        } = frame;
+        let raw_paths = paths
+            .iter()
+            .map(|cached| cached.path.clone())
+            .collect::<Vec<_>>();
+        let manifest_current = self.save_cached_paths(&chapter_id, paths)?;
+        if reader_generation != self.reader_generation || self.route != "reader" {
+            return Ok(());
+        }
+        if !manifest_current {
+            self.reader_generation = self.reader_generation.wrapping_add(1);
+            self.reader_dirty = true;
+            self.start_reader_image_job()?;
+            return Ok(());
+        }
+        let mut rerender = false;
+        let mut accepted = false;
+        if let Some(reader) = &mut self.reader {
+            if reader.current_chapter().id == chapter_id
+                && reader.page == page
+                && reader.vertical_offset == offset
+            {
+                if preferences.reading_direction == "vertical" {
+                    reader.set_vertical_dimensions(scaled_height, viewport_height);
+                    rerender = reader.vertical_offset != offset;
+                }
+                accepted = !rerender;
+            }
+        }
+        if rerender {
+            // Resolving a previous page's bottom or a cropped image can
+            // change the requested offset. Publish only that resolved frame.
+            self.reader_generation = self.reader_generation.wrapping_add(1);
+            self.reader_dirty = true;
+            self.start_reader_image_job()?;
+        } else if accepted
+            && let Some(ui) = self.ui.upgrade()
+        {
+            match prepared {
+                reader_pipeline::PreparedHitKind::Next => {
+                    self.reader_next_frame_hits = self.reader_next_frame_hits.saturating_add(1);
+                }
+                reader_pipeline::PreparedHitKind::Previous => {
+                    self.reader_prev_frame_hits = self.reader_prev_frame_hits.saturating_add(1);
+                }
+                reader_pipeline::PreparedHitKind::None => {}
+            }
+            let leases = match prepared_leases {
+                Some(leases) => leases,
+                None => {
+                    let mut leases = Vec::new();
+                    for path in std::iter::once(&first_path)
+                        .chain(second_path.iter())
+                        .chain(raw_paths.iter())
+                    {
+                        if let Ok(lease) = self.disk_cache.lease_path(path) {
+                            leases.push(lease);
+                        }
+                    }
+                    Arc::new(leases)
+                }
+            };
+            self.displayed_image_leases = leases.clone();
+            if let Some(reader) = self.reader.as_mut() {
+                reader.set_wide_page(wide, wide_half);
+            }
+            let new_target = self.reader_target();
+            if let Some(previous) = self.displayed_reader_frame.take() {
+                if new_target.as_ref().is_some_and(|target| {
+                    target != &previous.target && target.chapter_id == previous.target.chapter_id
+                }) {
+                    self.reader_prev_frame = Some(previous);
+                }
+            }
+            if let (Some(target), Some(image)) = (new_target, retain_snapshot) {
+                let viewport = self.platform.runtime_logical_size(preferences.landscape);
+                self.displayed_reader_frame = Some(Box::new(reader_pipeline::PreparedPrevFrame {
+                    target,
+                    lifecycle_generation: self.lifecycle_generation,
+                    source_revision: self.source_revision,
+                    preferences: preferences.clone(),
+                    hardware_dither,
+                    viewport,
+                    image,
+                    proofs: source_proofs,
+                    leases,
+                }));
+            }
+            let animation = self.page_animation_direction(&preferences);
+            let fast = self.publish_display_pixels_or_direct(&ui, first, second, &preferences);
+            self.platform.arm_reader_animation(animation);
+            if let Some(reader) = self.reader.as_ref() {
+                self.displayed_reader = Some(DisplayedReader {
+                    session: ReaderSession {
+                        book_id: reader.current_chapter().book_id.clone(),
+                        chapter_id: reader.current_chapter().id.clone(),
+                        page: reader.page,
+                        total: reader.total,
+                        vertical_offset: reader.vertical_offset,
+                        zoom: reader.zoom,
+                        wide_half: reader.wide_half,
+                        wide_page: reader.is_wide_page(),
+                        landscape: reader.landscape,
+                        spread: reader.spread,
+                        menu_open: false,
+                        scaled_height,
+                        viewport_height,
+                    },
+                    preferences,
+                    hardware_dither: hardware_dither && !fast,
+                    first_path,
+                    second_path,
+                });
+                self.resume_reader_repair = false;
+            }
+            self.sync_presented_reader_dithering();
+            if self.reader_recovery.is_some() || self.modal_context == "reader-action-error" {
+                self.clear_reader_recovery();
+                if let Some(reader) = &mut self.reader {
+                    reader.menu_open = false;
+                }
+            }
+            self.committed_progress = if self.prefs.incognito {
+                None
+            } else {
+                self.reader
+                    .as_ref()
+                    .map(|reader| reader.progress(chrono::Utc::now().timestamp()))
+            };
+            self.committed_progress_dirty = self.committed_progress.is_some();
+            self.frame_refresh = Some(refresh_kind(reader_refresh));
+            self.reader_refresh = RefreshRequest::None;
+            let defer_post_frame = self.platform.is_kindle();
+            if defer_post_frame {
+                self.post_frame_maintenance = Some((
+                    self.platform.sleep_status().frame_send_count,
+                    Instant::now(),
+                ));
+            } else {
+                self.save_reader_progress()?;
+            }
+            self.queue_displayed_tracking_progress()?;
+            crate::reader_timing::prepare_publication(crate::reader_timing::token(
+                reader_generation,
+                lifecycle_generation,
+            ));
+            if !self.replay_pending_wide_navigation()? {
+                self.prefetch_dirty = true;
+                if !defer_post_frame {
+                    if let Err(error) = self.start_reader_prefetch() {
+                        self.prefetch_dirty = false;
+                        eprintln!("aidoku: read-ahead: {error:#}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_displayed_image_leases(&mut self) {
+        self.displayed_image_leases = Arc::new(Vec::new());
+        self.displayed_reader_frame = None;
+        self.reader_prev_frame = None;
+    }
+
     pub(crate) fn invalidate_reader_work(&mut self) {
         self.gate_reader_work_for_sleep();
-        self.clear_reader_next_frame();
+        self.clear_reader_retained_frames();
     }
 
     /// Cancel work without releasing cache leases before a sleep cover is shown.
@@ -1739,6 +1837,8 @@ impl App {
             "state": self.reader_next_frame.label(),
             "retained_bytes": self.reader_next_frame.retained_bytes(),
             "hits": self.reader_next_frame_hits,
+            "prev_hits": self.reader_prev_frame_hits,
+            "prev_retained_bytes": self.reader_prev_frame.as_ref().map_or(0, |f| f.retained_bytes()),
             "stale_misses": self.reader_next_frame_misses,
             "allocation": prepared_pixels::next_frame_stats(),
         });
@@ -2051,7 +2151,8 @@ mod tests {
                 direct_gray_generation: 0,
                 dither_preview_key: None,
                 reader_recovery: None,
-                displayed_image_leases: Vec::new(),
+                displayed_image_leases: Arc::new(Vec::new()),
+                displayed_reader_frame: None,
                 resume_reader_repair: false,
                 resume_frame_pending: false,
                 reader_image_jobs_started: 0,
@@ -2123,7 +2224,9 @@ mod tests {
                 reader_inflight: None,
                 reader_image_cancel: None,
                 reader_next_frame: reader_pipeline::NextFrameSlot::default(),
+                reader_prev_frame: None,
                 reader_next_frame_hits: 0,
+                reader_prev_frame_hits: 0,
                 reader_next_frame_misses: 0,
                 reader_dirty: false,
                 reader_refresh: RefreshRequest::None,

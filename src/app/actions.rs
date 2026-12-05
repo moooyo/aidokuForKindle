@@ -961,10 +961,13 @@ impl App {
         self.prepare_demo_catalog_route()?;
         self.sync_view()?;
         self.publish_reader_timing();
-        if !transient_picker_action {
+        if !transient_picker_action
+            && !(self.platform.is_kindle() && self.post_frame_maintenance.is_some())
+        {
             self.checkpoint_navigation(false)?;
         }
-        self.platform.refresh(RefreshKind::Ui);
+        self.platform
+            .refresh(self.frame_refresh.take().unwrap_or(RefreshKind::Ui));
         Ok(())
     }
 
@@ -1607,7 +1610,7 @@ impl App {
             .is_some_and(|frame| frame.session.book_id != chapter.book_id)
         {
             self.displayed_reader = None;
-            self.displayed_image_leases.clear();
+            self.clear_displayed_image_leases();
             if let Some(ui) = self.ui.upgrade() {
                 ui.global::<State>().set_reader_image(Image::default());
                 ui.global::<State>().set_reader_image_next(Image::default());
@@ -1658,7 +1661,7 @@ impl App {
         if action == "back" {
             self.clear_reader_recovery();
             self.invalidate_reader_work();
-            self.displayed_image_leases.clear();
+            self.clear_displayed_image_leases();
             self.save_reader_progress()?;
             self.route = "library".into();
             self.modal.clear();

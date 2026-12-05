@@ -186,7 +186,7 @@ impl App {
         self.downloads = downloads;
         self.reader = None;
         self.displayed_reader = None;
-        self.displayed_image_leases.clear();
+        self.clear_displayed_image_leases();
         self.reader_recovery = None;
         self.committed_progress = None;
         self.committed_progress_dirty = false;

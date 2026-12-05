@@ -98,7 +98,7 @@ impl App {
         }
         // A ready frame can own disk-cache leases whose destructors prune the
         // cache. Keep them through cover presentation and release them now.
-        self.clear_reader_next_frame();
+        self.clear_reader_retained_frames();
         if !self.suspend_checkpoint_started {
             // This strong fence can wait for an earlier checksum or sync. It
             // deliberately occurs after the prepared cover has been presented.
@@ -309,8 +309,8 @@ impl App {
         crate::reader_timing::mark("retained_resume_frame_acknowledged");
         self.resume_frame_pending = false;
         // A fast wake can precede checkpoint permission. Release its obsolete
-        // next frame only after the retained foreground frame is visible.
-        self.clear_reader_next_frame();
+        // retained frames only after the retained foreground frame is visible.
+        self.clear_reader_retained_frames();
         if self.route == "reader" && !self.options.demo {
             if let Some(ui) = self.ui.upgrade() {
                 ui.global::<State>()

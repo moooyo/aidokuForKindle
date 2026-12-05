@@ -50,12 +50,50 @@ impl NextFrameSlot {
     }
 }
 
+pub(super) const MAX_PREV_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+pub(super) struct PreparedPrevFrame {
+    pub(super) target: ReaderTarget,
+    pub(super) lifecycle_generation: u64,
+    pub(super) source_revision: u64,
+    pub(super) preferences: Preferences,
+    pub(super) hardware_dither: bool,
+    pub(super) viewport: (u32, u32),
+    pub(super) image: ReaderImageFrame,
+    pub(super) proofs: Vec<crate::render_cache::SourceProof>,
+    pub(super) leases: Arc<Vec<crate::cache::CacheLease>>,
+}
+
+impl PreparedPrevFrame {
+    pub(super) fn target_is_current(&self, app: &App) -> bool {
+        app.route == "reader"
+            && !app.suspended
+            && !app.resume_frame_pending
+            && app.lifecycle_generation == self.lifecycle_generation
+            && app.source_revision == self.source_revision
+            && app.reader_target().as_ref() == Some(&self.target)
+            && app.effective_reader_preferences() == self.preferences
+            && self.hardware_dither
+                == self
+                    .preferences
+                    .uses_hardware_dither(app.platform.hardware_y4_available())
+            && app
+                .platform
+                .runtime_logical_size(self.preferences.landscape)
+                == self.viewport
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.image.byte_len()
+    }
+}
+
 pub(super) struct PreparedNextFrame {
     key: NextFrameKey,
     image: ReaderImageFrame,
     proofs: Vec<crate::render_cache::SourceProof>,
     rasters: Vec<crate::render_cache::RetainedRaster>,
-    _leases: Vec<crate::cache::CacheLease>,
+    leases: Arc<Vec<crate::cache::CacheLease>>,
     _reservation: super::prepared_pixels::PreparedReservation,
 }
 
@@ -67,25 +105,26 @@ impl PreparedNextFrame {
     }
 }
 
-struct ReaderImageFrame {
-    chapter_id: String,
-    page: u32,
-    offset: u32,
-    first: super::prepared_pixels::PreparedPixels,
-    second: Option<super::prepared_pixels::PreparedPixels>,
-    wide: bool,
-    wide_half: u8,
-    scaled_height: u32,
-    viewport_height: u32,
-    preferences: Preferences,
-    hardware_dither: bool,
-    first_path: PathBuf,
-    second_path: Option<PathBuf>,
-    paths: Vec<CachedPage>,
+#[derive(Clone)]
+pub(super) struct ReaderImageFrame {
+    pub(super) chapter_id: String,
+    pub(super) page: u32,
+    pub(super) offset: u32,
+    pub(super) first: super::prepared_pixels::PreparedPixels,
+    pub(super) second: Option<super::prepared_pixels::PreparedPixels>,
+    pub(super) wide: bool,
+    pub(super) wide_half: u8,
+    pub(super) scaled_height: u32,
+    pub(super) viewport_height: u32,
+    pub(super) preferences: Preferences,
+    pub(super) hardware_dither: bool,
+    pub(super) first_path: PathBuf,
+    pub(super) second_path: Option<PathBuf>,
+    pub(super) paths: Vec<CachedPage>,
 }
 
 impl ReaderImageFrame {
-    fn byte_len(&self) -> usize {
+    pub(super) fn byte_len(&self) -> usize {
         super::prepared_pixels::unique_prepared_bytes(&[
             &self.first,
             self.second.as_ref().unwrap_or(&self.first),
@@ -94,8 +133,9 @@ impl ReaderImageFrame {
 
     fn into_job_result(
         self,
-        prepared: bool,
-        prepared_leases: Option<Vec<crate::cache::CacheLease>>,
+        prepared: PreparedHitKind,
+        prepared_leases: Option<Arc<Vec<crate::cache::CacheLease>>>,
+        source_proofs: Vec<crate::render_cache::SourceProof>,
     ) -> JobResult {
         JobResult::ReaderImage {
             chapter_id: self.chapter_id,
@@ -114,8 +154,17 @@ impl ReaderImageFrame {
             paths: self.paths,
             prepared,
             prepared_leases,
+            source_proofs,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum PreparedHitKind {
+    #[default]
+    None,
+    Next,
+    Previous,
 }
 
 struct NextFrameBuilder {
@@ -292,7 +341,7 @@ impl NextFrameBuilder {
             image,
             proofs,
             rasters,
-            _leases: leases,
+            leases: Arc::new(leases),
             _reservation: reservation,
         })
     }
@@ -461,6 +510,10 @@ impl App {
             let viewport_height = rendered.viewport_height;
             let first_path = rendered.cache_path;
             let first = rendered.image;
+            let mut source_proofs = Vec::with_capacity(if spread { 2 } else { 1 });
+            if let Some(proof) = rendered.source_proof {
+                source_proofs.push(proof);
+            }
             let (second, second_path) = if spread {
                 worker_cancellation.check()?;
                 let request = pages
@@ -497,6 +550,9 @@ impl App {
                 drop(render_timing);
                 paths.push(cached);
                 let rendered = prepared.rendered;
+                if let Some(proof) = rendered.source_proof {
+                    source_proofs.push(proof);
+                }
                 (Some(rendered.image), Some(rendered.cache_path))
             } else {
                 (None, None)
@@ -538,8 +594,9 @@ impl App {
                 first_path,
                 second_path,
                 paths,
-                prepared: false,
+                prepared: PreparedHitKind::None,
                 prepared_leases: None,
+                source_proofs,
             })
         })?;
         self.reader_inflight = Some(id);
@@ -549,27 +606,102 @@ impl App {
         Ok(())
     }
 
+    fn take_matching_prepared_frame(
+        &mut self,
+    ) -> Option<(
+        PreparedHitKind,
+        ReaderImageFrame,
+        Vec<crate::render_cache::SourceProof>,
+        Vec<crate::render_cache::RetainedRaster>,
+        Arc<Vec<crate::cache::CacheLease>>,
+        Option<super::prepared_pixels::PreparedReservation>,
+    )> {
+        if let NextFrameSlot::Ready(frame) = &self.reader_next_frame {
+            if frame.key.target_is_current(self) {
+                let NextFrameSlot::Ready(frame) = std::mem::take(&mut self.reader_next_frame)
+                else {
+                    unreachable!();
+                };
+                return Some((
+                    PreparedHitKind::Next,
+                    frame.image,
+                    frame.proofs,
+                    frame.rasters,
+                    frame.leases,
+                    Some(frame._reservation),
+                ));
+            }
+            self.clear_reader_next_frame();
+        }
+        if self
+            .reader_prev_frame
+            .as_ref()
+            .is_some_and(|frame| frame.target_is_current(self))
+        {
+            let frame = self.reader_prev_frame.take().unwrap();
+            return Some((
+                PreparedHitKind::Previous,
+                frame.image,
+                frame.proofs,
+                Vec::new(),
+                frame.leases,
+                None,
+            ));
+        }
+        None
+    }
+
     fn begin_prepared_reader_image_job(
         &mut self,
         timing: Option<crate::reader_timing::RequestToken>,
     ) -> Result<bool> {
-        let frame = match &self.reader_next_frame {
-            NextFrameSlot::Ready(frame) if frame.key.target_is_current(self) => {
-                match std::mem::take(&mut self.reader_next_frame) {
-                    NextFrameSlot::Ready(frame) => frame,
-                    _ => unreachable!(),
+        let Some((hit_kind, image, proofs, rasters, leases, reservation)) =
+            self.take_matching_prepared_frame()
+        else {
+            return Ok(false);
+        };
+        crate::reader_timing::record("prepared_frame_candidate", timing);
+        if self.platform.is_kindle() {
+            // On Kindle, verify source proofs (~0.4 ms) and publish the retained
+            // frame synchronously on the UI thread to eliminate worker thread
+            // spawn + channel + event-loop wakeup latency on cached turns.
+            let verification =
+                crate::reader_timing::Stage::new(timing, "prepared_source_verified");
+            let mut valid = true;
+            for proof in &proofs {
+                if !proof.verify(&self.disk_cache).unwrap_or(false) {
+                    valid = false;
+                    break;
                 }
             }
-            NextFrameSlot::Ready(_) => {
-                self.clear_reader_next_frame();
+            drop(verification);
+            if !valid {
+                crate::reader_timing::record("prepared_frame_stale", timing);
+                self.reader_next_frame_misses = self.reader_next_frame_misses.saturating_add(1);
+                drop(reservation);
                 return Ok(false);
             }
-            _ => return Ok(false),
-        };
+            for raster in &rasters {
+                raster.promote(&self.disk_cache)?;
+            }
+            crate::reader_timing::record("prepared_frame_hit", timing);
+            self.reader_dirty = false;
+            let reader_refresh = self.reader_refresh;
+            self.apply_reader_image_frame(
+                self.reader_generation,
+                self.lifecycle_generation,
+                reader_refresh,
+                image,
+                hit_kind,
+                Some(leases),
+                proofs,
+            )?;
+            drop(reservation);
+            return Ok(true);
+        }
         let cache = self.disk_cache.clone();
         let cancellation = imaging::DecodeCancellation::new();
         let worker_cancellation = cancellation.clone();
-        crate::reader_timing::record("prepared_frame_candidate", timing);
         let id = self.spawn_worker(
             true,
             true,
@@ -577,12 +709,13 @@ impl App {
             self.reader_target(),
             None,
             move || {
+                let _reservation = reservation;
                 worker_cancellation.check()?;
-                // BiliComics revalidates the original source before reusing its
-                // retained Raster. External originals have no immutability contract.
+                // Revalidate original sources before reusing retained pixels.
+                // External originals have no immutability contract.
                 let verification =
                     crate::reader_timing::Stage::new(timing, "prepared_source_verified");
-                for proof in &frame.proofs {
+                for proof in &proofs {
                     worker_cancellation.check()?;
                     if !imaging::with_decode_cancellation(&worker_cancellation, || {
                         proof.verify(&cache)
@@ -595,12 +728,12 @@ impl App {
                 }
                 drop(verification);
                 worker_cancellation.check()?;
-                for raster in &frame.rasters {
+                for raster in &rasters {
                     worker_cancellation.check()?;
                     raster.promote(&cache)?;
                 }
                 crate::reader_timing::record("prepared_frame_hit", timing);
-                Ok(frame.image.into_job_result(true, Some(frame._leases)))
+                Ok(image.into_job_result(hit_kind, Some(leases), proofs))
             },
         )?;
         self.reader_inflight = Some(id);
@@ -612,6 +745,12 @@ impl App {
 
     pub(super) fn clear_reader_next_frame(&mut self) {
         self.reader_next_frame = NextFrameSlot::Empty;
+    }
+
+    pub(super) fn clear_reader_retained_frames(&mut self) {
+        self.reader_next_frame = NextFrameSlot::Empty;
+        self.reader_prev_frame = None;
+        self.displayed_reader_frame = None;
     }
 
     pub(super) fn finish_reader_next_frame_preparation(&mut self, generation: u64) {
@@ -1997,15 +2136,116 @@ mod tests {
             assert_published(app, page);
         }
         assert_eq!(app.reader_next_frame_hits, 2);
+        assert_eq!(app.reader_prev_frame_hits, 1);
         assert_eq!(app.reader_next_frame_misses, 0);
         let allocated = super::super::prepared_pixels::next_frame_stats();
         assert!(allocated.bytes <= allocated.budget_bytes);
         assert!(allocated.reservations <= 1);
         app.invalidate_reader_work();
         assert!(matches!(app.reader_next_frame, NextFrameSlot::Empty));
+        assert!(app.reader_prev_frame.is_none());
+        assert!(app.displayed_reader_frame.is_none());
         let released = super::super::prepared_pixels::next_frame_stats();
         assert_eq!(released.bytes, 0);
         assert_eq!(released.reservations, 0);
+    }
+
+    #[test]
+    fn previous_frame_retention_hits_on_back_turn_and_invalidates_on_source_change() {
+        let _publication = READER_PUBLICATION_TESTS.lock().unwrap();
+        let ui = reader_test_window();
+        let mut fixture = DemoRouteFixture::new("settings", DeviceProfile::Pw6, false);
+        let app = &mut fixture.app;
+        app.ui = ui.as_weak();
+        let book = Book {
+            id: crate::domain::compound_id("local", "prev-frame-book"),
+            source_id: "local".into(),
+            remote_id: "prev-frame-book".into(),
+            title: "Prev frame fixture".into(),
+            in_library: true,
+            ..Book::default()
+        };
+        let chapter = Chapter {
+            id: crate::domain::compound_id("local", "prev-frame-chapter"),
+            book_id: book.id.clone(),
+            source_id: "local".into(),
+            remote_id: "prev-frame-chapter".into(),
+            number: 1.0,
+            title: "Chapter 1".into(),
+            page_count: 3,
+            downloaded: true,
+            ..Chapter::default()
+        };
+        let pages_dir = app.data_dir.join("prev-pages");
+        std::fs::create_dir_all(&pages_dir).unwrap();
+        let levels = [51u8, 119u8, 170u8];
+        let mut pages = Vec::new();
+        for (i, &level) in levels.iter().enumerate() {
+            let path = pages_dir.join(format!("p{i}.png"));
+            GrayImage::from_pixel(16, 24, image::Luma([level]))
+                .save(&path)
+                .unwrap();
+            pages.push(Page {
+                url: format!("local://prev-frame/{i}"),
+                local_path: Some(path),
+                ..Page::default()
+            });
+        }
+        app.store.upsert_book(&book).unwrap();
+        app.store.save_chapters(&book.id, std::slice::from_ref(&chapter)).unwrap();
+        app.store.save_pages(&chapter.id, &pages).unwrap();
+        app.route = "reader".into();
+        app.current_book_id = Some(book.id.clone());
+        app.prefs.crop_borders = false;
+        app.prefs.split_wide = false;
+        app.prefs.spread = false;
+        app.prefs.dither = false;
+        app.reader =
+            Some(ReaderState::new(vec![chapter.clone()], &chapter.id, 1, &app.prefs).unwrap());
+        app.reader.as_mut().unwrap().set_total(3);
+        app.request_reader_images().unwrap();
+
+        let finish_jobs = |app: &mut App| {
+            while app.reader_inflight.is_some() || app.prefetch_inflight.is_some() || app.reader_dirty {
+                let completed = app.job_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                app.job_tx.send(completed).unwrap();
+                app.poll();
+            }
+        };
+        finish_jobs(app);
+        assert_eq!(app.displayed_reader.as_ref().unwrap().session.page, 1);
+        assert!(app.reader_prev_frame.is_none());
+
+        // Turn 1 -> 2: page 1 moves into reader_prev_frame.
+        app.dispatch("reader", "next", "").unwrap();
+        finish_jobs(app);
+        assert_eq!(app.displayed_reader.as_ref().unwrap().session.page, 2);
+        assert_eq!(app.reader_next_frame_hits, 1);
+        assert!(app.reader_prev_frame.is_some());
+
+        // Turn 2 -> 1: hits reader_prev_frame and swaps page 2 into reader_prev_frame.
+        app.dispatch("reader", "previous", "").unwrap();
+        finish_jobs(app);
+        assert_eq!(app.displayed_reader.as_ref().unwrap().session.page, 1);
+        assert_eq!(app.reader_prev_frame_hits, 1);
+        assert!(app.reader_prev_frame.is_some());
+
+        // Turn 1 -> 2 again immediately: page 2 hits (via next or prev cache).
+        app.dispatch("reader", "next", "").unwrap();
+        finish_jobs(app);
+        assert_eq!(app.displayed_reader.as_ref().unwrap().session.page, 2);
+        assert_eq!(app.reader_next_frame_hits + app.reader_prev_frame_hits, 3);
+
+        // Mutate page 1 on disk; turning 2 -> 1 must detect stale source and re-decode.
+        GrayImage::from_pixel(16, 24, image::Luma([221]))
+            .save(pages[0].local_path.as_ref().unwrap())
+            .unwrap();
+        app.dispatch("reader", "previous", "").unwrap();
+        finish_jobs(app);
+        assert_eq!(app.displayed_reader.as_ref().unwrap().session.page, 1);
+        assert_eq!(app.reader_next_frame_misses, 1);
+        let displayed = ui.global::<State>().get_reader_image().to_rgb8().unwrap();
+        assert!(displayed.as_bytes().iter().all(|value| *value == 221));
     }
 
     #[test]
