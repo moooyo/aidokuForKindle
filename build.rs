@@ -108,7 +108,9 @@ fn prepare_startup_icons(output: &std::path::Path) {
              pub nav_active: [AlphaMaskSpec; 5],\n\
              pub nav_inactive: [AlphaMaskSpec; 5],\n\
          }\n\n\
-         pub(crate) static STARTUP_ICON_ATLAS: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/startup_icons.bin\"));\n\n",
+         #[cfg_attr(target_os = \"linux\", unsafe(link_section = \".rodata.startup_hot\"))]\n\
+         static STARTUP_ICON_ATLAS_DATA: [u8; include_bytes!(concat!(env!(\"OUT_DIR\"), \"/startup_icons.bin\")).len()] = *include_bytes!(concat!(env!(\"OUT_DIR\"), \"/startup_icons.bin\"));\n\
+         pub(crate) static STARTUP_ICON_ATLAS: &[u8] = &STARTUP_ICON_ATLAS_DATA;\n\n",
     );
 
     let mut push_mask = |size: u32, alpha: Vec<u8>| -> String {

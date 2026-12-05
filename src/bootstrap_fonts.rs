@@ -19,18 +19,35 @@ const LOCALE_FALLBACK_FAMILY: &str = "Aidoku Locale Fallback";
 
 include!(concat!(env!("OUT_DIR"), "/startup_font_coverage.rs"));
 
+macro_rules! startup_hot_bytes {
+    ($path:expr) => {{
+        #[cfg_attr(target_os = "linux", unsafe(link_section = ".rodata.startup_hot"))]
+        static DATA: [u8; include_bytes!($path).len()] = *include_bytes!($path);
+        DATA.as_slice()
+    }};
+}
+
+macro_rules! cold_deferred_bytes {
+    ($path:expr) => {{
+        #[cfg_attr(target_os = "linux", unsafe(link_section = ".rodata.cold_deferred"))]
+        static DATA: [u8; include_bytes!($path).len()] = *include_bytes!($path);
+        DATA.as_slice()
+    }};
+}
+
 static STARTUP_SANS_REGULAR_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSansSC-Regular.otf"));
+    startup_hot_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSansSC-Regular.otf"));
 static STARTUP_SANS_BOLD_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSansSC-Bold.otf"));
+    startup_hot_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSansSC-Bold.otf"));
 static STARTUP_SERIF_BOLD_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSerifSC-Bold.otf"));
+    startup_hot_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSerifSC-Bold.otf"));
 static STARTUP_NUMBERS_REGULAR_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-Regular.ttf"));
+    startup_hot_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-Regular.ttf"));
 static STARTUP_NUMBERS_SEMIBOLD_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-SemiBold.ttf"));
+    startup_hot_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-SemiBold.ttf"));
 static STARTUP_NUMBERS_BOLD_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-Bold.ttf"));
+    startup_hot_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-Bold.ttf"));
+static STARTUP_BOOTSTRAP_BYTES: &[u8] = startup_hot_bytes!("../assets/fonts/StartupSansSC.otf");
 /// `(family, weight, library_first_frame, bytes)`.
 /// Faces with `library_first_frame == false` (`NotoSansSC` 500, `NotoSerifSC` 400
 /// and 900; ~17 MB uncompressed OTF) are unused on the initial Library shelf
@@ -40,61 +57,61 @@ static BUNDLED_FONTS: &[(&str, f32, bool, &[u8])] = &[
         "Noto Sans CJK SC",
         400.0,
         true,
-        include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSansSC-Regular.otf")),
+        cold_deferred_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSansSC-Regular.otf")),
     ),
     (
         "Noto Sans CJK SC",
         500.0,
         false,
-        include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSansSC-Medium.otf")),
+        cold_deferred_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSansSC-Medium.otf")),
     ),
     (
         "Noto Sans CJK SC",
         700.0,
         true,
-        include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSansSC-Bold.otf")),
+        cold_deferred_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSansSC-Bold.otf")),
     ),
     (
         "Noto Serif CJK SC",
         400.0,
         false,
-        include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSerifSC-Regular.otf")),
+        cold_deferred_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSerifSC-Regular.otf")),
     ),
     (
         "Noto Serif CJK SC",
         700.0,
         true,
-        include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSerifSC-Bold.otf")),
+        cold_deferred_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSerifSC-Bold.otf")),
     ),
     (
         "Noto Serif CJK SC",
         900.0,
         false,
-        include_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSerifSC-Black.otf")),
+        cold_deferred_bytes!(concat!(env!("OUT_DIR"), "/fonts/NotoSerifSC-Black.otf")),
     ),
     (
         "Literata",
         400.0,
         true,
-        include_bytes!(concat!(env!("OUT_DIR"), "/fonts/Literata-Regular.ttf")),
+        cold_deferred_bytes!(concat!(env!("OUT_DIR"), "/fonts/Literata-Regular.ttf")),
     ),
     (
         "Literata",
         600.0,
         true,
-        include_bytes!(concat!(env!("OUT_DIR"), "/fonts/Literata-SemiBold.ttf")),
+        cold_deferred_bytes!(concat!(env!("OUT_DIR"), "/fonts/Literata-SemiBold.ttf")),
     ),
     (
         "Literata",
         700.0,
         true,
-        include_bytes!(concat!(env!("OUT_DIR"), "/fonts/Literata-Bold.ttf")),
+        cold_deferred_bytes!(concat!(env!("OUT_DIR"), "/fonts/Literata-Bold.ttf")),
     ),
     (
         LOCALE_FALLBACK_FAMILY,
         400.0,
         true,
-        include_bytes!("../assets/fonts/LocaleFallback.otf"),
+        cold_deferred_bytes!("../assets/fonts/LocaleFallback.otf"),
     ),
 ];
 
@@ -126,7 +143,7 @@ pub struct Fonts {
 impl Fonts {
     /// Valid uncompressed bytes keep backend setup ahead of every worker.
     pub fn bootstrap_bytes() -> &'static [u8] {
-        include_bytes!("../assets/fonts/StartupSansSC.otf")
+        STARTUP_BOOTSTRAP_BYTES
     }
 
     pub fn register_bootstrap(ui: &AppWindow) -> Result<()> {

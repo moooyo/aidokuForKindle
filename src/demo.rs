@@ -25,127 +25,135 @@ const SEED_MARKER: &str = ".demo-v1-seeded";
 const LIBRARY_DOWNLOAD_INDICES: [usize; 7] = [0, 3, 4, 8, 11, 14, 17];
 const LIBRARY_PROGRESS_PERCENTAGES: [(&str, u32); 3] =
     [("demo-02", 23), ("demo-07", 60), ("demo-21", 80)];
-const COVER_ART: [&[u8]; 18] = [
-    include_bytes!("../assets/demo/cover-00.png"),
-    include_bytes!("../assets/demo/cover-01.png"),
-    include_bytes!("../assets/demo/cover-02.png"),
-    include_bytes!("../assets/demo/cover-03.png"),
-    include_bytes!("../assets/demo/cover-04.png"),
-    include_bytes!("../assets/demo/cover-05.png"),
-    include_bytes!("../assets/demo/cover-06.png"),
-    include_bytes!("../assets/demo/cover-07.png"),
-    include_bytes!("../assets/demo/cover-08.png"),
-    include_bytes!("../assets/demo/cover-09.png"),
-    include_bytes!("../assets/demo/cover-10.png"),
-    include_bytes!("../assets/demo/cover-11.png"),
-    include_bytes!("../assets/demo/cover-12.png"),
-    include_bytes!("../assets/demo/cover-13.png"),
-    include_bytes!("../assets/demo/cover-14.png"),
-    include_bytes!("../assets/demo/cover-15.png"),
-    include_bytes!("../assets/demo/cover-16.png"),
-    include_bytes!("../assets/demo/cover-17.png"),
+macro_rules! cold_demo_bytes {
+    ($path:literal) => {{
+        #[cfg_attr(target_os = "linux", unsafe(link_section = ".rodata.cold_deferred"))]
+        static DATA: [u8; include_bytes!($path).len()] = *include_bytes!($path);
+        DATA.as_slice()
+    }};
+}
+
+static COVER_ART: [&[u8]; 18] = [
+    cold_demo_bytes!("../assets/demo/cover-00.png"),
+    cold_demo_bytes!("../assets/demo/cover-01.png"),
+    cold_demo_bytes!("../assets/demo/cover-02.png"),
+    cold_demo_bytes!("../assets/demo/cover-03.png"),
+    cold_demo_bytes!("../assets/demo/cover-04.png"),
+    cold_demo_bytes!("../assets/demo/cover-05.png"),
+    cold_demo_bytes!("../assets/demo/cover-06.png"),
+    cold_demo_bytes!("../assets/demo/cover-07.png"),
+    cold_demo_bytes!("../assets/demo/cover-08.png"),
+    cold_demo_bytes!("../assets/demo/cover-09.png"),
+    cold_demo_bytes!("../assets/demo/cover-10.png"),
+    cold_demo_bytes!("../assets/demo/cover-11.png"),
+    cold_demo_bytes!("../assets/demo/cover-12.png"),
+    cold_demo_bytes!("../assets/demo/cover-13.png"),
+    cold_demo_bytes!("../assets/demo/cover-14.png"),
+    cold_demo_bytes!("../assets/demo/cover-15.png"),
+    cold_demo_bytes!("../assets/demo/cover-16.png"),
+    cold_demo_bytes!("../assets/demo/cover-17.png"),
 ];
-const PAGE_ART: [&[u8]; 2] = [
-    include_bytes!("../assets/demo/page-00.png"),
-    include_bytes!("../assets/demo/page-01.png"),
+static PAGE_ART: [&[u8]; 2] = [
+    cold_demo_bytes!("../assets/demo/page-00.png"),
+    cold_demo_bytes!("../assets/demo/page-01.png"),
 ];
-const SEARCH_COVER_ART: [&[u8]; 3] = [
-    include_bytes!("../assets/demo/search-cover-00.png"),
-    include_bytes!("../assets/demo/search-cover-01.png"),
-    include_bytes!("../assets/demo/search-cover-02.png"),
+static SEARCH_COVER_ART: [&[u8]; 3] = [
+    cold_demo_bytes!("../assets/demo/search-cover-00.png"),
+    cold_demo_bytes!("../assets/demo/search-cover-01.png"),
+    cold_demo_bytes!("../assets/demo/search-cover-02.png"),
 ];
-const CONTEXT_COVER_ART: [(&str, &[u8]); 23] = [
+static CONTEXT_COVER_ART: [(&str, &[u8]); 23] = [
     (
         "catalog-cover-pw-00.png",
-        include_bytes!("../assets/demo/catalog-cover-pw-00.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-pw-00.png"),
     ),
     (
         "catalog-cover-pw-01.png",
-        include_bytes!("../assets/demo/catalog-cover-pw-01.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-pw-01.png"),
     ),
     (
         "catalog-cover-pw-02.png",
-        include_bytes!("../assets/demo/catalog-cover-pw-02.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-pw-02.png"),
     ),
     (
         "catalog-cover-pw-03.png",
-        include_bytes!("../assets/demo/catalog-cover-pw-03.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-pw-03.png"),
     ),
     (
         "catalog-cover-pw-04.png",
-        include_bytes!("../assets/demo/catalog-cover-pw-04.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-pw-04.png"),
     ),
     (
         "catalog-cover-scribe-00.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-00.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-00.png"),
     ),
     (
         "catalog-cover-scribe-01.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-01.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-01.png"),
     ),
     (
         "catalog-cover-scribe-02.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-02.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-02.png"),
     ),
     (
         "catalog-cover-scribe-03.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-03.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-03.png"),
     ),
     (
         "catalog-cover-scribe-04.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-04.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-04.png"),
     ),
     (
         "catalog-cover-scribe-05.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-05.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-05.png"),
     ),
     (
         "catalog-cover-scribe-06.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-06.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-06.png"),
     ),
     (
         "catalog-cover-scribe-07.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-07.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-07.png"),
     ),
     (
         "catalog-cover-scribe-08.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-08.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-08.png"),
     ),
     (
         "catalog-cover-scribe-09.png",
-        include_bytes!("../assets/demo/catalog-cover-scribe-09.png"),
+        cold_demo_bytes!("../assets/demo/catalog-cover-scribe-09.png"),
     ),
     (
         "history-cover-00.png",
-        include_bytes!("../assets/demo/history-cover-00.png"),
+        cold_demo_bytes!("../assets/demo/history-cover-00.png"),
     ),
     (
         "history-cover-01.png",
-        include_bytes!("../assets/demo/history-cover-01.png"),
+        cold_demo_bytes!("../assets/demo/history-cover-01.png"),
     ),
     (
         "history-cover-02.png",
-        include_bytes!("../assets/demo/history-cover-02.png"),
+        cold_demo_bytes!("../assets/demo/history-cover-02.png"),
     ),
     (
         "history-cover-03.png",
-        include_bytes!("../assets/demo/history-cover-03.png"),
+        cold_demo_bytes!("../assets/demo/history-cover-03.png"),
     ),
     (
         "history-cover-04.png",
-        include_bytes!("../assets/demo/history-cover-04.png"),
+        cold_demo_bytes!("../assets/demo/history-cover-04.png"),
     ),
     (
         "library-cover-pw-02.png",
-        include_bytes!("../assets/demo/library-cover-pw-02.png"),
+        cold_demo_bytes!("../assets/demo/library-cover-pw-02.png"),
     ),
     (
         "library-cover-pw-06.png",
-        include_bytes!("../assets/demo/library-cover-pw-06.png"),
+        cold_demo_bytes!("../assets/demo/library-cover-pw-06.png"),
     ),
     (
         "library-cover-pw-07.png",
-        include_bytes!("../assets/demo/library-cover-pw-07.png"),
+        cold_demo_bytes!("../assets/demo/library-cover-pw-07.png"),
     ),
 ];
 

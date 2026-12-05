@@ -56,13 +56,19 @@ struct Dictionary {
     max_key_length: usize,
 }
 
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".rodata.cold_deferred"))]
+static PINYIN_DICTIONARY_BYTES: [u8; include_bytes!("../assets/pinyin/dictionary.tsv").len()] =
+    *include_bytes!("../assets/pinyin/dictionary.tsv");
+
 impl Dictionary {
     fn bundled() -> &'static Self {
         static DICTIONARY: OnceLock<Dictionary> = OnceLock::new();
         DICTIONARY.get_or_init(|| {
             let mut exact: HashMap<&'static str, Vec<Entry>> = HashMap::new();
             let mut max_key_length = 1;
-            for line in include_str!("../assets/pinyin/dictionary.tsv").lines() {
+            let text = std::str::from_utf8(&PINYIN_DICTIONARY_BYTES)
+                .expect("Bundled Pinyin dictionary must be valid UTF-8");
+            for line in text.lines() {
                 let mut fields = line.split('\t');
                 let (Some(key), Some(text), Some(rank)) =
                     (fields.next(), fields.next(), fields.next())

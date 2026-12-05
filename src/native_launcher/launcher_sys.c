@@ -555,6 +555,7 @@ bool prepare_var_local_app_cache(struct launcher_state *st, bool *reexec_needed)
 #define HOT_PAGES_MAX_RANGES 512
 #define HOT_PAGES_MAX_FILE_BYTES 32768
 #define HOT_PAGES_MAX_TOTAL_BYTES (12ULL * 1024ULL * 1024ULL)
+#define HOT_PAGES_PREFETCH_MERGE_GAP (32ULL * 1024ULL)
 #define HOT_PAGES_DB_MAX_BYTES (4ULL * 1024ULL * 1024ULL)
 #define HOT_PAGES_HELPER_MAX_BYTES (512ULL * 1024ULL)
 #define HOT_PAGES_IOPRIO_CLASS_SHIFT 13
@@ -600,6 +601,28 @@ static bool sample_pages_resident(int fd, uint64_t file_size,
         if (rc != 0 || !(vec & 1)) return false;
     }
     return true;
+}
+
+static size_t coalesce_hot_ranges(struct hot_range *ranges, size_t count,
+                                  uint64_t merge_gap, uint64_t max_total_bytes) {
+    if (count <= 1) return count;
+    uint64_t total_bytes = 0;
+    for (size_t i = 0; i < count; ++i) total_bytes += ranges[i].len;
+    size_t out = 1;
+    for (size_t i = 1; i < count; ++i) {
+        struct hot_range *prev = &ranges[out - 1];
+        uint64_t prev_end = prev->off + prev->len;
+        if (ranges[i].off >= prev_end) {
+            uint64_t gap = ranges[i].off - prev_end;
+            if (gap <= merge_gap && gap <= max_total_bytes - total_bytes) {
+                prev->len += gap + ranges[i].len;
+                total_bytes += gap;
+                continue;
+            }
+        }
+        ranges[out++] = ranges[i];
+    }
+    return out;
 }
 
 static bool sample_prefix_resident(int fd, uint64_t file_size) {
@@ -774,6 +797,14 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
     }
 
     if (afd < 0 && dbfd < 0) return;
+
+    if (afd >= 0 && range_count > 1) {
+        /* Bridge <=32 KiB gaps at read time so upgraded hot-pages.v1 profiles
+         * issue fewer sequential eMMC DMA bursts without bloating the recorded file. */
+        range_count = coalesce_hot_ranges(ranges, range_count,
+                                          HOT_PAGES_PREFETCH_MERGE_GAP,
+                                          HOT_PAGES_MAX_TOTAL_BYTES);
+    }
 
     int pfd = -1;
     uint64_t p_limit = 0;

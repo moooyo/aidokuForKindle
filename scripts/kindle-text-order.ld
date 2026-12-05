@@ -128,3 +128,18 @@ SECTIONS {
     *(.text.jinit_*)
   }
 } INSERT AFTER .text;
+
+/* Isolate startup-hot embedded assets ahead of `.rodata` and multi-megabyte
+ * cold assets (full Noto CJK / Literata faces, Pinyin dictionary, demo art)
+ * at the tail so Frame #1 hot-pages remain contiguous. */
+SECTIONS {
+  .rodata.startup_hot : {
+    *(.rodata.startup_hot)
+  }
+} INSERT BEFORE .rodata;
+
+SECTIONS {
+  .rodata.cold_deferred : {
+    *(.rodata.cold_deferred)
+  }
+} INSERT AFTER .rodata;

@@ -527,7 +527,7 @@ signal.pause()
                 parent.kill()
             parent.wait(timeout=1)
 
-    def _run_mock_dbus_server(self, sock_path, replies, inject_signal=True):
+    def _run_mock_dbus_server(self, sock_path, replies, inject_signal=True, reverse_first_batch=0):
         def pad(buf, align):
             rem = len(buf) % align
             if rem:
@@ -595,6 +595,8 @@ signal.pause()
                 if begin_line != b'BEGIN\r\n':
                     return
                 out_serial = 1
+                pending_batch = []
+                remaining_reverse = reverse_first_batch
                 while True:
                     hdr = read_exact(rfile, 16)
                     if not hdr:
@@ -645,7 +647,16 @@ signal.pause()
                         body = bytearray(struct.pack('<I', status))
                         enc_str(body, text)
                         out_serial += 1
-                        conn.sendall(build_msg(2, out_serial, [(5, 'u', serial), (8, 'g', 'us')], body))
+                        msg = build_msg(2, out_serial, [(5, 'u', serial), (8, 'g', 'us')], body)
+                        if remaining_reverse > 0:
+                            pending_batch.append(msg)
+                            if len(pending_batch) == remaining_reverse:
+                                for queued in reversed(pending_batch):
+                                    conn.sendall(queued)
+                                pending_batch.clear()
+                                remaining_reverse = 0
+                        else:
+                            conn.sendall(msg)
             srv.close()
 
         thread = threading.Thread(target=serve, daemon=True)
@@ -689,6 +700,35 @@ signal.pause()
         eventually(lambda: self.done.exists())
         thread.join(timeout=2)
         self.assertFalse(self.was_success())
+
+    def test_direct_dbus_pipelined_out_of_order_batch_replies(self):
+        sock_path = self.root / 'dbus-ooo.sock'
+        replies = {
+            ('com.lab126.blanket', 'getloadStr'): (0, 'screensaver blankwindow'),
+            ('com.lab126.powerd', 'getstateStr'): (0, 'active'),
+            ('com.lab126.winmgr', 'getepdcModeStr'): (0, 'Y8INV'),
+            ('com.lab126.winmgr', 'getaccelerometerStr'): (0, 'D'),
+        }
+        # Server buffers all 3 pre-fb pipelined calls before replying in reverse order.
+        thread, seen = self._run_mock_dbus_server(
+            sock_path, replies, inject_signal=True, reverse_first_batch=3
+        )
+        env = dict(self.env, AIDOKU_TEST_DBUS_SOCKET=str(sock_path))
+        worker = self.launch(caps=True, profile='scribe', env_override=env)
+        self.gate(worker)
+        eventually(lambda: self.done.exists())
+        thread.join(timeout=2)
+        self.assertTrue(self.was_success())
+        self.assertEqual(self.output.read_bytes(), b'PUBLISHED 1\n')
+        record = json.loads(self.calibration.read_text())
+        self.assertEqual(record['native_mode'], 'Y8INV')
+        self.assertEqual(record['native_direction'], 'D')
+        self.assertEqual(seen[:4], [
+            ('org.freedesktop.DBus', 'Hello'),
+            ('com.lab126.blanket', 'getloadStr'),
+            ('com.lab126.powerd', 'getstateStr'),
+            ('com.lab126.winmgr', 'getepdcModeStr'),
+        ])
 
 
 if __name__ == '__main__':

@@ -594,131 +594,167 @@ static void dmb_hdr_field(struct dbus_msg_buf *m, uint8_t code, char sig, const 
     dmb_str(m, val);
 }
 
+static bool dbus_encode_empty_call(struct dbus_msg_buf *m, uint32_t serial,
+                                   const char *dest, const char *path,
+                                   const char *iface, const char *member) {
+    m->len = 0;
+    m->overflow = false;
+    dmb_u8(m, 'l'); /* little-endian */
+    dmb_u8(m, 1);   /* METHOD_CALL */
+    dmb_u8(m, 0);   /* flags */
+    dmb_u8(m, 1);   /* protocol version 1 */
+    dmb_u32(m, 0);  /* body length = 0 */
+    dmb_u32(m, serial);
+    size_t arr_len_pos = m->len;
+    dmb_u32(m, 0);  /* header fields array byte length placeholder */
+    size_t arr_start = m->len;
+    dmb_hdr_field(m, 1, 'o', path);
+    dmb_hdr_field(m, 2, 's', iface);
+    dmb_hdr_field(m, 3, 's', member);
+    dmb_hdr_field(m, 6, 's', dest);
+    if (m->overflow) return false;
+    uint32_t arr_len = (uint32_t)(m->len - arr_start);
+    memcpy(m->data + arr_len_pos, &arr_len, 4);
+    dmb_align(m, 8);
+    return !m->overflow;
+}
+
+static uint32_t dbus_next_serial(struct lipc_api *api) {
+    uint32_t serial = ++api->dbus_serial;
+    if (serial == 0) serial = ++api->dbus_serial;
+    return serial;
+}
+
 static bool dbus_send_empty_call(struct lipc_api *api, const char *dest, const char *path,
                                  const char *iface, const char *member,
                                  uint64_t deadline_ms, uint32_t *serial_out) {
-    uint32_t serial = ++api->dbus_serial;
-    if (serial == 0) serial = ++api->dbus_serial;
-    struct dbus_msg_buf m = {.len = 0, .overflow = false};
-    dmb_u8(&m, 'l'); /* little-endian */
-    dmb_u8(&m, 1);   /* METHOD_CALL */
-    dmb_u8(&m, 0);   /* flags */
-    dmb_u8(&m, 1);   /* protocol version 1 */
-    dmb_u32(&m, 0);  /* body length = 0 */
-    dmb_u32(&m, serial);
-    size_t arr_len_pos = m.len;
-    dmb_u32(&m, 0);  /* header fields array byte length placeholder */
-    size_t arr_start = m.len;
-    dmb_hdr_field(&m, 1, 'o', path);
-    dmb_hdr_field(&m, 2, 's', iface);
-    dmb_hdr_field(&m, 3, 's', member);
-    dmb_hdr_field(&m, 6, 's', dest);
-    if (m.overflow) return false;
-    uint32_t arr_len = (uint32_t)(m.len - arr_start);
-    memcpy(m.data + arr_len_pos, &arr_len, 4);
-    dmb_align(&m, 8);
-    if (m.overflow) return false;
+    uint32_t serial = dbus_next_serial(api);
+    struct dbus_msg_buf m;
+    if (!dbus_encode_empty_call(&m, serial, dest, path, iface, member)) return false;
     if (!dbus_write_all(api->dbus_fd, m.data, m.len, deadline_ms)) return false;
     *serial_out = serial;
     return true;
+}
+
+struct dbus_frame {
+    uint8_t mtype;
+    uint32_t reply_serial;
+    char body_sig[32];
+    unsigned char *payload;
+    const unsigned char *body;
+    uint32_t body_len;
+};
+
+static bool dbus_read_frame(int fd, uint64_t deadline_ms, struct dbus_frame *out) {
+    memset(out, 0, sizeof(*out));
+    unsigned char hdr[16];
+    if (!dbus_read_exact(fd, hdr, sizeof(hdr), deadline_ms)) return false;
+    if (hdr[0] != 'l' || hdr[3] != 1) return false;
+    uint8_t mtype = hdr[1];
+    uint32_t body_len = 0, fields_len = 0;
+    memcpy(&body_len, hdr + 4, 4);
+    memcpy(&fields_len, hdr + 12, 4);
+    if (fields_len > DBUS_MAX_FRAME_BYTES || body_len > DBUS_MAX_FRAME_BYTES) return false;
+    size_t fields_padded = (fields_len + 7U) & ~7U;
+    size_t total_payload = fields_padded + body_len;
+    unsigned char *payload = malloc(total_payload + 1);
+    if (!payload) return false;
+    if (total_payload > 0 && !dbus_read_exact(fd, payload, total_payload, deadline_ms)) {
+        free(payload);
+        return false;
+    }
+
+    uint32_t reply_serial = 0;
+    char body_sig[32] = {0};
+    size_t pos = 0;
+    while (pos < fields_len) {
+        pos = (pos + 7U) & ~7U;
+        if (pos + 3 > fields_len) break;
+        uint8_t code = payload[pos++];
+        uint8_t siglen = payload[pos++];
+        if (siglen == 0 || pos + siglen + 1 > fields_len) break;
+        char vsig = (char)payload[pos];
+        pos += (size_t)siglen + 1;
+        if (vsig == 'u') {
+            pos = (pos + 3U) & ~3U;
+            if (pos + 4 > fields_len) break;
+            uint32_t v = 0;
+            memcpy(&v, payload + pos, 4);
+            pos += 4;
+            if (code == 5) reply_serial = v;
+        } else if (vsig == 's' || vsig == 'o') {
+            pos = (pos + 3U) & ~3U;
+            if (pos + 4 > fields_len) break;
+            uint32_t sl = 0;
+            memcpy(&sl, payload + pos, 4);
+            pos += 4;
+            if (sl >= fields_len - pos) break;
+            pos += (size_t)sl + 1;
+        } else if (vsig == 'g') {
+            if (pos >= fields_len) break;
+            uint8_t sl = payload[pos++];
+            if ((size_t)sl >= fields_len - pos) break;
+            if (code == 8 && sl < sizeof(body_sig)) {
+                memcpy(body_sig, payload + pos, sl);
+                body_sig[sl] = '\0';
+            }
+            pos += (size_t)sl + 1;
+        } else {
+            break;
+        }
+    }
+
+    out->mtype = mtype;
+    out->reply_serial = reply_serial;
+    memcpy(out->body_sig, body_sig, sizeof(out->body_sig));
+    out->payload = payload;
+    out->body = payload + fields_padded;
+    out->body_len = body_len;
+    return true;
+}
+
+static bool dbus_extract_string_body(const struct dbus_frame *f, bool expect_lipc_status,
+                                     char *out_str, size_t out_cap, size_t *out_len) {
+    if (f->mtype != 2) return false;
+    if (expect_lipc_status) {
+        if (strcmp(f->body_sig, "us") == 0 && f->body_len >= 9) {
+            uint32_t st = 0, slen = 0;
+            memcpy(&st, f->body, 4);
+            memcpy(&slen, f->body + 4, 4);
+            if (st == 0 && slen < f->body_len - 8 && f->body[8 + slen] == '\0' && slen < out_cap) {
+                memcpy(out_str, f->body + 8, slen);
+                out_str[slen] = '\0';
+                if (out_len) *out_len = slen;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (strcmp(f->body_sig, "s") == 0 && f->body_len >= 5) {
+        uint32_t slen = 0;
+        memcpy(&slen, f->body, 4);
+        if (slen < f->body_len - 4 && f->body[4 + slen] == '\0' && slen < out_cap) {
+            memcpy(out_str, f->body + 4, slen);
+            out_str[slen] = '\0';
+            if (out_len) *out_len = slen;
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool dbus_recv_string_reply(struct lipc_api *api, uint32_t want_serial,
                                    bool expect_lipc_status, uint64_t deadline_ms,
                                    char *out_str, size_t out_cap, size_t *out_len) {
     for (;;) {
-        unsigned char hdr[16];
-        if (!dbus_read_exact(api->dbus_fd, hdr, sizeof(hdr), deadline_ms)) return false;
-        if (hdr[0] != 'l' || hdr[3] != 1) return false;
-        uint8_t mtype = hdr[1];
-        uint32_t body_len = 0, fields_len = 0;
-        memcpy(&body_len, hdr + 4, 4);
-        memcpy(&fields_len, hdr + 12, 4);
-        if (fields_len > DBUS_MAX_FRAME_BYTES || body_len > DBUS_MAX_FRAME_BYTES) return false;
-        size_t fields_padded = (fields_len + 7U) & ~7U;
-        size_t total_payload = fields_padded + body_len;
-        unsigned char *payload = malloc(total_payload + 1);
-        if (!payload) return false;
-        if (total_payload > 0 && !dbus_read_exact(api->dbus_fd, payload, total_payload, deadline_ms)) {
-            free(payload);
-            return false;
-        }
-
-        uint32_t reply_serial = 0;
-        char body_sig[32] = {0};
-        size_t pos = 0;
-        while (pos < fields_len) {
-            pos = (pos + 7U) & ~7U;
-            if (pos + 3 > fields_len) break;
-            uint8_t code = payload[pos++];
-            uint8_t siglen = payload[pos++];
-            if (siglen == 0 || pos + siglen + 1 > fields_len) break;
-            char vsig = (char)payload[pos];
-            pos += (size_t)siglen + 1;
-            if (vsig == 'u') {
-                pos = (pos + 3U) & ~3U;
-                if (pos + 4 > fields_len) break;
-                uint32_t v = 0;
-                memcpy(&v, payload + pos, 4);
-                pos += 4;
-                if (code == 5) reply_serial = v;
-            } else if (vsig == 's' || vsig == 'o') {
-                pos = (pos + 3U) & ~3U;
-                if (pos + 4 > fields_len) break;
-                uint32_t sl = 0;
-                memcpy(&sl, payload + pos, 4);
-                pos += 4;
-                if (sl >= fields_len - pos) break;
-                pos += (size_t)sl + 1;
-            } else if (vsig == 'g') {
-                if (pos >= fields_len) break;
-                uint8_t sl = payload[pos++];
-                if ((size_t)sl >= fields_len - pos) break;
-                if (code == 8 && sl < sizeof(body_sig)) {
-                    memcpy(body_sig, payload + pos, sl);
-                    body_sig[sl] = '\0';
-                }
-                pos += (size_t)sl + 1;
-            } else {
-                break;
-            }
-        }
-
-        if (mtype == 2 && reply_serial == want_serial) { /* METHOD_RETURN */
-            const unsigned char *body = payload + fields_padded;
-            bool ok = false;
-            if (expect_lipc_status) {
-                if (strcmp(body_sig, "us") == 0 && body_len >= 9) {
-                    uint32_t st = 0, slen = 0;
-                    memcpy(&st, body, 4);
-                    memcpy(&slen, body + 4, 4);
-                    if (st == 0 && slen < body_len - 8 && body[8 + slen] == '\0' && slen < out_cap) {
-                        memcpy(out_str, body + 8, slen);
-                        out_str[slen] = '\0';
-                        if (out_len) *out_len = slen;
-                        ok = true;
-                    }
-                }
-            } else {
-                if (strcmp(body_sig, "s") == 0 && body_len >= 5) {
-                    uint32_t slen = 0;
-                    memcpy(&slen, body, 4);
-                    if (slen < body_len - 4 && body[4 + slen] == '\0' && slen < out_cap) {
-                        memcpy(out_str, body + 4, slen);
-                        out_str[slen] = '\0';
-                        if (out_len) *out_len = slen;
-                        ok = true;
-                    }
-                }
-            }
-            free(payload);
+        struct dbus_frame f;
+        if (!dbus_read_frame(api->dbus_fd, deadline_ms, &f)) return false;
+        if ((f.mtype == 2 || f.mtype == 3) && f.reply_serial == want_serial) {
+            bool ok = dbus_extract_string_body(&f, expect_lipc_status, out_str, out_cap, out_len);
+            free(f.payload);
             return ok;
         }
-        if (mtype == 3 && reply_serial == want_serial) { /* ERROR */
-            free(payload);
-            return false;
-        }
-        free(payload);
+        free(f.payload);
     }
 }
 
@@ -760,18 +796,27 @@ static bool lipc_open_dbus_session(struct lipc_api *api, const char *socket_path
     char line[256];
     if (!dbus_write_all(fd, auth, pos, deadline_ms) ||
         !dbus_read_line_crlf(fd, line, sizeof(line), deadline_ms) ||
-        strncmp(line, "OK ", 3) != 0 ||
-        !dbus_write_all(fd, "BEGIN\r\n", 7, deadline_ms)) {
+        strncmp(line, "OK ", 3) != 0) {
         close(fd);
         return false;
     }
 
     api->dbus_fd = fd;
     api->dbus_serial = 0;
-    uint32_t hello_serial = 0;
+    uint32_t hello_serial = dbus_next_serial(api);
+    struct dbus_msg_buf hello;
+    if (!dbus_encode_empty_call(&hello, hello_serial, "org.freedesktop.DBus",
+                                "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello")) {
+        close(fd);
+        api->dbus_fd = -1;
+        return false;
+    }
+    /* Pipeline BEGIN\r\n and org.freedesktop.DBus.Hello in one socket write. */
+    unsigned char begin_and_hello[7 + sizeof(hello.data)];
+    memcpy(begin_and_hello, "BEGIN\r\n", 7);
+    memcpy(begin_and_hello + 7, hello.data, hello.len);
     char unique_name[128];
-    if (!dbus_send_empty_call(api, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                              "org.freedesktop.DBus", "Hello", deadline_ms, &hello_serial) ||
+    if (!dbus_write_all(fd, begin_and_hello, 7 + hello.len, deadline_ms) ||
         !dbus_recv_string_reply(api, hello_serial, false, deadline_ms,
                                 unique_name, sizeof(unique_name), NULL)) {
         close(fd);
@@ -831,6 +876,25 @@ static bool is_rust_ascii_ws(unsigned char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0c';
 }
 
+static bool normalize_lipc_string(const char *raw, size_t len, bool trim, size_t max_len,
+                                  char out[MAX_NATIVE_VALUE_BYTES + 1], size_t *out_len) {
+    if (len > max_len || !valid_utf8((const unsigned char *)raw, len)) return false;
+    const char *start = raw;
+    size_t span = len;
+    if (trim) {
+        while (span > 0 && is_rust_ascii_ws((unsigned char)*start)) {
+            start++;
+            span--;
+        }
+        while (span > 0 && is_rust_ascii_ws((unsigned char)start[span - 1]))
+            span--;
+    }
+    memcpy(out, start, span);
+    out[span] = '\0';
+    *out_len = span;
+    return true;
+}
+
 static bool lipc_query_string(struct lipc_api *api, const char *service,
                               const char *property, uint64_t deadline_ms,
                               bool trim, size_t max_len,
@@ -865,26 +929,116 @@ static bool lipc_query_string(struct lipc_api *api, const char *service,
         raw = raw_buf;
     }
 
-    bool ok = len <= max_len && valid_utf8((const unsigned char *)raw, len);
-    if (ok) {
-        const char *start = raw;
-        size_t span = len;
-        if (trim) {
-            while (span > 0 && is_rust_ascii_ws((unsigned char)*start)) {
-                start++;
-                span--;
-            }
-            while (span > 0 && is_rust_ascii_ws((unsigned char)start[span - 1]))
-                span--;
-        }
-        memcpy(out, start, span);
-        out[span] = '\0';
-        *out_len = span;
-    }
+    bool ok = normalize_lipc_string(raw, len, trim, max_len, out, out_len);
 #ifdef AIDOKU_STARTUP_PORTRAIT_TEST
     if (heap_raw) api->free_string(heap_raw);
 #endif
     return ok;
+}
+
+struct lipc_batch_item {
+    const char *service;
+    const char *property;
+    bool trim;
+    bool optional;
+    size_t max_len;
+    uint64_t item_deadline_ms;
+    uint32_t serial;
+    bool done;
+    bool ok;
+    char val[MAX_NATIVE_VALUE_BYTES + 1];
+    size_t val_len;
+};
+
+/* Pipeline up to 4 read-only LIPC queries in one D-Bus socket write and match
+ * replies by serial (handling out-of-order daemon responses and signals). */
+static bool lipc_query_batch(struct lipc_api *api, struct lipc_batch_item *items,
+                             size_t count, uint64_t deadline_ms) {
+    if (count == 0 || count > 4) return false;
+    for (size_t i = 0; i < count; ++i) {
+        items[i].serial = 0;
+        items[i].done = false;
+        items[i].ok = false;
+        items[i].val[0] = '\0';
+        items[i].val_len = 0;
+    }
+#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
+    if (api->dbus_fd < 0) {
+        for (size_t i = 0; i < count; ++i) {
+            uint64_t dl = items[i].item_deadline_ms ? items[i].item_deadline_ms : deadline_ms;
+            items[i].ok = lipc_query_string(api, items[i].service, items[i].property, dl,
+                                            items[i].trim, items[i].max_len,
+                                            items[i].val, &items[i].val_len);
+            items[i].done = true;
+            if (!items[i].ok && !items[i].optional) return false;
+        }
+        return true;
+    }
+#endif
+    if (!deadline_ok(deadline_ms)) return false;
+    unsigned char wire[4096];
+    size_t wire_len = 0;
+    for (size_t i = 0; i < count; ++i) {
+        char member[128];
+        int mn = snprintf(member, sizeof(member), "get%sStr", items[i].property);
+        if (mn <= 0 || (size_t)mn >= sizeof(member)) return false;
+        uint32_t serial = dbus_next_serial(api);
+        struct dbus_msg_buf call;
+        if (!dbus_encode_empty_call(&call, serial, items[i].service, "/default",
+                                    items[i].service, member))
+            return false;
+        if (call.len > sizeof(wire) - wire_len) return false;
+        memcpy(wire + wire_len, call.data, call.len);
+        wire_len += call.len;
+        items[i].serial = serial;
+    }
+    if (!dbus_write_all(api->dbus_fd, wire, wire_len, deadline_ms)) return false;
+
+    for (;;) {
+        size_t pending_req = 0;
+        uint64_t opt_deadline = 0;
+        bool any_pending = false;
+        for (size_t i = 0; i < count; ++i) {
+            if (items[i].done) continue;
+            any_pending = true;
+            if (!items[i].optional) {
+                pending_req++;
+            } else {
+                uint64_t dl = items[i].item_deadline_ms ? items[i].item_deadline_ms : deadline_ms;
+                if (dl > opt_deadline) opt_deadline = dl;
+            }
+        }
+        if (!any_pending) return true;
+
+        uint64_t wait_dl = (pending_req > 0) ? deadline_ms : opt_deadline;
+        if (!deadline_ok(wait_dl)) return (pending_req == 0);
+
+        struct dbus_frame f;
+        if (!dbus_read_frame(api->dbus_fd, wait_dl, &f)) {
+            return (pending_req == 0);
+        }
+        if (f.mtype == 2 || f.mtype == 3) {
+            for (size_t i = 0; i < count; ++i) {
+                if (items[i].done || items[i].serial != f.reply_serial) continue;
+                items[i].done = true;
+                uint64_t item_dl = items[i].item_deadline_ms ? items[i].item_deadline_ms : deadline_ms;
+                char raw_buf[MAX_NATIVE_VALUE_BYTES + 2];
+                size_t raw_len = 0;
+                if (deadline_ok(item_dl) &&
+                    dbus_extract_string_body(&f, true, raw_buf, sizeof(raw_buf), &raw_len) &&
+                    normalize_lipc_string(raw_buf, raw_len, items[i].trim, items[i].max_len,
+                                          items[i].val, &items[i].val_len)) {
+                    items[i].ok = true;
+                }
+                if (!items[i].ok && !items[i].optional) {
+                    free(f.payload);
+                    return false;
+                }
+                break;
+            }
+        }
+        free(f.payload);
+    }
 }
 
 static bool stock_sleep_modules(const char *value, size_t len) {
@@ -918,22 +1072,24 @@ static bool stock_sleep_modules(const char *value, size_t len) {
     return screensaver;
 }
 
-static bool lipc_ensure_active(struct lipc_api *api, uint64_t deadline_ms) {
-    char val[MAX_NATIVE_VALUE_BYTES + 1];
-    size_t len = 0;
-    return lipc_query_string(api, "com.lab126.powerd", "state", deadline_ms,
-                             true, MAX_NATIVE_VALUE_BYTES, val, &len) &&
-           len == 6 && memcmp(val, "active", 6) == 0;
+static bool parse_active_str(const char *val, size_t len) {
+    return len == 6 && memcmp(val, "active", 6) == 0;
 }
 
-static const char *lipc_read_mode(struct lipc_api *api, uint64_t deadline_ms) {
-    char val[MAX_NATIVE_VALUE_BYTES + 1];
-    size_t len = 0;
-    if (!lipc_query_string(api, "com.lab126.winmgr", "epdcMode", deadline_ms,
-                           true, MAX_NATIVE_VALUE_BYTES, val, &len))
-        return NULL;
+static const char *parse_mode_str(const char *val, size_t len) {
     if (len == 2 && memcmp(val, "Y8", 2) == 0) return "Y8";
     if (len == 5 && memcmp(val, "Y8INV", 5) == 0) return "Y8INV";
+    return NULL;
+}
+
+static const char *parse_direction_str(const char *val, size_t len, const char *profile) {
+    if (len != 1) return NULL;
+    if (val[0] == 'U') return "U";
+    if (val[0] == 'D') return "D";
+    if (strcmp(profile, "scribe") == 0) {
+        if (val[0] == 'L') return "U";
+        if (val[0] == 'R') return "D";
+    }
     return NULL;
 }
 
@@ -942,15 +1098,9 @@ static const char *lipc_read_direction(struct lipc_api *api, const char *profile
     char val[MAX_NATIVE_VALUE_BYTES + 1];
     size_t len = 0;
     if (!lipc_query_string(api, "com.lab126.winmgr", "accelerometer", deadline_ms,
-                           true, MAX_NATIVE_VALUE_BYTES, val, &len) || len != 1)
+                           true, MAX_NATIVE_VALUE_BYTES, val, &len))
         return NULL;
-    if (val[0] == 'U') return "U";
-    if (val[0] == 'D') return "D";
-    if (strcmp(profile, "scribe") == 0) {
-        if (val[0] == 'L') return "U";
-        if (val[0] == 'R') return "D";
-    }
-    return NULL;
+    return parse_direction_str(val, len, profile);
 }
 
 /* ---- Read-only framebuffer observation ---- */
@@ -1681,19 +1831,6 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
     }
 
     bool sleep_supported = false;
-    if (observe_sleep) {
-        uint64_t cap_now = monotonic_ms();
-        uint64_t cap_deadline = (cap_now != UINT64_MAX && cap_now + CAPABILITY_TIMEOUT_MS < deadline)
-                                    ? cap_now + CAPABILITY_TIMEOUT_MS
-                                    : deadline;
-        char mod_val[MAX_NATIVE_VALUE_BYTES + 1];
-        size_t mod_len = 0;
-        if (lipc_query_string(&api, "com.lab126.blanket", "load", cap_deadline,
-                              false, MAX_NATIVE_VALUE_BYTES - 1, mod_val, &mod_len)) {
-            sleep_supported = stock_sleep_modules(mod_val, mod_len);
-        }
-    }
-
     const char *mode = NULL;
     const char *direction = NULL;
     struct fb_observation fb_before, fb_after;
@@ -1701,9 +1838,52 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
     bool observed_ok = false;
 
     do {
-        if (!lipc_ensure_active(&api, deadline)) break;
-        mode = lipc_read_mode(&api, deadline);
+        /* Pipeline initial sleep-capability + active-state + epdcMode queries
+         * into one D-Bus socket round-trip before framebuffer sampling. */
+        struct lipc_batch_item pre[3];
+        size_t pre_count = 0;
+        int idx_sleep = -1;
+        if (observe_sleep) {
+            uint64_t cap_now = monotonic_ms();
+            uint64_t cap_deadline = (cap_now != UINT64_MAX && cap_now + CAPABILITY_TIMEOUT_MS < deadline)
+                                        ? cap_now + CAPABILITY_TIMEOUT_MS
+                                        : deadline;
+            idx_sleep = (int)pre_count;
+            pre[pre_count++] = (struct lipc_batch_item){
+                .service = "com.lab126.blanket",
+                .property = "load",
+                .trim = false,
+                .optional = true,
+                .max_len = MAX_NATIVE_VALUE_BYTES - 1,
+                .item_deadline_ms = cap_deadline,
+            };
+        }
+        int idx_active = (int)pre_count;
+        pre[pre_count++] = (struct lipc_batch_item){
+            .service = "com.lab126.powerd",
+            .property = "state",
+            .trim = true,
+            .optional = false,
+            .max_len = MAX_NATIVE_VALUE_BYTES,
+        };
+        int idx_mode = (int)pre_count;
+        pre[pre_count++] = (struct lipc_batch_item){
+            .service = "com.lab126.winmgr",
+            .property = "epdcMode",
+            .trim = true,
+            .optional = false,
+            .max_len = MAX_NATIVE_VALUE_BYTES,
+        };
+        if (!lipc_query_batch(&api, pre, pre_count, deadline)) break;
+        if (idx_sleep >= 0 && pre[idx_sleep].ok) {
+            sleep_supported = stock_sleep_modules(pre[idx_sleep].val, pre[idx_sleep].val_len);
+        }
+        if (!pre[idx_active].ok || !parse_active_str(pre[idx_active].val, pre[idx_active].val_len))
+            break;
+        if (!pre[idx_mode].ok) break;
+        mode = parse_mode_str(pre[idx_mode].val, pre[idx_mode].val_len);
         if (!mode) break;
+
         if (!probe_native_framebuffer(&fb_before)) break;
         if (sensor_async) {
             pthread_mutex_lock(&sensor_state.mu);
@@ -1724,13 +1904,47 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
         }
         if (!probe_native_framebuffer(&fb_after) || !fb_observation_equal(&fb_before, &fb_after))
             break;
+
+        /* Pipeline post-framebuffer re-verification queries in one round-trip. */
+        struct lipc_batch_item post[3];
+        size_t post_count = 0;
+        int idx_rdir = -1;
         if (automatic) {
-            const char *repeated_dir = lipc_read_direction(&api, profile, deadline);
+            idx_rdir = (int)post_count;
+            post[post_count++] = (struct lipc_batch_item){
+                .service = "com.lab126.winmgr",
+                .property = "accelerometer",
+                .trim = true,
+                .optional = false,
+                .max_len = MAX_NATIVE_VALUE_BYTES,
+            };
+        }
+        int idx_rmode = (int)post_count;
+        post[post_count++] = (struct lipc_batch_item){
+            .service = "com.lab126.winmgr",
+            .property = "epdcMode",
+            .trim = true,
+            .optional = false,
+            .max_len = MAX_NATIVE_VALUE_BYTES,
+        };
+        int idx_ractive = (int)post_count;
+        post[post_count++] = (struct lipc_batch_item){
+            .service = "com.lab126.powerd",
+            .property = "state",
+            .trim = true,
+            .optional = false,
+            .max_len = MAX_NATIVE_VALUE_BYTES,
+        };
+        if (!lipc_query_batch(&api, post, post_count, deadline)) break;
+        if (idx_rdir >= 0) {
+            const char *repeated_dir =
+                parse_direction_str(post[idx_rdir].val, post[idx_rdir].val_len, profile);
             if (!repeated_dir || strcmp(repeated_dir, direction) != 0) break;
         }
-        const char *repeated_mode = lipc_read_mode(&api, deadline);
+        const char *repeated_mode =
+            parse_mode_str(post[idx_rmode].val, post[idx_rmode].val_len);
         if (!repeated_mode || strcmp(repeated_mode, mode) != 0) break;
-        if (!lipc_ensure_active(&api, deadline)) break;
+        if (!parse_active_str(post[idx_ractive].val, post[idx_ractive].val_len)) break;
         observed_ok = true;
     } while (0);
 
