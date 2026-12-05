@@ -2,6 +2,8 @@ import { State, Commands, BookItem } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
 import { StartupIcons } from "startup-icons.slint";
+import { KindleToggleRow } from "@kindle-ui/base/index.slint";
+import { KindleCoverCard, KindleEmptyState } from "@kindle-ui/shell/index.slint";
 
 export component BodyText inherits Text {
     font-family: Theme.sans;
@@ -262,36 +264,17 @@ export component ToggleRow inherits Rectangle {
     callback toggled();
     height: State.large-screen ? 60px : 54px;
     background: Theme.paper;
-    accessible-role: switch;
-    accessible-label: root.text;
-    accessible-enabled: root.enabled;
-    accessible-checkable: true;
-    accessible-checked: root.value;
-    BodyText { y: 0px;
-        x: 0px; width: max(0px, parent.width - track.width - 12px); height: parent.height;
-        text: root.text; font-size: Theme.body;
-        color: !root.enabled ? Theme.disabled : Theme.ink;
-    }
-    track := Rectangle {
-        x: parent.width - self.width; y: (parent.height - self.height) / 2;
-        width: State.large-screen ? 56px : 50px; height: State.large-screen ? 32px : 30px;
-        border-width: Theme.control-border;
-        border-color: !root.enabled ? Theme.dotted : Theme.ink;
-        border-radius: Theme.control-radius;
-        background: root.enabled && root.value ? Theme.ink : Theme.paper;
-        Rectangle {
-            width: State.large-screen ? 22px : 21px; height: self.width;
-            x: root.value ? (State.large-screen ? 27px : 22px) : (State.large-screen ? 3.5px : 3px);
-            y: State.large-screen ? 3.5px : 3px;
-            border-radius: 0px;
-            background: !root.enabled ? Theme.disabled : root.value ? Theme.paper : Theme.ink;
-        }
-    }
-    if root.separator: Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.line; }
-    touch := TouchArea { x: 0px; y: 0px;
-        enabled: root.enabled;
 
-        clicked => { root.toggled(); }
+    KindleToggleRow {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        checked: root.value;
+        enabled: root.enabled;
+        separator: root.separator;
+        toggled(_) => { root.toggled(); }
     }
 }
 
@@ -569,53 +552,59 @@ export component Cover inherits Rectangle {
     in property <length> hit-height: root.height;
     callback opened();
     callback held();
-    accessible-role: button;
-    accessible-label: root.book.title;
-    accessible-checkable: root.selection-mode;
-    accessible-checked: root.selected;
-    border-width: 1px;
-    border-color: Theme.ink;
-    border-radius: Theme.control-radius;
-    if root.book.cover.width == 0 && !root.book.cover-pending: TitleText { x: 8px; y: 8px; width: max(0px, parent.width - 16px); height: max(0px, parent.height - 16px); font-size: min(State.large-screen ? 20px : 17px, root.width / 6px * 1px); text: root.book.title; wrap: word-wrap; horizontal-alignment: TextHorizontalAlignment.center; }
-    if root.book.cover.width > 0: Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; source: root.book.cover; image-fit: cover; accessible-role: none; }
-    if root.book.unread > 0 && root.show-badge: Rectangle {
-        x: parent.width - self.width; y: 0px;
-        width: max(24px, count.preferred-width + 10px); height: State.large-screen ? 24px : 22px;
-        background: Theme.ink;
-        count := Text { x: 0px; y: 0px; width: parent.width; height: parent.height; text: root.book.unread; color: Theme.paper; font-family: Theme.numbers; font-size: State.large-screen ? 14px : 12px; font-weight: 700; horizontal-alignment: TextHorizontalAlignment.center; vertical-alignment: TextVerticalAlignment.center; }
+    background: transparent;
+
+    KindleCoverCard {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        cover: root.book.cover;
+        placeholder-title: root.book.cover-pending ? "" : root.book.title;
+        badge: root.book.unread > 0 && root.show-badge ? root.book.unread : "";
+        progress: root.book.progress;
+        show-progress: root.show-progress;
+        selection-mode: root.selection-mode;
+        selected: root.selected;
+        accessible-name: root.book.title;
+        opened => { root.opened(); }
+        held => { root.held(); }
     }
-    if root.book.progress > 0 && root.show-progress: Rectangle { x: 0px; y: parent.height - 6px; width: parent.width * root.book.progress; height: 6px; background: Theme.ink; }
-    if root.selection-mode || root.selected: Rectangle {
-        x: 6px; y: 6px;
-        width: State.large-screen ? 30px : 26px; height: self.width;
-        border-width: Theme.control-border; border-color: Theme.ink; border-radius: Theme.control-radius;
-        background: root.selected ? Theme.ink : Theme.paper;
-        if root.selected: Icon { width: 18px; height: self.width; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; kind: "check"; inverted: true; }
-    }
-    touch := TouchArea {
-        x: 0px; y: 0px; width: parent.width; height: root.hit-height;
+
+    if root.hit-height > root.height: TouchArea {
+        x: 0px;
+        y: root.height;
+        width: parent.width;
+        height: root.hit-height - root.height;
         property <bool> suppress-click: false;
         property <length> press-x;
         property <length> press-y;
         moved => {
             if self.pressed && (abs(self.mouse-x - self.press-x) >= 12px || abs(self.mouse-y - self.press-y) >= 12px) {
-                self.suppress-click = true; hold.running = false;
+                self.suppress-click = true;
+                title-hold.running = false;
             }
         }
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
-                self.press-x = self.mouse-x; self.press-y = self.mouse-y;
-                self.suppress-click = false; hold.running = true;
+                self.press-x = self.mouse-x;
+                self.press-y = self.mouse-y;
+                self.suppress-click = false;
+                title-hold.running = true;
             } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                hold.running = false;
+                title-hold.running = false;
                 if event.kind == PointerEventKind.cancel { self.suppress-click = true; }
             }
         }
         clicked => { if !self.suppress-click { root.opened(); } }
     }
-    hold := Timer {
-        interval: 500ms; running: false;
-        triggered => { self.running = false; if touch.pressed && !touch.suppress-click { touch.suppress-click = true; root.held(); } }
+    title-hold := Timer {
+        interval: 500ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.held();
+        }
     }
 }
 
@@ -627,13 +616,25 @@ export component EmptyState inherits Rectangle {
     in property <bool> primary: true;
     callback clicked();
     property <length> icon-size: root.icon == "" ? 0px : State.large-screen ? 56px : 48px;
-    property <length> title-top: root.icon == "" ? 0px : root.icon-size + 12px;
-    property <length> title-height: root.title == "" ? 0px : 44px;
-    property <length> message-height: root.message == "" ? 0px : 76px;
-    if root.icon != "": Icon { x: (parent.width - self.width) / 2; y: 0px; width: root.icon-size; height: self.width; kind: root.icon; secondary: true; }
-    if root.title != "": TitleText { x: Theme.margin; y: root.title-top; width: parent.width - Theme.margin * 2; height: root.title-height; font-size: State.large-screen ? 26px : 22px; font-weight: 700; text: root.title; horizontal-alignment: center; }
-    if root.message != "": BodyText { x: Theme.margin; y: root.title-top + root.title-height; width: parent.width - Theme.margin * 2; height: root.message-height; text: root.message; wrap: word-wrap; horizontal-alignment: center; color: Theme.secondary; }
-    if root.action != "": ActionButton { x: (parent.width - self.width) / 2; y: root.title-top + root.title-height + root.message-height + 14px; width: self.preferred-width; horizontal-padding: 28px; text: root.action; primary: root.primary; clicked => { root.clicked(); } }
+    if root.icon != "": Icon {
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        width: root.icon-size;
+        height: self.width;
+        kind: root.icon;
+        secondary: true;
+    }
+    KindleEmptyState {
+        x: 0px;
+        y: root.icon == "" ? 0px : root.icon-size + 8px;
+        width: parent.width;
+        height: max(0px, parent.height - self.y);
+        title: root.title;
+        message: root.message;
+        action-label: root.action;
+        primary-action: root.primary;
+        action-clicked => { root.clicked(); }
+    }
 }
 
 export component StatusBar inherits Rectangle {

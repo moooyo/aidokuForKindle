@@ -1387,126 +1387,13 @@ impl Platform {
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
 fn abort_own_outbound_tcp() -> Result<usize> {
-    let descriptors: Vec<i32> = std::fs::read_dir("/proc/self/fd")
-        .context("Inspect this process's network descriptors")?
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .collect();
-    abort_tcp_descriptors(descriptors)
+    kindle_hw::system::abort_own_outbound_tcp()
+        .context("Inspect this process's network descriptors")
 }
 
-#[cfg(all(feature = "kindle", target_os = "linux"))]
+#[cfg(all(test, feature = "kindle", target_os = "linux"))]
 fn abort_tcp_descriptors(descriptors: Vec<i32>) -> Result<usize> {
-    use std::{
-        collections::HashSet,
-        mem,
-        os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    };
-
-    fn integer(fd: i32, option: i32) -> Option<i32> {
-        let mut value = 0i32;
-        let mut length = mem::size_of::<i32>() as libc::socklen_t;
-        // SAFETY: getsockopt writes this correctly sized integer buffer only.
-        let result = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                option,
-                &mut value as *mut _ as *mut libc::c_void,
-                &mut length,
-            )
-        };
-        (result == 0).then_some(value)
-    }
-
-    fn endpoint(fd: i32, peer: bool) -> Option<(i32, u16)> {
-        // SAFETY: zero is a valid initial sockaddr_storage representation.
-        let mut address: libc::sockaddr_storage = unsafe { mem::zeroed() };
-        let mut length = mem::size_of_val(&address) as libc::socklen_t;
-        let pointer = &mut address as *mut _ as *mut libc::sockaddr;
-        // SAFETY: both calls receive the allocated sockaddr_storage buffer and
-        // its true capacity; they retain neither pointer.
-        let result = unsafe {
-            if peer {
-                libc::getpeername(fd, pointer, &mut length)
-            } else {
-                libc::getsockname(fd, pointer, &mut length)
-            }
-        };
-        if result != 0 {
-            return None;
-        }
-        match i32::from(address.ss_family) {
-            libc::AF_INET if length as usize >= mem::size_of::<libc::sockaddr_in>() => {
-                // SAFETY: the family, length, and storage alignment match sockaddr_in.
-                let value = unsafe { &*(&address as *const _ as *const libc::sockaddr_in) };
-                Some((libc::AF_INET, u16::from_be(value.sin_port)))
-            }
-            libc::AF_INET6 if length as usize >= mem::size_of::<libc::sockaddr_in6>() => {
-                // SAFETY: the family, length, and storage alignment match sockaddr_in6.
-                let value = unsafe { &*(&address as *const _ as *const libc::sockaddr_in6) };
-                Some((libc::AF_INET6, u16::from_be(value.sin6_port)))
-            }
-            _ => None,
-        }
-    }
-
-    // Snapshot the descriptor numbers first so our own temporary duplicates
-    // cannot be rediscovered by a live /proc iterator.
-    let mut sockets = Vec::new();
-    let mut identities = HashSet::new();
-    for descriptor in descriptors {
-        // SAFETY: fcntl duplicates a live descriptor or returns an error. The
-        // duplicate pins the underlying socket even if another thread closes
-        // or reuses its original fd before inspection/shutdown completes.
-        let duplicate = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 0) };
-        if duplicate < 0 {
-            continue;
-        }
-        // SAFETY: a successful F_DUPFD_CLOEXEC returned a newly owned fd.
-        let duplicate = unsafe { OwnedFd::from_raw_fd(duplicate) };
-        let fd = duplicate.as_raw_fd();
-        if integer(fd, libc::SO_TYPE) != Some(libc::SOCK_STREAM)
-            || integer(fd, libc::SO_PROTOCOL) != Some(libc::IPPROTO_TCP)
-        {
-            continue;
-        }
-        // A closed original (including /proc's own directory fd) may have been
-        // reused by one of our duplicates. Pin and count each socket only once.
-        let mut information = mem::MaybeUninit::<libc::stat>::uninit();
-        // SAFETY: fstat fills the provided stat object and retains no pointer.
-        if unsafe { libc::fstat(fd, information.as_mut_ptr()) } != 0 {
-            continue;
-        }
-        // SAFETY: successful fstat initialized all fields.
-        let information = unsafe { information.assume_init() };
-        if !identities.insert((information.st_dev as u64, information.st_ino as u64)) {
-            continue;
-        }
-        let Some(local) = endpoint(fd, false) else {
-            continue;
-        };
-        let Some(listening) = integer(fd, libc::SO_ACCEPTCONN) else {
-            continue;
-        };
-        sockets.push((duplicate, local, listening != 0));
-    }
-    let listeners: HashSet<_> = sockets
-        .iter()
-        .filter(|(_, _, listening)| *listening)
-        .map(|(_, local, _)| *local)
-        .collect();
-    let mut aborted = 0;
-    for (socket, local, listening) in &sockets {
-        if *listening || listeners.contains(local) || endpoint(socket.as_raw_fd(), true).is_none() {
-            continue;
-        }
-        // SAFETY: this is our stable duplicate of a verified established TCP
-        // socket, never a listener, UDS, accepted local service, or another pid.
-        if unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) } == 0 {
-            aborted += 1;
-        }
-    }
-    Ok(aborted)
+    kindle_hw::system::abort_tcp_descriptors(descriptors).map_err(Into::into)
 }
 
 /// A background-safe observation with no keep-awake or display side effects.
@@ -1790,93 +1677,15 @@ fn bounded_device_command(
     timeout: Duration,
     cancelled: impl Fn() -> bool,
 ) -> Result<String> {
-    use std::os::fd::AsRawFd;
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(program)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("Start {program}"))?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .context("The device query has no output pipe")?;
-    let descriptor = stdout.as_raw_fd();
-    // SAFETY: this is our owned pipe. Nonblocking reads keep inherited writer
-    // descriptors from extending the device-service deadline after child exit.
-    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-    {
-        let error = std::io::Error::last_os_error();
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error).context("Configure the device query output pipe");
-    }
-    let deadline = Instant::now() + timeout;
-    let mut output = Vec::new();
-    loop {
-        if let Err(error) =
-            read_available_device_output(&mut stdout, &mut output, program, deadline, &cancelled)
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
+    match kindle_hw::system::bounded_command(program, arguments, timeout, cancelled) {
+        Ok(out) => Ok(out.trim().to_owned()),
+        Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+            bail!("{program} exceeded its device-service deadline")
         }
-        let status = match child.try_wait() {
-            Ok(status) => status,
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error).with_context(|| format!("Wait for {program}"));
-            }
-        };
-        if let Some(status) = status {
-            // The final bytes may have arrived between the first read and
-            // waitpid. Read only what is ready; never await a descendant's EOF.
-            read_available_device_output(&mut stdout, &mut output, program, deadline, &cancelled)?;
-            if !status.success() {
-                bail!("{program} failed with {status}");
-            }
-            return Ok(String::from_utf8_lossy(&output).trim().to_owned());
+        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {
+            bail!("{program} was cancelled before its device-service query completed")
         }
-        std::thread::sleep(
-            deadline
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(5)),
-        );
-    }
-}
-
-#[cfg(any(all(test, unix), all(feature = "kindle", target_os = "linux")))]
-fn read_available_device_output(
-    reader: &mut impl std::io::Read,
-    output: &mut Vec<u8>,
-    program: &str,
-    deadline: Instant,
-    cancelled: &impl Fn() -> bool,
-) -> Result<()> {
-    let mut buffer = [0; 1_024];
-    loop {
-        if cancelled() {
-            bail!("{program} was cancelled before its device-service query completed");
-        }
-        if Instant::now() >= deadline {
-            bail!("{program} exceeded its device-service deadline");
-        }
-        match reader.read(&mut buffer) {
-            Ok(0) => return Ok(()),
-            Ok(count) => {
-                if output.len() + count > 65_536 {
-                    bail!("{program} returned too much device-service output");
-                }
-                output.extend_from_slice(&buffer[..count]);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error).with_context(|| format!("Read {program} output")),
-        }
+        Err(err) => Err(err).with_context(|| format!("Run {program}")),
     }
 }
 
@@ -1965,33 +1774,12 @@ fn native_time() -> String {
 #[cfg(any(test, all(feature = "kindle", target_os = "linux")))]
 #[cfg(unix)]
 fn format_unix_local_hhmm() -> Option<String> {
-    let mut now = 0;
-    // SAFETY: passing a valid stack pointer to time(2).
-    if unsafe { libc::time(&mut now) } == -1 {
-        return None;
-    }
-    let mut tm = std::mem::MaybeUninit::<libc::tm>::zeroed();
-    // SAFETY: `now` is initialized and `tm` points to valid stack storage.
-    let ptr = unsafe { libc::localtime_r(&now, tm.as_mut_ptr()) };
-    if ptr.is_null() {
-        return None;
-    }
-    // SAFETY: localtime_r returned non-null, initializing `tm`.
-    let tm = unsafe { tm.assume_init() };
-    Some(format!("{:02}:{:02}", tm.tm_hour.clamp(0, 23), tm.tm_min.clamp(0, 59)))
+    kindle_hw::system::format_local_hhmm()
 }
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
 fn native_free_bytes() -> u64 {
-    let mut filesystem = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: the C string is terminated and statvfs writes only to this buffer.
-    if unsafe { libc::statvfs(c"/mnt/us".as_ptr(), filesystem.as_mut_ptr()) } == 0 {
-        // SAFETY: successful statvfs initialized the complete structure.
-        let filesystem = unsafe { filesystem.assume_init() };
-        filesystem.f_bavail as u64 * filesystem.f_frsize as u64
-    } else {
-        0
-    }
+    kindle_hw::system::filesystem_free_bytes(std::path::Path::new("/mnt/us"))
 }
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
@@ -2194,26 +1982,19 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg(unix)]
     #[test]
     fn ready_device_output_does_not_wait_for_an_inherited_writer_to_close() {
-        use std::io::Write;
-        use std::os::unix::net::UnixStream;
-
-        let (mut reader, mut writer) = UnixStream::pair().unwrap();
-        reader.set_nonblocking(true).unwrap();
-        writer.write_all(b"active").unwrap();
-        let mut output = Vec::new();
-        read_available_device_output(
-            &mut reader,
-            &mut output,
-            "query-fixture",
-            Instant::now() + Duration::from_secs(1),
-            &|| false,
+        let started = Instant::now();
+        let output = bounded_device_command(
+            "sh",
+            &["-c", "(sleep 5) & printf active"],
+            Duration::from_millis(700),
+            || false,
         )
         .unwrap();
-        assert_eq!(output, b"active");
-        // The writer intentionally remains alive through this assertion.
-        writer.write_all(b"!").unwrap();
+        assert_eq!(output, "active");
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 
     #[cfg(unix)]
