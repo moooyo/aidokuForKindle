@@ -12,7 +12,7 @@ firmware, manga content, or trademarks.
 - Package: `slint-backend-kindle` 0.7.1.
 - Copyright: 2026 Sverre Johann Bjørke, as written in the retained upstream text.
 - Terms: MIT OR Apache-2.0; complete texts are retained in
-  `vendor/slint-backend-kindle/LICENSE-MIT` and `LICENSE-APACHE`.
+  `third_party/kindle-dev-kit/crates/slint-backend-kindle/LICENSE-MIT` and `LICENSE-APACHE`.
 - Adoption: copied from the user's sibling WeRead checkout with its existing
   patches. `UPSTREAM_REVISION`, `PATCHES.md`, and `AIDOKU_PROVENANCE.md` retain
   upstream identity and the two projects' adoption history.

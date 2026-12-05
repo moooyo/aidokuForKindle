@@ -2,13 +2,13 @@
 
 #![allow(dead_code)]
 
-#[path = "../../vendor/slint-backend-kindle/src/gray_target.rs"]
+#[path = "../../third_party/kindle-dev-kit/crates/slint-backend-kindle/src/gray_target.rs"]
 mod gray_target;
-#[path = "../../vendor/slint-backend-kindle/src/refresh.rs"]
+#[path = "../../third_party/kindle-dev-kit/crates/slint-backend-kindle/src/refresh.rs"]
 mod refresh;
-#[path = "../../vendor/slint-backend-kindle/src/render_control.rs"]
+#[path = "../../third_party/kindle-dev-kit/crates/slint-backend-kindle/src/render_control.rs"]
 mod render_control;
-#[path = "../../vendor/slint-backend-kindle/src/wakeup.rs"]
+#[path = "../../third_party/kindle-dev-kit/crates/slint-backend-kindle/src/wakeup.rs"]
 mod wakeup;
 
 use std::alloc::{GlobalAlloc, Layout, System};

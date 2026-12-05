@@ -66,7 +66,7 @@ def expected_inputs(root: Path) -> dict[str, Path]:
         "extensions/aidoku/set-profile.sh": root / "packaging/kual/set-profile.sh",
     }
     groups = {
-        "backend": ("vendor/slint-backend-kindle", ("LICENSE-MIT", "LICENSE-APACHE", "UPSTREAM_REVISION", "PATCHES.md", "AIDOKU_PROVENANCE.md")),
+        "backend": ("third_party/kindle-dev-kit/crates/slint-backend-kindle", ("LICENSE-MIT", "LICENSE-APACHE", "UPSTREAM_REVISION", "PATCHES.md", "AIDOKU_PROVENANCE.md")),
         "kindle-dev-kit": ("third_party/kindle-dev-kit", ("LICENSE", "THIRD_PARTY_NOTICES.md")),
         "image-triangle": ("vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
         "libjpeg-turbo": ("vendor/libjpeg-turbo-3.1.0", ("LICENSE.md", "README.ijg", "AIDOKU_PROVENANCE.md")),

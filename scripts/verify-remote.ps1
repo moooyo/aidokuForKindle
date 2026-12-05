@@ -45,7 +45,7 @@ $AidokuRemoteCommands = @(
     'cargo fmt --all -- --check',
     'cargo test --locked --all-targets',
     'cargo test --locked --lib --features kindle platform::',
-    'cargo test --locked --manifest-path vendor/slint-backend-kindle/Cargo.toml --lib',
+    'cargo test --manifest-path third_party/kindle-dev-kit/crates/slint-backend-kindle/Cargo.toml --lib',
     'python3 packaging/tests/launcher_test.py',
     'cargo build --locked',
     'sh -n packaging/kindle/launch.sh',

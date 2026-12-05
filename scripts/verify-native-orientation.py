@@ -127,7 +127,7 @@ class RotatedPointer:
         timing = {
             "logical_target": [logical_x, logical_y], "physical_target": [x, y],
             "physical_size": [self.width, self.height], "application_rotation_degrees": 270,
-            "mapping_source": "vendor/slint-backend-kindle/src/touch.rs::panel_to_logical_position",
+            "mapping_source": "third_party/kindle-dev-kit/crates/slint-backend-kindle/src/touch.rs::panel_to_logical_position",
             "renderer_launch_offset_added_to_touch": False,
             "requested_hold_seconds": 0.01,
             "hold_lower_seconds": up["host_sent_monotonic"] - down["host_completed_monotonic"],
@@ -166,8 +166,8 @@ class OrientationVerifier(base.SleepVerifier):
         for relative in (
             "src/app/actions.rs", "src/app/orientation.rs", "src/app/diagnostics.rs",
             "src/main.rs", "src/platform.rs", "ui/reader.slint",
-            "vendor/slint-backend-kindle/src/platform.rs",
-            "vendor/slint-backend-kindle/src/touch.rs",
+            "third_party/kindle-dev-kit/crates/slint-backend-kindle/src/platform.rs",
+            "third_party/kindle-dev-kit/crates/slint-backend-kindle/src/touch.rs",
         ):
             self.contract_sources[relative] = base.digest((self.repository / relative).read_bytes())
         (self.output / "inputs" / "verify-native-orientation.py").write_bytes(Path(__file__).read_bytes())

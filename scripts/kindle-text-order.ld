@@ -13,6 +13,7 @@ SECTIONS {
   .text.startup_hot : {
     *(.text.*_6aidoku*)
     *(.text.*_20slint_backend_kindle*)
+    *(.text.*_9kindle_hw*)
     *(.text.*_16kindle_hot_pages*)
     *(.text.*_25i_slint_renderer_software*)
     *(.text.*_12i_slint_core*)

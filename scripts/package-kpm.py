@@ -62,7 +62,7 @@ def production_inputs(root: Path, application: Path) -> dict[str, Path]:
         "aidoku/THIRD_PARTY_NOTICES.md": root / "THIRD_PARTY_NOTICES.md",
     }
     groups = {
-        "backend": ("vendor/slint-backend-kindle", ("LICENSE-MIT", "LICENSE-APACHE", "UPSTREAM_REVISION", "PATCHES.md", "AIDOKU_PROVENANCE.md")),
+        "backend": ("third_party/kindle-dev-kit/crates/slint-backend-kindle", ("LICENSE-MIT", "LICENSE-APACHE", "UPSTREAM_REVISION", "PATCHES.md", "AIDOKU_PROVENANCE.md")),
         "image-triangle": ("vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
         "pinyin": ("assets/pinyin", ("LICENSE-AOSP.txt", "README.md")),
         "sources": ("src/sources", ("aidoku-rs.LICENSE", "README.md")),

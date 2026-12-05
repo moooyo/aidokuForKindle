@@ -47,7 +47,7 @@ wasmi = "0.46"
 zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-slint-backend-kindle = { path = "vendor/slint-backend-kindle", optional = true }
+slint-backend-kindle = { path = "third_party/kindle-dev-kit/crates/slint-backend-kindle", optional = true }
 
 [build-dependencies]
 cc = "1"
