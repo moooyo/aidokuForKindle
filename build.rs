@@ -380,10 +380,13 @@ fn main() {
         && env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "arm")
     {
         println!("cargo:rerun-if-changed=src/imaging/cover_neon.c");
+        println!("cargo:rerun-if-changed=third_party/kindle-dev-kit/c/imaging_neon/kindle_imaging_neon.c");
+        println!("cargo:rerun-if-changed=third_party/kindle-dev-kit/c/imaging_neon/kindle_imaging_neon.h");
         // Only this object may use NEON. Rust dispatches after checking AT_HWCAP.
         let mut cover_kernels = cc::Build::new();
         cover_kernels
             .file("src/imaging/cover_neon.c")
+            .file("third_party/kindle-dev-kit/c/imaging_neon/kindle_imaging_neon.c")
             .std("c11")
             .opt_level(3)
             .flag("-mfpu=neon")

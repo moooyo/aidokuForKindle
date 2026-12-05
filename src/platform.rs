@@ -130,15 +130,19 @@ pub enum DeviceProfile {
 }
 
 impl DeviceProfile {
-    pub const fn id(self) -> &'static str {
+    pub const fn to_kit(self) -> kindle_hw::profile::DeviceProfile {
         match self {
-            Self::Pw5 => "pw5",
-            Self::Pw6 => "pw6",
-            Self::Scribe => "scribe",
-            Self::Scribe2 => "scribe2",
-            Self::Scribe3 => "scribe3",
-            Self::Scribe3NoFrontlight => "scribe3-nofrontlight",
+            Self::Pw5 => kindle_hw::profile::DeviceProfile::Paperwhite5,
+            Self::Pw6 => kindle_hw::profile::DeviceProfile::Paperwhite6,
+            Self::Scribe => kindle_hw::profile::DeviceProfile::Scribe,
+            Self::Scribe2 => kindle_hw::profile::DeviceProfile::Scribe2,
+            Self::Scribe3 => kindle_hw::profile::DeviceProfile::Scribe3,
+            Self::Scribe3NoFrontlight => kindle_hw::profile::DeviceProfile::Scribe3NoFrontlight,
         }
+    }
+
+    pub const fn id(self) -> &'static str {
+        self.to_kit().id()
     }
 
     pub const fn name(self) -> &'static str {
@@ -153,17 +157,7 @@ impl DeviceProfile {
     }
 
     pub const fn logical_size(self, landscape: bool) -> (u32, u32) {
-        let portrait = match self {
-            Self::Pw5 => (618, 824),
-            Self::Pw6 => (632, 840),
-            Self::Scribe | Self::Scribe2 => (930, 1240),
-            Self::Scribe3 | Self::Scribe3NoFrontlight => (990, 1320),
-        };
-        if landscape {
-            (portrait.1, portrait.0)
-        } else {
-            portrait
-        }
+        self.to_kit().logical_size(landscape)
     }
 
     pub const fn native_size(self) -> (u32, u32) {
@@ -172,19 +166,19 @@ impl DeviceProfile {
     }
 
     pub const fn is_scribe(self) -> bool {
-        !matches!(self, Self::Pw5 | Self::Pw6)
+        self.to_kit().is_scribe()
     }
 
     pub const fn has_frontlight(self) -> bool {
-        !matches!(self, Self::Scribe3NoFrontlight)
+        self.to_kit().has_frontlight()
     }
 
     pub const fn has_warmth(self) -> bool {
-        self.has_frontlight()
+        self.to_kit().has_warmth()
     }
 
     pub const fn has_orientation(self) -> bool {
-        self.is_scribe()
+        self.to_kit().has_orientation()
     }
 }
 
