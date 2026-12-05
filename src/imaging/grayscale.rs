@@ -52,44 +52,24 @@ pub(super) fn into_reader_grayscale(image: DynamicImage) -> Result<GrayImage> {
 }
 
 fn reader_rgb8_pixels(src: &[u8], length: usize) -> Result<Vec<u8>> {
-    let mut output = vec![0_u8; length];
-    for (src_chunk, dst_chunk) in src.chunks_exact(3 * 4096).zip(output.chunks_exact_mut(4096)) {
-        super::check_decode_cancelled()?;
-        reader_rgb8_row(dst_chunk, src_chunk);
-    }
-    let done = (length / 4096) * 4096;
-    if done < length {
-        super::check_decode_cancelled()?;
-        reader_rgb8_row(&mut output[done..], &src[3 * done..]);
-    }
-    Ok(output)
+    kindle_imaging::rgb8_to_gray_with_cancel(src, length, super::check_decode_cancelled).map_err(
+        |err| match err {
+            Ok(img_err) => anyhow::anyhow!(img_err),
+            Err(cancel_err) => cancel_err,
+        },
+    )
 }
 
 pub(super) fn reader_rgb8_row(dst: &mut [u8], src: &[u8]) {
-    for (pixel, out) in src.chunks_exact(3).zip(dst.iter_mut()) {
-        *out = ((54 * u32::from(pixel[0])
-            + 183 * u32::from(pixel[1])
-            + 19 * u32::from(pixel[2])
-            + 128)
-            >> 8) as u8;
-    }
+    kindle_imaging::rgb8_row_to_gray(dst, src);
 }
 
 pub(super) fn reader_luma_a8_row(dst: &mut [u8], src: &[u8]) {
-    for (pixel, out) in src.chunks_exact(2).zip(dst.iter_mut()) {
-        *out = composite_on_white(pixel[0], pixel[1]);
-    }
+    kindle_imaging::luma_a8_row_to_gray(dst, src);
 }
 
 pub(super) fn reader_rgba8_row(dst: &mut [u8], src: &[u8]) {
-    for (pixel, out) in src.chunks_exact(4).zip(dst.iter_mut()) {
-        let luma = ((54 * u32::from(pixel[0])
-            + 183 * u32::from(pixel[1])
-            + 19 * u32::from(pixel[2])
-            + 128)
-            >> 8) as u8;
-        *out = composite_on_white(luma, pixel[3]);
-    }
+    kindle_imaging::rgba8_row_to_gray(dst, src);
 }
 
 fn reader_gray_pixels(pixels: impl Iterator<Item = [u8; 4]>, length: usize) -> Result<Vec<u8>> {
@@ -98,10 +78,10 @@ fn reader_gray_pixels(pixels: impl Iterator<Item = [u8; 4]>, length: usize) -> R
         if index % 256 == 0 {
             super::check_decode_cancelled()?;
         }
-        let luma =
-            (54 * u32::from(pixel[0]) + 183 * u32::from(pixel[1]) + 19 * u32::from(pixel[2]) + 128)
-                / 256;
-        output.push(composite_on_white(luma as u8, pixel[3]));
+        output.push(composite_on_white(
+            kindle_imaging::rgb_to_luma(pixel[0], pixel[1], pixel[2]),
+            pixel[3],
+        ));
     }
     Ok(output)
 }
@@ -144,8 +124,7 @@ pub(super) fn into_grayscale(image: DynamicImage) -> GrayImage {
 }
 
 fn composite_on_white(value: u8, alpha: u8) -> u8 {
-    let (value, alpha) = (u32::from(value), u32::from(alpha));
-    ((value * alpha + 255 * (255 - alpha) + 127) / 255) as u8
+    kindle_imaging::composite_on_white(value, alpha)
 }
 
 #[cfg(test)]

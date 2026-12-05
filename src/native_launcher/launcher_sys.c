@@ -1,6 +1,7 @@
 /* System, process, cache, bounded native-read, and display helpers for aidoku-launcher. */
 #include "launcher_internal.h"
 #include "../../third_party/kindle-dev-kit/c/hot_pages/kindle_hot_pages.h"
+#include "../../third_party/kindle-dev-kit/c/launcher/kindle_launcher.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -20,96 +21,15 @@
 #include <time.h>
 #include <unistd.h>
 
-uint64_t monotonic_ms(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
-}
-
-void sleep_us(unsigned us) {
-    struct timespec ts = {
-        .tv_sec = (time_t)(us / 1000000U),
-        .tv_nsec = (long)((us % 1000000U) * 1000U),
-    };
-    while (nanosleep(&ts, &ts) < 0 && errno == EINTR) {}
-}
-
-void sleep_ms(unsigned ms) {
-    sleep_us(ms * 1000U);
-}
-
-bool parse_u64_strict(const char *s, size_t len, uint64_t *out) {
-    if (!s || len == 0 || len > 20) return false;
-    if (len > 1 && s[0] == '0') return false;
-    uint64_t v = 0;
-    for (size_t i = 0; i < len; ++i) {
-        if (s[i] < '0' || s[i] > '9') return false;
-        uint64_t d = (uint64_t)(s[i] - '0');
-        if (v > (UINT64_MAX - d) / 10ULL) return false;
-        v = v * 10ULL + d;
-    }
-    *out = v;
-    return true;
-}
-
-bool parse_pid_strict(const char *s, pid_t *out) {
-    if (!s) return false;
-    uint64_t v = 0;
-    if (!parse_u64_strict(s, strlen(s), &v) || v <= 1 || v > (uint64_t)INT_MAX) return false;
-    *out = (pid_t)v;
-    return true;
-}
-
-bool write_all_fd(int fd, const void *buf, size_t len) {
-    const unsigned char *p = (const unsigned char *)buf;
-    while (len > 0) {
-        ssize_t n = write(fd, p, len);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        p += (size_t)n;
-        len -= (size_t)n;
-    }
-    return true;
-}
-
-bool read_all_bounded(int fd, char *buf, size_t cap, size_t *out_len) {
-    size_t total = 0;
-    while (total < cap) {
-        ssize_t n = read(fd, buf + total, cap - total);
-        if (n < 0 && errno == EINTR) continue;
-        if (n < 0) return false;
-        if (n == 0) break;
-        total += (size_t)n;
-    }
-    *out_len = total;
-    return true;
-}
-
-bool mkdir_p(const char *path, mode_t mode) {
-    char tmp[PATH_MAX];
-    size_t len = strlen(path);
-    if (len == 0 || len >= sizeof(tmp)) return false;
-    memcpy(tmp, path, len + 1);
-    for (char *p = tmp + 1; *p; ++p) {
-        if (*p == '/') {
-            *p = '\0';
-            if (mkdir(tmp, mode) != 0 && errno != EEXIST) return false;
-            *p = '/';
-        }
-    }
-    if (mkdir(tmp, mode) != 0 && errno != EEXIST) return false;
-    return true;
-}
-
-bool join_path(char out[PATH_MAX], const char *base, const char *leaf) {
-    size_t blen = strlen(base);
-    size_t llen = strlen(leaf);
-    if (blen == 0 || blen + 1 + llen >= PATH_MAX) return false;
-    memcpy(out, base, blen);
-    out[blen] = '/';
-    memcpy(out + blen + 1, leaf, llen + 1);
-    return true;
-}
+uint64_t monotonic_ms(void) { return kindle_monotonic_ms(); }
+void sleep_us(unsigned us) { kindle_sleep_us(us); }
+void sleep_ms(unsigned ms) { kindle_sleep_ms(ms); }
+bool parse_u64_strict(const char *s, size_t len, uint64_t *out) { return kindle_parse_u64_strict(s, len, out); }
+bool parse_pid_strict(const char *s, pid_t *out) { return kindle_parse_pid_strict(s, out); }
+bool write_all_fd(int fd, const void *buf, size_t len) { return kindle_write_all_fd(fd, buf, len); }
+bool read_all_bounded(int fd, char *buf, size_t cap, size_t *out_len) { return kindle_read_all_bounded(fd, buf, cap, out_len); }
+bool mkdir_p(const char *path, mode_t mode) { return kindle_mkdir_p(path, mode); }
+bool join_path(char out[PATH_MAX], const char *base, const char *leaf) { return kindle_join_path(out, base, leaf); }
 
 /* Prefer Kindle's underlying kernel VFAT mount (/mnt/base-us) for read-only
  * startup probes under /mnt/us so cold launches avoid waking the user-space

@@ -18,7 +18,22 @@ struct HorizontalSample {
 
 /// Resize inside the caller's existing decode permit and cancellation scope.
 pub(super) fn resize_gray(source: &GrayImage, width: u32, height: u32) -> Result<GrayImage> {
-    resize_with_kernels(source, width, height, None)
+    let (source_width, source_height) = source.dimensions();
+    let pixels = kindle_imaging::resize_gray_with_cancel(
+        source.as_raw(),
+        source_width,
+        source_height,
+        width,
+        height,
+        kindle_imaging::ResizeFilter::Lanczos3,
+        check_decode_cancelled,
+    )
+    .map_err(|err| match err {
+        Ok(img_err) => anyhow::anyhow!(img_err),
+        Err(cancel_err) => cancel_err,
+    })?;
+    GrayImage::from_raw(width, height, pixels)
+        .ok_or_else(|| anyhow::anyhow!("Resized grayscale dimensions mismatch"))
 }
 
 pub(super) fn resize_with_kernels(
@@ -27,6 +42,9 @@ pub(super) fn resize_with_kernels(
     height: u32,
     kernels: Option<super::cover_kernels::Kernels>,
 ) -> Result<GrayImage> {
+    if kernels.is_none() {
+        return resize_gray(source, width, height);
+    }
     check_decode_cancelled()?;
     let (source_width, source_height) = source.dimensions();
     if source_width == 0 || source_height == 0 || width == 0 || height == 0 {

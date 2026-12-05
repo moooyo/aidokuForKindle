@@ -10,50 +10,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+pub(crate) use kindle_hw::powerd::CoverRequest;
 
-const MAX_RECORD_BYTES: usize = 512;
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct CoverRequest {
-    pub generation: u64,
-    pub pid: u32,
-    pub nonce: String,
-    pub epoch: u64,
-    pub sequence: u64,
-}
-
-impl CoverRequest {
-    pub(crate) fn parse(raw: &str) -> Option<Self> {
-        let record = single_record(raw)?;
-        let fields = record.split(' ').collect::<Vec<_>>();
-        if fields.len() != 6
-            || fields[5] != "suspend"
-            || fields[2].len() != 32
-            || !fields[2].bytes().all(|byte| byte.is_ascii_hexdigit())
-            || [0, 1, 3, 4].iter().any(|index| {
-                fields[*index].is_empty()
-                    || !fields[*index].bytes().all(|byte| byte.is_ascii_digit())
-            })
-        {
-            return None;
-        }
-        let request = Self {
-            generation: fields[0].parse().ok().filter(|value| *value > 0)?,
-            pid: fields[1].parse().ok().filter(|value| *value > 1)?,
-            nonce: fields[2].to_owned(),
-            epoch: fields[3].parse().ok().filter(|value| *value > 0)?,
-            sequence: fields[4].parse().ok().filter(|value| *value > 0)?,
-        };
-        (request.line() == raw).then_some(request)
-    }
-
-    pub(crate) fn line(&self) -> String {
-        format!(
-            "{} {} {} {} {} suspend\n",
-            self.generation, self.pid, self.nonce, self.epoch, self.sequence
-        )
-    }
-}
+const MAX_RECORD_BYTES: usize = kindle_hw::powerd::MAX_RECORD_BYTES;
 
 fn single_record(value: &str) -> Option<&str> {
     let record = value.strip_suffix('\n')?;

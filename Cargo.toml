@@ -31,6 +31,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 kindle-fonts = { path = "third_party/kindle-dev-kit/crates/kindle-fonts" }
 kindle-hot-pages = { path = "third_party/kindle-dev-kit/crates/kindle-hot-pages" }
 kindle-hw = { path = "third_party/kindle-dev-kit/crates/kindle-hw" }
+kindle-imaging = { path = "third_party/kindle-dev-kit/crates/kindle-imaging" }
 kindle-ime = { path = "third_party/kindle-dev-kit/crates/kindle-ime" }
 libc = "0.2"
 postcard = { version = "1.1", features = ["alloc", "use-std"] }
@@ -55,6 +56,7 @@ slint-backend-kindle = { path = "third_party/kindle-dev-kit/crates/slint-backend
 [build-dependencies]
 cc = "1"
 flate2 = "1"
+kindle-fonts = { path = "third_party/kindle-dev-kit/crates/kindle-fonts" }
 resvg = { version = "0.47", default-features = false }
 serde_json = "1"
 slint-build = "=1.17.1"
@@ -108,6 +110,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.kindle-imaging]
 opt-level = 3
 
 [profile.release.package.png]

@@ -211,108 +211,6 @@ fn prepare_startup_icons(output: &std::path::Path) {
     }
 }
 
-fn read_be_u16(data: &[u8], offset: usize) -> u16 {
-    u16::from_be_bytes([data[offset], data[offset + 1]])
-}
-
-fn read_be_u32(data: &[u8], offset: usize) -> u32 {
-    u32::from_be_bytes([
-        data[offset],
-        data[offset + 1],
-        data[offset + 2],
-        data[offset + 3],
-    ])
-}
-
-/// Extract sorted, merged inclusive Unicode codepoint ranges from an OpenType
-/// font's Unicode `cmap` subtable (format 4 or format 12).
-fn extract_otf_cmap_ranges(data: &[u8]) -> Vec<(u32, u32)> {
-    let num_tables = read_be_u16(data, 4) as usize;
-    let mut cmap_off = None;
-    for i in 0..num_tables {
-        let rec = 12 + i * 16;
-        if &data[rec..rec + 4] == b"cmap" {
-            cmap_off = Some(read_be_u32(data, rec + 8) as usize);
-            break;
-        }
-    }
-    let cmap = cmap_off.expect("Bundled font must contain a cmap table");
-    let num_subtables = read_be_u16(data, cmap + 2) as usize;
-    let mut best_f12 = None;
-    let mut best_f4 = None;
-    for i in 0..num_subtables {
-        let rec = cmap + 4 + i * 8;
-        let platform = read_be_u16(data, rec);
-        let encoding = read_be_u16(data, rec + 2);
-        let sub_off = cmap + read_be_u32(data, rec + 4) as usize;
-        let fmt = read_be_u16(data, sub_off);
-        if fmt == 12 && (platform == 0 || (platform == 3 && encoding == 10)) {
-            best_f12 = Some(sub_off);
-        } else if fmt == 4 && ((platform == 0 && encoding == 3) || (platform == 3 && encoding == 1))
-        {
-            best_f4 = Some(sub_off);
-        }
-    }
-    let mut raw: Vec<(u32, u32)> = Vec::new();
-    if let Some(sub) = best_f12 {
-        let num_groups = read_be_u32(data, sub + 12) as usize;
-        for i in 0..num_groups {
-            let g = sub + 16 + i * 12;
-            let start = read_be_u32(data, g);
-            let end = read_be_u32(data, g + 4);
-            if start <= end {
-                raw.push((start, end));
-            }
-        }
-    } else if let Some(sub) = best_f4 {
-        let seg_count = (read_be_u16(data, sub + 6) / 2) as usize;
-        let end_off = sub + 14;
-        let start_off = end_off + seg_count * 2 + 2;
-        let delta_off = start_off + seg_count * 2;
-        let range_off = delta_off + seg_count * 2;
-        for i in 0..seg_count {
-            let start = read_be_u16(data, start_off + i * 2);
-            let end = read_be_u16(data, end_off + i * 2);
-            if start == 0xFFFF && end == 0xFFFF {
-                continue;
-            }
-            let delta = read_be_u16(data, delta_off + i * 2);
-            let ro = read_be_u16(data, range_off + i * 2);
-            if ro == 0 {
-                for cp in start..=end {
-                    if cp.wrapping_add(delta) != 0 {
-                        raw.push((u32::from(cp), u32::from(cp)));
-                    }
-                }
-            } else {
-                let entry_addr = range_off + i * 2;
-                for cp in start..=end {
-                    let gid_addr = entry_addr + ro as usize + usize::from(cp - start) * 2;
-                    let gid = read_be_u16(data, gid_addr);
-                    if gid != 0 && gid.wrapping_add(delta) != 0 {
-                        raw.push((u32::from(cp), u32::from(cp)));
-                    }
-                }
-            }
-        }
-    } else {
-        panic!("Bundled font lacks a Unicode format 4 or format 12 cmap subtable");
-    }
-    raw.sort_unstable();
-    let mut merged: Vec<(u32, u32)> = Vec::new();
-    for (start, end) in raw {
-        if let Some(last) = merged.last_mut()
-            && start <= last.1.saturating_add(1)
-        {
-            last.1 = last.1.max(end);
-        } else {
-            merged.push((start, end));
-        }
-    }
-    assert!(!merged.is_empty(), "Bundled font cmap ranges must not be empty");
-    merged
-}
-
 fn prepare_bundled_fonts(output: &std::path::Path) {
     let directory = output.join("fonts");
     fs::create_dir_all(&directory).expect("Create generated font directory");
@@ -329,9 +227,11 @@ fn prepare_bundled_fonts(output: &std::path::Path) {
             .expect("Expand a bundled font at build time");
         assert!(bytes.len() <= 64 * 1024 * 1024, "Bundled font is too large");
         if *name == "NotoSansSC-Regular.otf" {
-            full_sans_ranges = extract_otf_cmap_ranges(&bytes);
+            full_sans_ranges = kindle_fonts::otf::extract_otf_cmap_ranges(&bytes)
+                .expect("Extract NotoSansSC-Regular cmap ranges");
         } else if *name == "NotoSerifSC-Bold.otf" {
-            full_serif_ranges = extract_otf_cmap_ranges(&bytes);
+            full_serif_ranges = kindle_fonts::otf::extract_otf_cmap_ranges(&bytes)
+                .expect("Extract NotoSerifSC-Bold cmap ranges");
         }
         let target = directory.join(name);
         if fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {

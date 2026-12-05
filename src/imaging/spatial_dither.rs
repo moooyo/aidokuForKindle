@@ -1,8 +1,11 @@
-//! Versioned software dithering for final physical-size Reader images.
+//! Versioned software dithering for final physical-size Reader images,
+//! delegating core LUTs and serpentine Q8 error diffusion to `kindle-imaging`.
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use image::GrayImage;
 use serde::{Deserialize, Serialize};
+
+pub(super) use kindle_imaging::BAYER8_TABLES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SpatialDither {
@@ -16,42 +19,17 @@ pub enum SpatialDither {
 
 impl SpatialDither {
     pub const fn key(self) -> &'static str {
+        self.into_kit().key()
+    }
+
+    const fn into_kit(self) -> kindle_imaging::SpatialDither {
         match self {
-            Self::Off => "off",
-            Self::Bayer8 => "bayer8",
-            Self::FloydSteinberg => "floyd_steinberg",
+            Self::Off => kindle_imaging::SpatialDither::Off,
+            Self::Bayer8 => kindle_imaging::SpatialDither::Bayer8,
+            Self::FloydSteinberg => kindle_imaging::SpatialDither::FloydSteinberg,
         }
     }
 }
-
-const fn bayer_rank(x: usize, y: usize) -> usize {
-    let mut rank = 0;
-    let mut bit = 0;
-    while bit < 3 {
-        rank = rank * 4 + [0, 2, 3, 1][((y >> bit) & 1) * 2 + ((x >> bit) & 1)];
-        bit += 1;
-    }
-    rank
-}
-
-const fn tone_tables() -> [[u8; 256]; 64] {
-    let mut tables = [[0; 256]; 64];
-    let mut phase = 0;
-    while phase < 64 {
-        let rank = bayer_rank(phase % 8, phase / 8);
-        let mut value = 0;
-        while value < 256 {
-            let upper_count = ((value % 17) * 64 + 8) / 17;
-            let level = value / 17 + if rank < upper_count { 1 } else { 0 };
-            tables[phase][value] = ((if level > 15 { 15 } else { level }) * 17) as u8;
-            value += 1;
-        }
-        phase += 1;
-    }
-    tables
-}
-
-pub(super) const BAYER8_TABLES: [[u8; 256]; 64] = tone_tables();
 
 pub fn apply(image: &mut GrayImage, algorithm: SpatialDither) -> Result<()> {
     apply_with_cancel(image, algorithm, super::check_decode_cancelled)
@@ -60,72 +38,20 @@ pub fn apply(image: &mut GrayImage, algorithm: SpatialDither) -> Result<()> {
 fn apply_with_cancel(
     image: &mut GrayImage,
     algorithm: SpatialDither,
-    mut check: impl FnMut() -> Result<()>,
+    check: impl FnMut() -> Result<()>,
 ) -> Result<()> {
-    check()?;
-    let width = image.width() as usize;
-    let length = width * image.height() as usize;
-    if length == 0 {
-        return Ok(());
-    }
-    let pixels = &mut image.as_mut()[..length];
-    match algorithm {
-        SpatialDither::Off => {
-            for chunk in pixels.chunks_mut(256) {
-                check()?;
-                for value in chunk {
-                    *value = (((u16::from(*value) + 8) / 17) * 17) as u8;
-                }
-            }
-        }
-        SpatialDither::Bayer8 => {
-            const TABLES: [[u8; 256]; 64] = tone_tables();
-            for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
-                for (block, chunk) in row.chunks_mut(256).enumerate() {
-                    check()?;
-                    for (offset, value) in chunk.iter_mut().enumerate() {
-                        let x = block * 256 + offset;
-                        *value = TABLES[(y % 8) * 8 + x % 8][usize::from(*value)];
-                    }
-                }
-            }
-        }
-        SpatialDither::FloydSteinberg => {
-            let mut current = vec![0_i32; width + 2];
-            let mut next = vec![0_i32; width + 2];
-            for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
-                let reverse = y % 2 != 0;
-                for position in 0..width {
-                    if position % 256 == 0 {
-                        check()?;
-                    }
-                    let x = if reverse { width - 1 - position } else { position };
-                    let value = i32::from(row[x]) * 256 + current[x + 1];
-                    let quantized = (value + 2176).div_euclid(4352).clamp(0, 15) * 17;
-                    row[x] = quantized as u8;
-                    let error = value - quantized * 256;
-                    let right = error * 7 / 16;
-                    let lower_left = error * 3 / 16;
-                    let lower = error * 5 / 16;
-                    let lower_right = error - right - lower_left - lower;
-                    if reverse {
-                        current[x] += right;
-                        next[x + 2] += lower_left;
-                        next[x + 1] += lower;
-                        next[x] += lower_right;
-                    } else {
-                        current[x + 2] += right;
-                        next[x] += lower_left;
-                        next[x + 1] += lower;
-                        next[x + 2] += lower_right;
-                    }
-                }
-                std::mem::swap(&mut current, &mut next);
-                next.fill(0);
-            }
-        }
-    }
-    check()
+    let (width, height) = (image.width() as usize, image.height() as usize);
+    kindle_imaging::apply_spatial_dither_with_cancel(
+        image.as_mut(),
+        width,
+        height,
+        algorithm.into_kit(),
+        check,
+    )
+    .map_err(|err| match err {
+        Ok(img_err) => anyhow!(img_err),
+        Err(cancel_err) => cancel_err,
+    })
 }
 
 #[cfg(test)]
