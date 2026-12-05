@@ -715,7 +715,7 @@ mod tests {
             let mut coordinator = Coordinator::new(false);
             coordinator
                 .cover_runtime
-                .poll(
+                .poll::<anyhow::Error>(
                     Some(request.clone()),
                     now,
                     || Ok(37),
@@ -725,7 +725,7 @@ mod tests {
             if presented {
                 coordinator
                     .cover_runtime
-                    .poll(
+                    .poll::<anyhow::Error>(
                         Some(request.clone()),
                         now,
                         || panic!("The pending presentation already has a token"),
@@ -746,7 +746,7 @@ mod tests {
             assert!(!coordinator.cover_presented);
             let fresh = coordinator
                 .cover_runtime
-                .poll(
+                .poll::<anyhow::Error>(
                     Some(request.clone()),
                     now,
                     || Ok(38),
