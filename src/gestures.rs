@@ -6,119 +6,14 @@
 //! A valid horizontal swipe changes the page only on release. This keeps the
 //! contents stationary throughout the gesture and avoids intercepting child taps.
 
-use std::time::{Duration, Instant};
-
-pub const SWIPE_DISTANCE: f32 = 33.0;
-pub const MAX_SWIPE_DURATION: Duration = Duration::from_millis(900);
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PaginationDecision {
-    /// Cancel the existing child press before forwarding any further input.
-    pub cancel_children: bool,
-    /// Suppress the associated raw pointer event after handling cancellation.
-    pub consume: bool,
-    /// Page delta: left swipe advances by one; right swipe goes back by one.
-    pub turn: Option<i32>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Press {
-    x: f32,
-    y: f32,
-    at: Instant,
-    captured: bool,
-}
-
-#[derive(Debug, Default)]
-pub struct PointerPagination {
-    press: Option<Press>,
-}
-
-impl PointerPagination {
-    /// Start observing without preventing the child control from being pressed.
-    pub fn press(&mut self, x: f32, y: f32, now: Instant, enabled: bool) -> PaginationDecision {
-        self.press = (enabled && x.is_finite() && y.is_finite()).then_some(Press {
-            x,
-            y,
-            at: now,
-            captured: false,
-        });
-        PaginationDecision::default()
-    }
-
-    /// Cancel child activation once movement becomes a drag, without paging yet.
-    pub fn move_to(&mut self, x: f32, y: f32, now: Instant, enabled: bool) -> PaginationDecision {
-        if !enabled || !x.is_finite() || !y.is_finite() {
-            return self.abort();
-        }
-        let Some(press) = self.press.as_mut() else {
-            return PaginationDecision::default();
-        };
-        if now.checked_duration_since(press.at).is_none() {
-            return self.abort();
-        }
-        let delta_x = (f64::from(x) - f64::from(press.x)).abs();
-        let delta_y = (f64::from(y) - f64::from(press.y)).abs();
-        let drag = delta_x >= f64::from(SWIPE_DISTANCE) || delta_y >= f64::from(SWIPE_DISTANCE);
-        let cancel_children = drag && !press.captured;
-        press.captured |= drag;
-        PaginationDecision {
-            cancel_children,
-            consume: press.captured,
-            turn: None,
-        }
-    }
-
-    /// Commit only a horizontal, sufficiently large swipe within the time limit.
-    pub fn release(&mut self, x: f32, y: f32, now: Instant, enabled: bool) -> PaginationDecision {
-        let Some(press) = self.press.take() else {
-            return PaginationDecision::default();
-        };
-        if !enabled || !x.is_finite() || !y.is_finite() {
-            return PaginationDecision {
-                consume: press.captured,
-                ..PaginationDecision::default()
-            };
-        }
-        let Some(elapsed) = now.checked_duration_since(press.at) else {
-            return PaginationDecision {
-                consume: press.captured,
-                ..PaginationDecision::default()
-            };
-        };
-        let delta_x = f64::from(x) - f64::from(press.x);
-        let delta_y = f64::from(y) - f64::from(press.y);
-        let horizontal =
-            delta_x.abs() >= f64::from(SWIPE_DISTANCE) && delta_x.abs() > delta_y.abs();
-        let drag = delta_x.abs() >= f64::from(SWIPE_DISTANCE)
-            || delta_y.abs() >= f64::from(SWIPE_DISTANCE);
-        PaginationDecision {
-            cancel_children: drag && !press.captured,
-            consume: press.captured || drag,
-            turn: (horizontal && elapsed <= MAX_SWIPE_DURATION).then_some(if delta_x < 0.0 {
-                1
-            } else {
-                -1
-            }),
-        }
-    }
-
-    /// Clear observation when the underlying pointer sequence is cancelled.
-    pub fn cancel(&mut self) {
-        self.press = None;
-    }
-
-    fn abort(&mut self) -> PaginationDecision {
-        PaginationDecision {
-            consume: self.press.take().is_some_and(|press| press.captured),
-            ..PaginationDecision::default()
-        }
-    }
-}
+pub use kindle_hw::gestures::{
+    MAX_SWIPE_DURATION, PaginationDecision, PointerPagination, SWIPE_DISTANCE,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     fn at(start: Instant, milliseconds: u64) -> Instant {
         start + Duration::from_millis(milliseconds)

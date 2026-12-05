@@ -1171,8 +1171,8 @@ impl Platform {
                 .set_dark_mode(false)
                 .context("Keep native content pixels uninverted")?;
         }
-        let brightness = preferences.brightness.min(24);
-        let warmth = preferences.warmth.min(24);
+        let brightness = kindle_hw::clamp_level(preferences.brightness);
+        let warmth = kindle_hw::clamp_level(preferences.warmth);
         let previous = self.applied_lighting.get();
         if self.startup_render_pending.get() && previous.is_none() {
             // Apply initial frontlight/warmth right after the first Library

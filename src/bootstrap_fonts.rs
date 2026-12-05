@@ -9,6 +9,9 @@ use std::sync::{
 use aidoku_kindle::reader_timing::{StartupTransition, startup_transition};
 use aidoku_kindle::ui::{AppWindow, State, Theme};
 use anyhow::{Result, ensure};
+use kindle_fonts::{
+    FontBytes, cold_deferred_bytes, ranges_cover_text as covers_text, startup_hot_bytes,
+};
 use slint::{ComponentHandle, Model, fontique_010::fontique};
 
 const STARTUP_FAMILY: &str = "BiliComics Startup";
@@ -18,22 +21,6 @@ const STARTUP_NUMBERS_FAMILY: &str = "Aidoku Startup Numbers";
 const LOCALE_FALLBACK_FAMILY: &str = "Aidoku Locale Fallback";
 
 include!(concat!(env!("OUT_DIR"), "/startup_font_coverage.rs"));
-
-macro_rules! startup_hot_bytes {
-    ($path:expr) => {{
-        #[cfg_attr(target_os = "linux", unsafe(link_section = ".rodata.startup_hot"))]
-        static DATA: [u8; include_bytes!($path).len()] = *include_bytes!($path);
-        DATA.as_slice()
-    }};
-}
-
-macro_rules! cold_deferred_bytes {
-    ($path:expr) => {{
-        #[cfg_attr(target_os = "linux", unsafe(link_section = ".rodata.cold_deferred"))]
-        static DATA: [u8; include_bytes!($path).len()] = *include_bytes!($path);
-        DATA.as_slice()
-    }};
-}
 
 static STARTUP_SANS_REGULAR_BYTES: &[u8] =
     startup_hot_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupSansSC-Regular.otf"));
@@ -114,8 +101,6 @@ static BUNDLED_FONTS: &[(&str, f32, bool, &[u8])] = &[
         cold_deferred_bytes!("../assets/fonts/LocaleFallback.otf"),
     ),
 ];
-
-type FontBytes = Arc<dyn AsRef<[u8]> + Send + Sync>;
 
 pub struct PreparedFont {
     index: usize,
@@ -559,28 +544,6 @@ fn wire_locale_fallback() {
             }
         }
     }
-}
-
-fn covers_codepoint(ranges: &[(u32, u32)], cp: u32) -> bool {
-    ranges
-        .binary_search_by(|&(start, end)| {
-            if cp < start {
-                std::cmp::Ordering::Greater
-            } else if cp > end {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
-}
-
-fn covers_text(ranges: &[(u32, u32)], text: &str) -> bool {
-    text.chars().all(|ch| {
-        ch.is_control()
-            || ch.is_whitespace()
-            || covers_codepoint(ranges, ch as u32)
-    })
 }
 
 fn register_face(bytes: FontBytes, family: &str, weight: f32) -> Result<()> {
