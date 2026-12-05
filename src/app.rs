@@ -947,8 +947,10 @@ impl App {
         self.poll_import_thumbnails();
         // Run post-frame Kindle progress persistence and read-ahead prefetch on
         // the quiet tick after the foreground page frame submits so neither
-        // SQLite fsync nor background worker DRAM traffic delays page scanout.
+        // SQLite fsync nor background worker DRAM traffic delays page scanout
+        // or a rapid follow-up tap already queued in evdev.
         if !publish
+            && !self.platform.has_pending_touch_input()
             && (self.committed_progress_dirty || self.prefetch_dirty)
             && self.post_frame_maintenance.is_some_and(|(sent, started)| {
                 self.platform.sleep_status().frame_send_count != sent

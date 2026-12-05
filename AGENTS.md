@@ -17,6 +17,12 @@ state sidecars, input replays and checksums. Run capture and verification on
 
 ## Shared physical Kindle
 
+Serialize all physical Kindle deployments, tests, probes, and cleanup through the
+single canonical cross-project lock on `test-env`:
+`/usr/local/lib/kindle-physical/device_lock.py` (`/var/lib/kindle-physical/device.lock`),
+exposed for Aidoku scripts via `scripts/kindle_device_lock.py`. Do not create or
+substitute ad-hoc `/tmp/*` lock files.
+
 Acquire the shared Kindle lease only immediately before executing actual device
 commands. Prepare code, build artifacts, fixtures and host tools before acquiring
 it. One designated operator owns all device access for the current batch.

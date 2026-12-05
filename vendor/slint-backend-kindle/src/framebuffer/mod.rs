@@ -615,17 +615,18 @@ impl Framebuffer {
             )
         };
         match bpp {
-            1 if inverted_gray8 || fallback => {
+            1 if !inverted_gray8 && !fallback => row_span.copy_from_slice(pixels),
+            1 if inverted_gray8 && !fallback => {
+                for (destination, &value) in row_span.iter_mut().zip(pixels) {
+                    *destination = !value;
+                }
+            }
+            1 => {
                 for (offset, (destination, &value)) in row_span.iter_mut().zip(pixels).enumerate() {
-                    let value = if fallback {
-                        software_gray(value, x_range.start + offset, y)
-                    } else {
-                        value
-                    };
+                    let value = software_gray(value, x_range.start + offset, y);
                     *destination = encode_native_gray(value, inverted_gray8);
                 }
             }
-            1 => row_span.copy_from_slice(pixels),
             _ => {
                 for (offset, (dst, &value)) in row_span.chunks_exact_mut(4).zip(pixels).enumerate()
                 {

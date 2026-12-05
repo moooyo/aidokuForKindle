@@ -143,13 +143,62 @@ impl GrayMode {
         self.grayscale(value)
     }
 
+    #[inline]
     pub(crate) fn grayscale(self, value: u8) -> u8 {
-        let value = if self.black_and_white {
-            if value < 128 { 0 } else { 255 }
+        let mapped = if self.black_and_white {
+            ((value as i8) >> 7) as u8
         } else {
             value
         };
-        if self.dark_mode { 255 - value } else { value }
+        if self.dark_mode { !mapped } else { mapped }
+    }
+
+    #[inline]
+    fn transform_gray_span(self, dst: &mut [u8], src: &[u8]) {
+        match (self.dark_mode, self.black_and_white) {
+            (false, false) => dst.copy_from_slice(src),
+            (true, false) => {
+                for (d, &v) in dst.iter_mut().zip(src) {
+                    *d = !v;
+                }
+            }
+            (false, true) => {
+                for (d, &v) in dst.iter_mut().zip(src) {
+                    *d = ((v as i8) >> 7) as u8;
+                }
+            }
+            (true, true) => {
+                for (d, &v) in dst.iter_mut().zip(src) {
+                    *d = !(((v as i8) >> 7) as u8);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn transform_gray_span_rev(self, dst: &mut [u8], src: &[u8]) {
+        match (self.dark_mode, self.black_and_white) {
+            (false, false) => {
+                for (d, &v) in dst.iter_mut().zip(src.iter().rev()) {
+                    *d = v;
+                }
+            }
+            (true, false) => {
+                for (d, &v) in dst.iter_mut().zip(src.iter().rev()) {
+                    *d = !v;
+                }
+            }
+            (false, true) => {
+                for (d, &v) in dst.iter_mut().zip(src.iter().rev()) {
+                    *d = ((v as i8) >> 7) as u8;
+                }
+            }
+            (true, true) => {
+                for (d, &v) in dst.iter_mut().zip(src.iter().rev()) {
+                    *d = !(((v as i8) >> 7) as u8);
+                }
+            }
+        }
     }
 }
 
@@ -229,11 +278,10 @@ impl GrayRenderer {
                     }
                     ScenePixels::Gray(gray) => {
                         let output = &mut self.line[..span];
-                        for (destination, source) in
-                            output.iter_mut().zip(&gray[start..start + span])
-                        {
-                            *destination = mode.grayscale(source.value());
-                        }
+                        mode.transform_gray_span(
+                            output,
+                            Gray8Pixel::as_u8_slice(&gray[start..start + span]),
+                        );
                         write_line(row, x..x + span, output);
                     }
                     ScenePixels::Rgb(rgb) => {
@@ -335,17 +383,9 @@ impl GrayRenderer {
                 let src_row = &src[row * sw..(row + 1) * sw];
                 let dst_span = &mut self.line[left_pad..right_start];
                 if !rotate_180 {
-                    for (dst, &v) in dst_span.iter_mut().zip(src_row) {
-                        *dst = mode.grayscale(v);
-                    }
-                } else if passthrough {
-                    for (dst, &v) in dst_span.iter_mut().zip(src_row.iter().rev()) {
-                        *dst = v;
-                    }
+                    mode.transform_gray_span(dst_span, src_row);
                 } else {
-                    for (dst, &v) in dst_span.iter_mut().zip(src_row.iter().rev()) {
-                        *dst = mode.grayscale(v);
-                    }
+                    mode.transform_gray_span_rev(dst_span, src_row);
                 }
                 if right_start < pw {
                     self.line[right_start..pw].fill(paper_out);
@@ -737,6 +777,39 @@ mod tests {
                         cand_panel.assert_padding_untouched();
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn branchless_gray_mode_transforms_match_reference_for_every_u8_value() {
+        let input: Vec<u8> = (0u8..=255).collect();
+        for dark_mode in [false, true] {
+            for black_and_white in [false, true] {
+                let mode = GrayMode {
+                    dark_mode,
+                    black_and_white,
+                };
+                let expected: Vec<u8> = input
+                    .iter()
+                    .map(|&v| {
+                        let bw = if black_and_white {
+                            if v < 128 { 0 } else { 255 }
+                        } else {
+                            v
+                        };
+                        if dark_mode { 255 - bw } else { bw }
+                    })
+                    .collect();
+                let scalar: Vec<u8> = input.iter().map(|&v| mode.grayscale(v)).collect();
+                let mut forward = vec![0u8; 256];
+                mode.transform_gray_span(&mut forward, &input);
+                let mut reversed = vec![0u8; 256];
+                mode.transform_gray_span_rev(&mut reversed, &input);
+                let expected_rev: Vec<u8> = expected.iter().copied().rev().collect();
+                assert_eq!(scalar, expected);
+                assert_eq!(forward, expected);
+                assert_eq!(reversed, expected_rev);
             }
         }
     }

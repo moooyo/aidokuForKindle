@@ -55,6 +55,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-manifest", type=Path,
                         help="Bind an independently verified production source manifest to package provenance")
+    parser.add_argument("--byte-verified", action="store_true",
+                        help="Reopen the generated archive, verify every member byte-for-byte against staging, and emit a .byte-verification.json receipt")
     arguments = parser.parse_args()
     provenance = source_metadata(arguments.source_manifest)
     staging = arguments.staging.resolve(strict=True)
@@ -101,6 +103,35 @@ def main() -> None:
         "evidence": "Development artifact; model and firmware acceptance is recorded separately.",
         **provenance,
     }, indent=2) + "\n", encoding="utf-8")
+    if arguments.byte_verified:
+        expected_names = [entry["path"] for entry in manifest]
+        verified_members = []
+        with zipfile.ZipFile(output, "r") as archive:
+            actual_names = archive.namelist()
+            if actual_names != expected_names:
+                raise ValueError("Archive member list differs from staging inventory")
+            bad = archive.testzip()
+            if bad is not None:
+                raise ValueError(f"Archive CRC verification failed on member: {bad}")
+            for entry in manifest:
+                relative = entry["path"]
+                info = archive.getinfo(relative)
+                archived = archive.read(relative)
+                staged = (staging / relative).read_bytes()
+                if archived != staged:
+                    raise ValueError(f"Byte-for-byte mismatch between staging and archive for {relative}")
+                verified_members.append({
+                    "path": relative,
+                    "bytes": len(archived),
+                    "crc32": f"{info.CRC:08x}",
+                })
+        receipt_path = output.with_suffix(".byte-verification.json")
+        receipt_path.write_text(json.dumps({
+            "artifact": output.name,
+            "member_count": len(verified_members),
+            "byte_verified": True,
+            "members": verified_members,
+        }, indent=2) + "\n", encoding="utf-8")
     print(output)
 
 

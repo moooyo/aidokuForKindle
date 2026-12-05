@@ -196,6 +196,27 @@ impl<State> KindleBackend<State> {
             .map_err(|e| slint::PlatformError::Other(format!("{e}")))
     }
 
+    /// Non-blocking `poll(0)` check on the active touch evdev descriptor so
+    /// post-frame background maintenance and prefetch can yield immediately
+    /// when a rapid follow-up tap is already queued.
+    pub fn has_pending_touch_input(&self) -> bool {
+        let encoded = self
+            .lifecycle_handle
+            .state
+            .active_touch_fd_plus_one
+            .load(Ordering::Acquire);
+        if encoded <= 0 {
+            return false;
+        }
+        let mut pfd = libc::pollfd {
+            fd: encoded - 1,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` points to one initialized `pollfd` with zero timeout.
+        unsafe { libc::poll(&mut pfd, 1, 0) > 0 && (pfd.revents & libc::POLLIN) != 0 }
+    }
+
     /// Render in **pure black and white** (bilevel) mode: force every pixel to
     /// pure black or white, with no grey levels at all. Useful on devices where
     /// greyscale rendering causes a flicker through black to be displayed.

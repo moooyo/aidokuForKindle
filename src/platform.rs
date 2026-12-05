@@ -494,6 +494,18 @@ impl Platform {
         let _ = frame;
     }
 
+    /// Non-blocking check for queued native touch input so post-frame progress
+    /// persistence and N+1 prefetch can yield during rapid page turning.
+    pub(crate) fn has_pending_touch_input(&self) -> bool {
+        #[cfg(all(feature = "kindle", target_os = "linux"))]
+        if self.kindle
+            && let Some(backend) = self.backend.borrow().as_ref()
+        {
+            return backend.has_pending_touch_input();
+        }
+        false
+    }
+
     #[cfg(test)]
     pub(crate) fn set_test_hardware_y4_available(&self, available: bool) {
         self.hardware_y4_available_override.set(Some(available));

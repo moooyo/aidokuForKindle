@@ -4,7 +4,7 @@ use std::fmt;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 use crate::framebuffer::NativeFramebufferObservation;
 use crate::portrait::{
@@ -64,6 +64,8 @@ pub(crate) struct LifecycleState {
     pub(crate) frame_send_count: AtomicU64,
     pub(crate) resume_full_frame_count: AtomicU64,
     pub(crate) input_generation: AtomicU64,
+    /// Active touch evdev fd + 1 (0 means no touch fd is currently open).
+    pub(crate) active_touch_fd_plus_one: AtomicI32,
     pub(crate) native_io_started: AtomicBool,
     pub(crate) portrait_calibration: Mutex<Option<NativePortraitBinding>>,
     pub(crate) portrait_sensor: Mutex<Option<(u64, NativePortraitSensorHandle)>>,

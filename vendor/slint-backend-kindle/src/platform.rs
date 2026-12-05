@@ -911,7 +911,31 @@ impl Platform for KindlePlatform {
                     }
                 }
             }
-            if !self.lifecycle.parked.load(Ordering::Acquire) {
+            self.lifecycle.active_touch_fd_plus_one.store(
+                touch_input.as_ref().map_or(0, |t| t.fd() + 1),
+                Ordering::Release,
+            );
+            let pending_render_rotation =
+                (applied_rotation + portrait.render_offset(compatibility_offset)) % 360;
+            let defer_timers_for_direct_frame = !initial_scene_pending
+                && !self.lifecycle.applied_paused.load(Ordering::Acquire)
+                && !portrait.is_blocked()
+                && !input_epoch.awaiting_snapshot()
+                && sleep_token.is_none()
+                && matches!(pending_render_rotation, 0 | 180)
+                && self
+                    .direct_gray
+                    .lock()
+                    .expect("direct gray lock poisoned")
+                    .as_ref()
+                    .is_some_and(|f| {
+                        direct_gray_drawn_gen != Some(f.generation)
+                            && f.width > 0
+                            && f.height > 0
+                            && f.width <= panel_width
+                            && f.height <= panel_height
+                    });
+            if !self.lifecycle.parked.load(Ordering::Acquire) && !defer_timers_for_direct_frame {
                 slint::platform::update_timers_and_animations();
             }
             if self.synchronize_portrait_ownership(
@@ -1392,6 +1416,11 @@ impl Platform for KindlePlatform {
                 // checkpoint must not wait for a new touch SYN_REPORT here.
                 continue;
             }
+            if defer_timers_for_direct_frame {
+                // Frame was prioritized ahead of maintenance timers; wake the
+                // next loop turn immediately so deferred timers run right after SEND.
+                wakeup::poke(&self.wakeup.write);
+            }
             if input_epoch.is_blocked() {
                 frame_buffer
                     .wait_for_update_complete_checked()
@@ -1448,6 +1477,9 @@ impl Platform for KindlePlatform {
                 self.frame_observer.checkpoint(checkpoint);
             }
         }
+        self.lifecycle
+            .active_touch_fd_plus_one
+            .store(0, Ordering::Release);
         self.event_loop_result()
     }
 }

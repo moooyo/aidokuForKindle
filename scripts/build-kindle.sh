@@ -77,5 +77,5 @@ if [ -d assets/fonts ]; then
         install -m 644 "$notice" "$STAGING_ROOT/aidoku/licenses/fonts/$(basename "$notice")"
     done
 fi
-python3 scripts/package-kindle.py --staging "$STAGING_ROOT" --output dist/aidoku-kindle-development.zip
+python3 scripts/package-kindle.py --staging "$STAGING_ROOT" --output dist/aidoku-kindle-development.zip --byte-verified
 printf '%s\n' "Staged ARM development bundle: $STAGING_ROOT"
