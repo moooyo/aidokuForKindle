@@ -1,5 +1,6 @@
 //! Reader display presets, independent of panel precision and image decoding.
 
+use kindle_hw::RefreshPreset;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,23 +15,30 @@ pub enum DisplayMode {
 }
 
 impl DisplayMode {
-    pub const fn as_str(self) -> &'static str {
+    pub const fn to_refresh_preset(self) -> RefreshPreset {
         match self {
-            Self::Fast => "fast",
-            Self::Normal => "normal",
-            Self::HighQuality => "high_quality",
-            Self::Kindle => "kindle",
+            Self::Fast => RefreshPreset::Fast,
+            Self::Normal => RefreshPreset::Normal,
+            Self::HighQuality => RefreshPreset::HighQuality,
+            Self::Kindle => RefreshPreset::KindleSwipe,
         }
     }
 
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "fast" => Some(Self::Fast),
-            "normal" => Some(Self::Normal),
-            "high_quality" | "high-quality" => Some(Self::HighQuality),
-            "kindle" => Some(Self::Kindle),
-            _ => None,
+    pub const fn from_refresh_preset(preset: RefreshPreset) -> Self {
+        match preset {
+            RefreshPreset::Fast => Self::Fast,
+            RefreshPreset::Normal => Self::Normal,
+            RefreshPreset::HighQuality => Self::HighQuality,
+            RefreshPreset::KindleSwipe => Self::Kindle,
         }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.to_refresh_preset().as_str()
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        RefreshPreset::parse(value).map(Self::from_refresh_preset)
     }
 }
 

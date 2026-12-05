@@ -200,6 +200,21 @@ pub enum RefreshKind {
     A2,
 }
 
+impl RefreshKind {
+    #[cfg(all(feature = "kindle", target_os = "linux"))]
+    const fn to_hw_kind(self) -> kindle_hw::RefreshKind {
+        match self {
+            Self::Ui => kindle_hw::RefreshKind::Ui,
+            Self::Partial => kindle_hw::RefreshKind::Partial,
+            Self::Full => kindle_hw::RefreshKind::Full,
+            // Aidoku's FlashUi flashes dirty pixels (matching kindle_hw::RefreshKind::FlashPartial).
+            Self::FlashUi => kindle_hw::RefreshKind::FlashPartial,
+            Self::Fast => kindle_hw::RefreshKind::Fast,
+            Self::A2 => kindle_hw::RefreshKind::A2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceStatus {
     pub time: String,
@@ -1097,60 +1112,30 @@ impl Platform {
         self.refresh_count.set(self.refresh_count.get() + 1);
         #[cfg(all(feature = "kindle", target_os = "linux"))]
         if let Some(backend) = self.backend.borrow().as_ref() {
-            use slint_backend_kindle::{
-                RefreshArea, RefreshRequest, RefreshWaveform, SwipeDirection,
+            let policy = kindle_hw::RefreshPolicyConfig {
+                preset: display.map_or(
+                    kindle_hw::RefreshPreset::Normal,
+                    DisplayMode::to_refresh_preset,
+                ),
+                reader_partial_waveform: if display.is_some() {
+                    kindle_hw::RefreshWaveform::Reagl
+                } else {
+                    kindle_hw::RefreshWaveform::Auto
+                },
+                ..kindle_hw::RefreshPolicyConfig::manga_default()
             };
-            let request = match kind {
-                RefreshKind::Full => RefreshRequest::full(),
-                RefreshKind::FlashUi => RefreshRequest {
-                    waveform: RefreshWaveform::Gc16,
-                    flashing: true,
-                    animation: None,
-                    area: RefreshArea::Dirty,
-                },
-                RefreshKind::Fast => RefreshRequest {
-                    waveform: RefreshWaveform::Du,
-                    flashing: false,
-                    animation: None,
-                    area: RefreshArea::Dirty,
-                },
-                RefreshKind::A2 => RefreshRequest {
-                    waveform: RefreshWaveform::A2,
-                    flashing: false,
-                    animation: None,
-                    area: RefreshArea::Dirty,
-                },
-                RefreshKind::Partial if display.is_some() => {
-                    let mode = display.unwrap();
-                    RefreshRequest {
-                        waveform: if mode == DisplayMode::Fast {
-                            RefreshWaveform::Du
-                        } else {
-                            RefreshWaveform::Reagl
-                        },
-                        flashing: false,
-                        animation: if mode == DisplayMode::Kindle {
-                            animation.map(|left| {
-                                if left {
-                                    SwipeDirection::Left
-                                } else {
-                                    SwipeDirection::Right
-                                }
-                            })
-                        } else {
-                            None
-                        },
-                        area: RefreshArea::Dirty,
-                    }
+            let swipe = animation.map(|left| {
+                if left {
+                    kindle_hw::SwipeDirection::Left
+                } else {
+                    kindle_hw::SwipeDirection::Right
                 }
-                RefreshKind::Ui | RefreshKind::Partial => RefreshRequest {
-                    // AUTO lets the detected driver select its safe partial waveform.
-                    waveform: RefreshWaveform::Auto,
-                    flashing: false,
-                    animation: None,
-                    area: RefreshArea::Dirty,
-                },
-            };
+            });
+            let request = kindle_hw::RefreshPlan {
+                kind: kind.to_hw_kind(),
+                rect: None,
+            }
+            .to_request(&policy, swipe);
             if let Err(error) = backend.refresh_handle().request(request) {
                 eprintln!("aidoku: display refresh request failed: {error}");
             }
