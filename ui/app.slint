@@ -11,9 +11,11 @@ import { ReaderPage } from "reader.slint";
 import { Panels } from "panels.slint";
 import { StartupActivity } from "startup.slint";
 import { SleepScreen, SleepScreenModel } from "sleep-screen.slint";
+import { KindleTheme } from "@kindle-ui/base/index.slint";
 
 export { State, Commands, BookItem, ChapterItem, SourceItem, HistoryItem, SearchGroup, SettingItem, DownloadItem, FilterOption, SourcePreferenceGroup } from "state.slint";
 export { Theme } from "theme.slint";
+export { KindleTheme } from "@kindle-ui/base/index.slint";
 export { Strings } from "strings.slint";
 export { SleepScreenModel } from "sleep-screen.slint";
 export { StartupIcons } from "startup-icons.slint";
@@ -32,6 +34,14 @@ export component AppWindow inherits Window {
     default-font-family: Theme.sans;
     default-font-size: Theme.body;
     property <bool> has-navigation: State.route != "reader" && State.route != "detail" && State.modal != "keyboard" && State.modal-context != "search-scope:typing";
+    property <bool> sync-scribe: State.large-screen;
+    property <bool> sync-dark: State.night-mode;
+    changed sync-scribe => { KindleTheme.scribe = State.large-screen; }
+    changed sync-dark => { KindleTheme.dark-surface = State.night-mode; }
+    init => {
+        KindleTheme.scribe = State.large-screen;
+        KindleTheme.dark-surface = State.night-mode;
+    }
     if !State.booting && State.route != "reader": StatusBar { y: 0px; width: root.width; }
     content := Rectangle {
         x: 0px; y: State.route == "reader" ? 0px : Theme.status-height;

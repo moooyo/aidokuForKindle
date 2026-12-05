@@ -5,17 +5,22 @@ import { ReaderMetrics } from "reader.slint";
 import { ReadingOptions, LightOptions, RefreshOptions } from "native-controls.slint";
 import { TitleText } from "widgets.slint";
 import { PanelAction, ChoiceRow } from "panels-common.slint";
+import { KindleReaderBottomSheet } from "@kindle-ui/reader/common/index.slint";
 
 export component ReaderPanel inherits Rectangle {
     in property <string> context: State.modal-context;
-    property <length> top-padding: Theme.control-border + (State.large-screen ? 16px : 12px);
-    height: ReaderMetrics.panel-height;
-    background: Theme.paper;
-    Rectangle { x: 0px; y: 0px; width: parent.width; height: Theme.control-border; background: Theme.ink; }
-    TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; }
-    if root.context == "reader-mode": ReadingOptions { x: Theme.margin; y: root.top-padding; width: parent.width - Theme.margin * 2; reader: true; }
-    if root.context == "reader-brightness": LightOptions { x: Theme.margin; y: root.top-padding; width: parent.width - Theme.margin * 2; reader: true; }
-    if root.context == "reader-picture": RefreshOptions { x: Theme.margin; y: root.top-padding; width: parent.width - Theme.margin * 2; reader: true; }
+    height: max(ReaderMetrics.panel-height, sheet.preferred-height);
+
+    sheet := KindleReaderBottomSheet {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        horizontal-padding: Theme.margin;
+        if root.context == "reader-mode": ReadingOptions { reader: true; }
+        if root.context == "reader-brightness": LightOptions { reader: true; }
+        if root.context == "reader-picture": RefreshOptions { reader: true; }
+    }
 }
 
 export component ReaderChoicePanel inherits Rectangle {

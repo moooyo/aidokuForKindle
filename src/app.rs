@@ -593,6 +593,18 @@ impl App {
                 });
             }
         });
+        let weak = Rc::downgrade(&application);
+        ui.global::<crate::ui::KindleTheme>().on_refresh(move |kind| {
+            if let Some(application) = weak.upgrade() {
+                let application = application.borrow();
+                application.platform.refresh(match kind.as_str() {
+                    "fast" => RefreshKind::Fast,
+                    "partial" => RefreshKind::Partial,
+                    "full" => RefreshKind::Full,
+                    _ => RefreshKind::Ui,
+                });
+            }
+        });
         Ok(application)
     }
 

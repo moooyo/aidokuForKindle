@@ -2,35 +2,18 @@ import { State, Commands } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
 import { BodyText } from "widgets.slint";
-import { ReaderHeader, NativeReaderTool, NativeReaderProgress } from "reader-chrome.slint";
+import { ReaderHeader, NativeReaderProgress } from "reader-chrome.slint";
+import { KindleTheme } from "@kindle-ui/base/index.slint";
+import { KindleReaderToolbar, KindleTapZoneOverlay } from "@kindle-ui/reader/common/index.slint";
 
 export global ReaderMetrics {
-    out property <length> header-height: State.large-screen ? 72px : 64px;
-    out property <length> toolbar-height: State.large-screen ? 72px : 64px;
+    out property <length> header-height: KindleTheme.header-height;
+    out property <length> toolbar-height: KindleTheme.toolbar-height;
     out property <length> progress-height: State.large-screen ? 124px : 108px;
-    out property <length> panel-height: State.large-screen ? 272px : 232px;
+    out property <length> panel-height: State.large-screen ? 280px : 240px;
     out property <bool> panel-open: State.reader-panel == "mode" || State.reader-panel == "picture" || State.reader-panel == "brightness";
     out property <length> bottom-height: ReaderMetrics.toolbar-height +
         (ReaderMetrics.panel-open ? ReaderMetrics.panel-height : ReaderMetrics.progress-height);
-}
-
-component ReaderZoneLabel inherits Rectangle {
-    in property <string> text;
-    in property <bool> next;
-    width: caption.preferred-width + 36px;
-    height: State.large-screen ? 54px : 48px;
-    border-width: root.next ? 0px : 1.5px;
-    border-color: Theme.ink;
-    background: root.next ? Theme.ink : Theme.paper;
-    caption := BodyText { x: 0px; y: 0px;
-        width: parent.width;
-        height: parent.height;
-        text: root.text;
-        font-size: State.large-screen ? 20px : 18px;
-        font-weight: 700;
-        color: root.next ? Theme.paper : Theme.ink;
-        horizontal-alignment: center;
-    }
 }
 
 export component ReaderPage inherits Rectangle {
@@ -207,92 +190,22 @@ export component ReaderPage inherits Rectangle {
 
     // Tap-zone guidance is an explicit menu aid. Closed-menu frames retain only
     // the contained artwork, including the complete lower-right page-turn area.
-    if State.show-tap-zones && State.reader-menu && State.reader-panel == "": Rectangle { x: 0px; y: 0px;
+    if State.show-tap-zones && State.reader-menu && State.reader-panel == "": KindleTapZoneOverlay {
+        x: 0px;
+        y: 0px;
         width: root.width;
         height: root.height;
-        background: transparent;
-        if !root.vertical: Rectangle { x: 0px; y: 0px;
-            width: parent.width;
-            height: parent.height;
-            for boundary in [root.side-fraction, 1 - root.side-fraction]: Rectangle { y: 0px;
-                x: root.width * boundary - 1px;
-                width: 2px;
-                height: State.tap-layout == "l-shaped" ? root.height * 2 / 3 : root.height;
-                clip: true;
-                for dash in ceil((State.tap-layout == "l-shaped" ? root.height * 2 / 3 : root.height) / 12px): Rectangle { x: 0px;
-                    y: dash * 12px;
-                    width: 2px;
-                    height: 6px;
-                    background: Theme.ink;
-                }
-            }
-            if State.tap-layout == "l-shaped": Rectangle { x: 0px;
-                y: root.height * 2 / 3 - 1px;
-                width: root.width;
-                height: 2px;
-                for dash in ceil(root.width / 12px): Rectangle { y: 0px;
-                    x: dash * 12px;
-                    width: 6px;
-                    height: 2px;
-                    background: Theme.ink;
-                }
-            }
-            ReaderZoneLabel {
-                x: root.width * root.side-fraction / 2 - self.width / 2;
-                y: (root.top-height + min(root.height - root.bottom-height, State.tap-layout == "l-shaped" ? root.height * 2 / 3 : root.height) - self.height) / 2;
-                text: State.tap-layout == "swipe-only" ? Strings.swipe-only : root.next-on-left ? Strings.next : Strings.previous;
-                next: State.tap-layout != "swipe-only" && root.next-on-left;
-            }
-            ReaderZoneLabel {
-                x: (root.width - self.width) / 2;
-                y: (root.top-height + min(root.height - root.bottom-height, State.tap-layout == "l-shaped" ? root.height * 2 / 3 : root.height) - self.height) / 2;
-                text: Strings.menu;
-            }
-            ReaderZoneLabel {
-                x: root.width * (1 - root.side-fraction / 2) - self.width / 2;
-                y: (root.top-height + min(root.height - root.bottom-height, State.tap-layout == "l-shaped" ? root.height * 2 / 3 : root.height) - self.height) / 2;
-                text: State.tap-layout == "swipe-only" ? Strings.swipe-only : root.next-on-left ? Strings.previous : Strings.next;
-                next: State.tap-layout != "swipe-only" && !root.next-on-left;
-            }
-            if State.tap-layout == "l-shaped" && root.height - root.bottom-height - root.height * 2 / 3 >= (State.large-screen ? 62px : 56px): ReaderZoneLabel {
-                x: (root.width - self.width) / 2;
-                y: (root.height * 2 / 3 + root.height - root.bottom-height - self.height) / 2;
-                text: root.reverse-taps ? Strings.previous : Strings.next;
-                next: !root.reverse-taps;
-            }
-        }
-        if root.vertical: Rectangle { x: 0px; y: 0px;
-            width: parent.width;
-            height: parent.height;
-            for boundary in [1.0 / 3.0, 2.0 / 3.0]: Rectangle { x: 0px;
-                y: root.height * boundary - 1px;
-                width: root.width;
-                height: 2px;
-                for dash in ceil(root.width / 12px): Rectangle { y: 0px;
-                    x: dash * 12px;
-                    width: 6px;
-                    height: 2px;
-                    background: Theme.ink;
-                }
-            }
-            ReaderZoneLabel {
-                x: (root.width - self.width) / 2;
-                y: (root.top-height + max(root.top-height, root.height / 3) - self.height) / 2;
-                text: State.tap-layout == "swipe-only" ? Strings.swipe-only : root.reverse-taps ? (State.reading-direction == "vertical" ? Strings.next-screen : Strings.next) : (State.reading-direction == "vertical" ? Strings.previous-screen : Strings.previous);
-                next: State.tap-layout != "swipe-only" && root.reverse-taps;
-            }
-            ReaderZoneLabel {
-                x: (root.width - self.width) / 2;
-                y: (max(root.top-height, root.height / 3) + min(root.height - root.bottom-height, root.height * 2 / 3) - self.height) / 2;
-                text: Strings.menu;
-            }
-            ReaderZoneLabel {
-                x: (root.width - self.width) / 2;
-                y: (min(root.height - root.bottom-height, root.height * 2 / 3) + root.height - root.bottom-height - self.height) / 2;
-                text: State.tap-layout == "swipe-only" ? Strings.swipe-only : root.reverse-taps ? (State.reading-direction == "vertical" ? Strings.previous-screen : Strings.previous) : (State.reading-direction == "vertical" ? Strings.next-screen + " · " + Strings.webtoon-step : Strings.next);
-                next: State.tap-layout != "swipe-only" && !root.reverse-taps;
-            }
-        }
+        tap-layout: State.tap-layout;
+        vertical: root.vertical;
+        next-on-left: root.next-on-left;
+        reverse-taps: root.reverse-taps;
+        side-fraction: root.side-fraction;
+        top-inset: root.top-height;
+        bottom-inset: root.bottom-height;
+        next-label: root.vertical && State.reading-direction == "vertical" ? Strings.next-screen + " · " + Strings.webtoon-step : Strings.next;
+        previous-label: root.vertical && State.reading-direction == "vertical" ? Strings.previous-screen : Strings.previous;
+        menu-label: Strings.menu;
+        swipe-only-label: Strings.swipe-only;
     }
 
     if State.reader-menu: ReaderHeader {
@@ -301,15 +214,18 @@ export component ReaderPage inherits Rectangle {
     if State.reader-menu && !ReaderMetrics.panel-open: NativeReaderProgress {
         x: 0px; y: root.height - root.bottom-height; width: parent.width; height: ReaderMetrics.progress-height;
     }
-    if State.reader-menu: Rectangle {
-        x: 0px; y: root.height - self.height; width: root.width; height: ReaderMetrics.toolbar-height;
-        background: Theme.paper;
-        Rectangle { x: 0px; y: 0px; width: parent.width; height: 1px; background: Theme.line; }
-        for action[index] in ["toc", "mode", "picture", "brightness"]: NativeReaderTool {
-            x: index * parent.width / 4; y: 0px; width: parent.width / 4; height: parent.height;
-            action: action;
-            text: index == 0 ? Strings.chapters : index == 1 ? Strings.reading-group : index == 2 ? Strings.picture : Strings.brightness;
-            active: State.reader-panel == action;
-        }
+    if State.reader-menu: KindleReaderToolbar {
+        x: 0px;
+        y: root.height - self.height;
+        width: root.width;
+        height: ReaderMetrics.toolbar-height;
+        active-id: State.reader-panel;
+        items: [
+            { id: "toc", label: Strings.chapters, icon: "toc", checkable: false },
+            { id: "mode", label: Strings.reading-group, icon: "mode", checkable: true },
+            { id: "picture", label: Strings.picture, icon: "picture", checkable: true },
+            { id: "brightness", label: Strings.brightness, icon: "light", checkable: true },
+        ];
+        selected(action) => { Commands.action("reader", action, ""); }
     }
 }

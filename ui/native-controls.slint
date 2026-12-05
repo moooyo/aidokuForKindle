@@ -1,8 +1,20 @@
+// Aidoku native controls: retains startup-atlas-accelerated NativeChevron and
+// CompactPager for library frame-1 speed, and delegates reader/settings option
+// panels to @kindle-ui/reader/{common,comic}.
+
 import { State, Commands } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
 import { StartupIcons } from "startup-icons.slint";
-import { BodyText, Caption, InlineAction, SegmentedControl, ToggleRow } from "widgets.slint";
+import { BodyText } from "widgets.slint";
+import {
+    KindleScaleRow,
+    KindleFrontlightPanel,
+} from "@kindle-ui/reader/common/index.slint";
+import {
+    ComicReadingPanel,
+    ComicPicturePanel,
+} from "@kindle-ui/reader/comic/index.slint";
 
 export component NativeChevron inherits Rectangle {
     in property <bool> forward;
@@ -103,288 +115,108 @@ export component CompactPager inherits Rectangle {
     PagerArrow { x: parent.width - self.width; y: 0px; height: parent.height; forward: true; enabled: root.next-enabled; clicked => { root.turn(1); } }
 }
 
-component SliderStep inherits Rectangle {
-    in property <string> text;
-    in property <string> label;
-    in property <bool> enabled;
-    callback clicked();
-    width: Theme.touch;
-    height: Theme.touch;
-    accessible-role: button;
-    accessible-label: root.label + " " + root.text;
-    accessible-enabled: root.enabled;
-    BodyText {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        text: root.text;
-        font-size: 26px;
-        font-weight: 700;
-        color: root.enabled ? Theme.ink : Theme.line;
-        horizontal-alignment: center;
-    }
-    TouchArea {
-        x: 0px; y: 0px; width: parent.width; height: parent.height;
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
-    }
-}
-
-export component NativeSlider inherits Rectangle {
-    in property <string> label;
-    in property <int> value;
-    in property <int> minimum: 0;
-    in property <int> maximum: 24;
-    in property <bool> contrast: false;
-    in property <bool> enabled: true;
-    in property <bool> show-value: true;
-    in property <bool> show-label: true;
-    in property <bool> show-buttons: true;
-    in property <bool> separator: false;
-    in property <bool> commit-unchanged: false;
-    in property <length> label-width: max(State.large-screen ? 72px : 60px, root.natural-label-width);
-    in property <length> value-width: State.large-screen ? 56px : 44px;
-    out property <length> natural-label-width: name-label.preferred-width;
-    out property <int> shown-value: root.dragging ? root.preview : root.value;
-    callback committed(int);
-
-    property <bool> dragging: false;
-    property <int> preview: 0;
-    property <int> epoch: State.reader-input-epoch;
-    property <int> drag-epoch;
-    property <length> thumb-radius: 12px;
-    property <length> label-slot: root.show-label ? root.label-width + 6px : 0px;
-    property <length> value-slot: root.show-value ? root.value-width + 6px : 0px;
-    property <length> step-width: root.show-buttons ? Theme.touch : 0px;
-    property <length> shaft-width: max(0px, track-hit.width - 2 * root.thumb-radius);
-    property <float> fraction: clamp((root.shown-value - root.minimum) / max(1.0, root.maximum - root.minimum), 0, 1);
-    property <string> value-text: root.contrast && root.shown-value == 0 ? Strings.standard :
-        root.contrast && root.shown-value > 0 ? "+" + root.shown-value : "" + root.shown-value;
-    height: State.large-screen ? 60px : 54px;
-
-    changed epoch => { root.dragging = false; }
-    changed enabled => { if !root.enabled { root.dragging = false; } }
-
-    function at(x: length) -> int {
-        return clamp(round((x - root.thumb-radius) / max(1px, root.shaft-width) * (root.maximum - root.minimum)) + root.minimum, root.minimum, root.maximum);
-    }
-
-    function commit(target: int) {
-        if root.enabled && (target != root.value || root.commit-unchanged) { root.committed(target); }
-    }
-
-    function update-preview(target: int) {
-        if target != root.preview {
-            root.preview = target;
-            Commands.refresh("fast");
-        }
-    }
-
-    name-label := BodyText {
-        visible: root.show-label;
-        x: 0px; y: 0px; width: root.label-width; height: parent.height;
-        text: root.label;
-        color: root.enabled ? Theme.ink : Theme.disabled;
-    }
-    if root.show-value: BodyText {
-        x: parent.width - self.width; y: 0px; width: root.value-width; height: parent.height;
-        text: root.value-text;
-        font-family: root.contrast && root.shown-value == 0 ? Theme.sans : Theme.numbers;
-        font-weight: 700;
-        color: root.enabled ? Theme.ink : Theme.disabled;
-        horizontal-alignment: right;
-    }
-    if root.show-buttons: SliderStep {
-        x: root.label-slot; y: (parent.height - self.height) / 2;
-        text: "−"; label: root.label;
-        enabled: root.enabled && root.value > root.minimum;
-        clicked => { root.commit(root.value - 1); }
-    }
-    if root.show-buttons: SliderStep {
-        x: parent.width - root.value-slot - self.width; y: (parent.height - self.height) / 2;
-        text: "+"; label: root.label;
-        enabled: root.enabled && root.value < root.maximum;
-        clicked => { root.commit(root.value + 1); }
-    }
-    Rectangle {
-        x: track-hit.x + root.thumb-radius; y: (parent.height - self.height) / 2;
-        width: root.shaft-width; height: 1px;
-        background: root.enabled ? Theme.ink : Theme.line;
-    }
-    Rectangle {
-        x: track-hit.x + root.thumb-radius; y: (parent.height - self.height) / 2;
-        width: root.shaft-width * root.fraction; height: 4px;
-        background: root.enabled ? Theme.ink : Theme.line;
-    }
-    Rectangle {
-        x: track-hit.x + root.shaft-width * root.fraction; y: (parent.height - self.height) / 2;
-        width: 2 * root.thumb-radius; height: self.width;
-        border-width: Theme.control-border;
-        border-color: root.enabled ? Theme.ink : Theme.line;
-        border-radius: root.thumb-radius;
-        background: Theme.paper;
-    }
-    if root.separator: Rectangle {
-        x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.line;
-    }
-    slider-keys := FocusScope {
-        x: 0px; y: 0px;
-        enabled: root.enabled;
-        key-pressed(event) => {
-            if event.text == Key.LeftArrow || event.text == Key.DownArrow { root.commit(max(root.minimum, root.value - 1)); return accept; }
-            if event.text == Key.RightArrow || event.text == Key.UpArrow { root.commit(min(root.maximum, root.value + 1)); return accept; }
-            if event.text == Key.Home { root.commit(root.minimum); return accept; }
-            if event.text == Key.End { root.commit(root.maximum); return accept; }
-            return reject;
-        }
-    }
-    track-hit := TouchArea {
-        x: root.label-slot + root.step-width;
-        y: (parent.height - self.height) / 2;
-        width: max(0px, parent.width - self.x - root.step-width - root.value-slot);
-        height: Theme.touch;
-        enabled: root.enabled;
-        accessible-role: slider;
-        accessible-label: root.label + " " + root.value-text;
-        accessible-enabled: root.enabled;
-        pointer-event(event) => {
-            if event.kind == PointerEventKind.down {
-                slider-keys.focus();
-                root.drag-epoch = root.epoch;
-                root.preview = root.value;
-                root.dragging = true;
-                root.update-preview(root.at(self.mouse-x));
-            } else if event.kind == PointerEventKind.up {
-                if root.dragging && root.drag-epoch == root.epoch {
-                    root.dragging = false;
-                    root.commit(root.at(self.mouse-x));
-                }
-            } else if event.kind == PointerEventKind.cancel && root.dragging {
-                root.dragging = false;
-                Commands.refresh("ui");
-            }
-        }
-        moved => { if root.dragging && root.drag-epoch == root.epoch { root.update-preview(root.at(self.mouse-x)); } }
-    }
-}
-
-component OptionSectionLabel inherits Caption {
-    in property <bool> reader;
-    height: State.large-screen ? 26px : 24px;
-    font-size: root.reader ? Theme.caption : State.large-screen ? 15px : 13px;
-    font-weight: root.reader ? 400 : 700;
-    letter-spacing: root.reader ? 2px : 1px;
-}
-
 export component ReadingOptions inherits Rectangle {
     in property <bool> reader: false;
-    property <length> row-height: State.large-screen ? 60px : root.reader ? 52px : 54px;
-    property <[string]> fit-values: ["original", "page", "height", "width"];
-    height: fit.y + fit.height;
-    ToggleRow {
-        x: 0px; y: 0px; width: parent.width; height: root.row-height;
-        text: Strings.read-rtl; value: State.reading-direction == "rtl";
-        separator: root.reader;
-        toggled => { Commands.action("settings", "set", "reading-direction=" + (self.value ? "ltr" : "rtl")); }
-    }
-    ToggleRow {
-        x: 0px; y: root.row-height; width: parent.width; height: root.row-height;
-        text: Strings.crop-borders; value: State.crop-borders;
-        toggled => { Commands.action("settings", "set", "crop-borders=" + (self.value ? "false" : "true")); }
-    }
-    fit-label := OptionSectionLabel {
-        x: 0px; y: root.row-height * 2 + (root.reader ? (State.large-screen ? 18px : 14px) : (State.large-screen ? 26px : 20px));
+    height: panel.preferred-height;
+
+    panel := ComicReadingPanel {
+        x: 0px;
+        y: 0px;
         width: parent.width;
-        text: Strings.fit-mode;
-        reader: root.reader;
-    }
-    fit := SegmentedControl {
-        x: 0px; y: fit-label.y + fit-label.height + 8px; width: parent.width;
-        labels: [Strings.fit-original, Strings.fit-screen, Strings.fit-height, Strings.fit-width];
-        selected: State.reader-fit == "original" ? 0 : State.reader-fit == "height" ? 2 : State.reader-fit == "width" ? 3 : 1;
-        cell-height: State.large-screen ? (root.reader ? 52px : 50px) : 44px;
-        text-size: State.large-screen && root.reader ? 19px : Theme.caption;
-        chosen(index) => { if index != self.selected { Commands.action("settings", "set", "reader-fit=" + root.fit-values[index]); } }
+        direction: State.reading-direction == "rtl" ? "rtl" : "ltr";
+        show-vertical-direction: false;
+        fit: State.reader-fit;
+        show-crop-borders: true;
+        crop-borders: State.crop-borders;
+        show-spread: false;
+        show-cover-alone: false;
+        direction-label: Strings.default-direction;
+        ltr-label: Strings.setting-ltr;
+        rtl-label: Strings.setting-rtl;
+        fit-label: Strings.fit-mode;
+        fit-original-label: Strings.fit-original;
+        fit-page-label: Strings.fit-screen;
+        fit-height-label: Strings.fit-height;
+        fit-width-label: Strings.fit-width;
+        crop-borders-label: Strings.crop-borders;
+        direction-selected(v) => { Commands.action("settings", "set", "reading-direction=" + v); }
+        fit-selected(v) => { Commands.action("settings", "set", "reader-fit=" + v); }
+        crop-borders-toggled(next) => { Commands.action("settings", "set", "crop-borders=" + (next ? "true" : "false")); }
     }
 }
 
 export component LightOptions inherits Rectangle {
     in property <bool> reader: false;
-    property <length> row-height: State.large-screen ? 60px : root.reader ? 52px : 54px;
-    property <length> label-width: max(State.large-screen ? 72px : 60px,
-        max(brightness.natural-label-width, max(warmth.natural-label-width, contrast-control.natural-label-width)));
-    property <length> value-width: max(State.large-screen ? 56px : 44px, standard-measure.preferred-width);
-    property <length> night-gap: root.reader ? 0px : 12px;
-    height: root.row-height * 4 + root.night-gap;
-    standard-measure := BodyText { visible: false; text: Strings.standard; font-weight: 700; }
-    brightness := NativeSlider {
-        x: 0px; y: 0px; width: parent.width; height: root.row-height;
-        label: Strings.brightness; label-width: root.label-width; value-width: root.value-width;
-        value: State.brightness; enabled: State.has-frontlight;
-        separator: root.reader;
-        committed(value) => { Commands.action("settings", "set", "brightness=" + value); }
-    }
-    warmth := NativeSlider {
-        x: 0px; y: root.row-height; width: parent.width; height: root.row-height;
-        label: Strings.warmth; label-width: root.label-width; value-width: root.value-width;
-        value: State.warmth; enabled: State.has-warmth;
-        separator: root.reader;
-        committed(value) => { Commands.action("settings", "set", "warmth=" + value); }
-    }
-    contrast-control := NativeSlider {
-        x: 0px; y: root.row-height * 2; width: parent.width; height: root.row-height;
-        label: Strings.contrast; label-width: root.label-width; value-width: root.value-width;
-        value: State.contrast; minimum: -2; maximum: 2; contrast: true;
-        separator: root.reader;
-        committed(value) => { Commands.action("settings", "set", "contrast=" + value); }
-    }
-    ToggleRow {
-        x: 0px; y: root.row-height * 3 + root.night-gap; width: parent.width; height: root.row-height;
-        text: Strings.night-mode; value: State.night-mode;
-        toggled => { Commands.action("settings", "set", "night-mode=" + (self.value ? "false" : "true")); }
+    height: panel.preferred-height;
+
+    panel := KindleFrontlightPanel {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        brightness: State.brightness;
+        warmth: State.warmth;
+        brightness-available: State.has-frontlight;
+        warmth-available: State.has-warmth;
+        show-night-mode: true;
+        night-mode: State.night-mode;
+        night-mode-available: true;
+        input-epoch: State.reader-input-epoch;
+        brightness-label: Strings.brightness;
+        warmth-label: Strings.warmth;
+        night-mode-label: Strings.night-mode;
+        brightness-committed(v) => { Commands.action("settings", "set", "brightness=" + v); }
+        warmth-committed(v) => { Commands.action("settings", "set", "warmth=" + v); }
+        night-mode-toggled(next) => { Commands.action("settings", "set", "night-mode=" + (next ? "true" : "false")); }
+
+        KindleScaleRow {
+            label: Strings.contrast;
+            value: State.contrast;
+            minimum: -2;
+            maximum: 2;
+            separator: true;
+            input-epoch: State.reader-input-epoch;
+            value-override: State.contrast == 0 ? Strings.standard : State.contrast > 0 ? "+" + State.contrast : "" + State.contrast;
+            committed(v) => { Commands.action("settings", "set", "contrast=" + v); }
+        }
     }
 }
 
 export component RefreshOptions inherits Rectangle {
     in property <bool> reader: false;
-    property <length> cell-height: State.large-screen ? (root.reader ? 52px : 50px) : 44px;
-    property <length> segment-text-size: State.large-screen && root.reader ? 19px : Theme.caption;
     property <bool> fast: State.display-mode == "fast";
     property <bool> high-quality: State.display-mode == "high_quality";
-    property <[int]> refresh-values: [1, 3, 6, 10, 0];
-    property <[string]> mode-values: ["fast", "normal", "high_quality", "kindle"];
-    height: display.y + display.height;
-    BodyText {
-        x: 0px; y: 0px; width: max(0px, clear.x - 12px); height: Theme.touch;
-        text: Strings.refresh-interval;
-    }
-    clear := InlineAction {
-        x: parent.width - self.width; y: 0px;
-        width: self.preferred-width;
-        text: Strings.refresh-now;
-        clicked => { Commands.refresh("full"); }
-    }
-    interval := SegmentedControl {
-        x: 0px; y: Theme.touch + (root.reader ? 6px : 4px); width: parent.width;
-        labels: [Strings.refresh-each, "3 " + Strings.pages-unit, "6 " + Strings.pages-unit, "10 " + Strings.pages-unit,
-            root.fast ? Strings.refresh-manual : Strings.refresh-chapter];
-        enabled: !root.fast && !root.high-quality;
-        selected: root.fast ? 4 : root.high-quality || State.refresh-every == 1 ? 0 :
-            State.refresh-every == 3 ? 1 : State.refresh-every == 6 ? 2 : State.refresh-every == 10 ? 3 : 4;
-        cell-height: root.cell-height;
-        text-size: root.segment-text-size;
-        chosen(index) => { if index != self.selected { Commands.action("settings", "set", "refresh-every=" + root.refresh-values[index]); } }
-    }
-    display-label := OptionSectionLabel {
-        x: 0px; y: interval.y + interval.height + (root.reader ? (State.large-screen ? 18px : 14px) : (State.large-screen ? 26px : 20px));
+    height: panel.preferred-height;
+
+    panel := ComicPicturePanel {
+        x: 0px;
+        y: 0px;
         width: parent.width;
-        text: Strings.display-mode;
-        reader: root.reader;
-    }
-    display := SegmentedControl {
-        x: 0px; y: display-label.y + display-label.height + 8px; width: parent.width;
-        labels: [Strings.display-fast, Strings.display-normal, Strings.display-high-quality, Strings.display-kindle];
-        selected: root.fast ? 0 : root.high-quality ? 2 : State.display-mode == "kindle" ? 3 : 1;
-        cell-height: root.cell-height;
-        text-size: root.segment-text-size;
-        chosen(index) => { if index != self.selected { Commands.action("settings", "set", "display-mode=" + root.mode-values[index]); } }
+        interval-label: Strings.refresh-interval;
+        refresh-now-label: Strings.refresh-now;
+        interval-options: [
+            { id: "1", label: Strings.refresh-each },
+            { id: "3", label: "3 " + Strings.pages-unit },
+            { id: "6", label: "6 " + Strings.pages-unit },
+            { id: "10", label: "10 " + Strings.pages-unit },
+            { id: "0", label: root.fast ? Strings.refresh-manual : Strings.refresh-chapter },
+        ];
+        interval-value: root.fast ? "0" : root.high-quality || State.refresh-every == 1 ? "1" :
+            State.refresh-every == 3 ? "3" : State.refresh-every == 6 ? "6" :
+            State.refresh-every == 10 ? "10" : "0";
+        interval-enabled: !root.fast && !root.high-quality;
+        show-display-mode: true;
+        display-mode-label: Strings.display-mode;
+        display-mode-options: [
+            { id: "fast", label: Strings.display-fast },
+            { id: "normal", label: Strings.display-normal },
+            { id: "high_quality", label: Strings.display-high-quality },
+            { id: "kindle", label: Strings.display-kindle },
+        ];
+        display-mode-value: root.fast ? "fast" : root.high-quality ? "high_quality" : State.display-mode == "kindle" ? "kindle" : "normal";
+        show-dither: false;
+        show-contrast: false;
+        interval-selected(v) => { Commands.action("settings", "set", "refresh-every=" + v); }
+        display-mode-selected(v) => { Commands.action("settings", "set", "display-mode=" + v); }
+        refresh-now => { Commands.refresh("full"); }
     }
 }

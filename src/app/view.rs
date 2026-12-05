@@ -1008,6 +1008,11 @@ impl App {
         self.sync_server_configuration_state();
         let profile = self.platform.profile();
         state.set_large_screen(profile.is_scribe());
+        if let Some(ui) = self.ui.upgrade() {
+            let kindle_theme = ui.global::<crate::ui::KindleTheme>();
+            kindle_theme.set_scribe(profile.is_scribe());
+            kindle_theme.set_dark_surface(self.prefs.night_mode);
+        }
         state.set_landscape(self.display_landscape());
         state.set_route(self.route.clone().into());
         state.set_reader_image_ready(self.displayed_reader.is_some());

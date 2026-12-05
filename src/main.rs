@@ -441,8 +441,10 @@ fn run(arguments: Arguments) -> Result<()> {
         Fonts::register_bootstrap(&ui)?;
         aidoku_kindle::reader_timing::mark("startup_bootstrap_font_registered");
     }
-    ui.global::<State>()
-        .set_large_screen(arguments.device.is_scribe());
+    let is_scribe = arguments.device.is_scribe();
+    ui.global::<State>().set_large_screen(is_scribe);
+    ui.global::<aidoku_kindle::ui::KindleTheme>()
+        .set_scribe(is_scribe);
     ui.global::<State>().set_landscape(arguments.landscape);
     let (width, height) = platform.runtime_logical_size(arguments.landscape);
     ui.set_canvas_width(width as f32);

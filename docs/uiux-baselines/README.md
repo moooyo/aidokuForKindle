@@ -36,6 +36,13 @@ the viewer and image links resolve within the baseline directory.
 
 ## Scene index
 
+The [2026-12-06 T3-C `@kindle-ui` candidate](2026-12-06-t3c-kindle-ui/README.md)
+records 13 paired reader and settings scenes (26 PNGs, 572 checks) across Kindle
+Scribe (`scribe`, 930 x 1240) and Kindle Paperwhite 6 (`pw6`, 632 x 840) after
+migrating Aidoku's reader HUD, progress bar, tap-zone overlay, reading/picture/
+frontlight panels, and sleep screen to `kindle-dev-kit`'s shared `@kindle-ui`
+layers (`70bec69`). Earlier baselines remain frozen and unchanged.
+
 The [2026-11-25 portrait UI handoff](../UI_HANDOFF_20261125.md) describes the
 new design, paired Scribe/Paperwhite comparison procedure, and replay scripts.
 It does not replace the frozen baseline above.

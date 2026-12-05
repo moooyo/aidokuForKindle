@@ -136,6 +136,10 @@ impl Fonts {
         ui.global::<Theme>().set_sans(STARTUP_FAMILY.into());
         ui.global::<Theme>().set_serif(STARTUP_FAMILY.into());
         ui.global::<Theme>().set_numbers(STARTUP_FAMILY.into());
+        let kt = ui.global::<aidoku_kindle::ui::KindleTheme>();
+        kt.set_sans_font(STARTUP_FAMILY.into());
+        kt.set_serif_font(STARTUP_FAMILY.into());
+        kt.set_numeric_font(STARTUP_FAMILY.into());
         Ok(())
     }
 
@@ -486,16 +490,20 @@ impl Fonts {
             wire_locale_fallback();
             self.locale_fallback_wired = true;
         }
+        let kt = ui.global::<aidoku_kindle::ui::KindleTheme>();
         if self.using_startup_sans {
             ui.global::<Theme>().set_sans("Noto Sans CJK SC".into());
+            kt.set_sans_font("Noto Sans CJK SC".into());
             self.using_startup_sans = false;
         }
         if self.using_startup_serif {
             ui.global::<Theme>().set_serif("Noto Serif CJK SC".into());
+            kt.set_serif_font("Noto Serif CJK SC".into());
             self.using_startup_serif = false;
         }
         if self.using_startup_numbers {
             ui.global::<Theme>().set_numbers("Literata".into());
+            kt.set_numeric_font("Literata".into());
             self.using_startup_numbers = false;
         }
         self.registered = BUNDLED_FONTS.len();
@@ -526,6 +534,10 @@ impl Fonts {
         ui.global::<Theme>().set_sans(sans.into());
         ui.global::<Theme>().set_serif(serif.into());
         ui.global::<Theme>().set_numbers(numbers.into());
+        let kt = ui.global::<aidoku_kindle::ui::KindleTheme>();
+        kt.set_sans_font(sans.into());
+        kt.set_serif_font(serif.into());
+        kt.set_numeric_font(numbers.into());
         crate::FONT_INITIALIZATIONS.fetch_add(1, Ordering::AcqRel);
         #[cfg(feature = "startup-stage-diagnostics")]
         startup_transition(StartupTransition::FontsRegistered);

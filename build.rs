@@ -1,4 +1,4 @@
-use std::{env, fs, io::Read, path::PathBuf};
+use std::{collections::HashMap, env, fs, io::Read, path::PathBuf};
 
 const BUNDLED_FONT_FILES: &[&str] = &[
     "NotoSansSC-Regular.otf",
@@ -568,10 +568,13 @@ fn main() {
     fs::write(output.join("strings.slint"), translations).expect("Write generated translations");
     fs::write(output.join("translation_setters.rs"), setters)
         .expect("Write generated translation setters");
+    let ui_kit = PathBuf::from("third_party/kindle-dev-kit/ui");
+    println!("cargo:rerun-if-changed={}", ui_kit.display());
     slint_build::compile_with_config(
         "ui/app.slint",
         slint_build::CompilerConfiguration::new()
             .with_include_paths(vec![output])
+            .with_library_paths(HashMap::from([("kindle-ui".into(), ui_kit)]))
             .with_style("fluent".into()),
     )
     .expect("Compile the application interface");
