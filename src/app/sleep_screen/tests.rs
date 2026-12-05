@@ -109,24 +109,11 @@ fn selected_sleep_book_survives_navigation_and_is_saved() -> Result<()> {
     Ok(())
 }
 
-struct HeadlessPlatform {
-    window: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
-}
-
-impl slint::platform::Platform for HeadlessPlatform {
-    fn create_window_adapter(
-        &self,
-    ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-        Ok(self.window.clone())
-    }
-}
-
 fn with_ui(work: impl FnOnce(&AppWindow) -> Result<()> + Send + 'static) -> Result<()> {
     std::thread::spawn(move || {
-        let window = slint::platform::software_renderer::MinimalSoftwareWindow::new(
+        let _harness = kindle_ui_harness::HeadlessHarness::install_thread_local(
             slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
-        );
-        slint::platform::set_platform(Box::new(HeadlessPlatform { window }))?;
+        )?;
         let ui = AppWindow::new()?;
         ui.global::<State>().set_booting(false);
         work(&ui)

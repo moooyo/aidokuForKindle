@@ -1666,27 +1666,12 @@ mod tests {
         static READER_TEST_PLATFORM_INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    struct ReaderTestPlatform {
-        window: Rc<slint::platform::software_renderer::MinimalSoftwareWindow>,
-    }
-
-    impl slint::platform::Platform for ReaderTestPlatform {
-        fn create_window_adapter(
-            &self,
-        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
-        {
-            Ok(self.window.clone())
-        }
-    }
-
     fn reader_test_window() -> AppWindow {
         READER_TEST_PLATFORM_INSTALLED.with(|installed| {
             if !installed.get() {
-                slint::platform::set_platform(Box::new(ReaderTestPlatform {
-                    window: slint::platform::software_renderer::MinimalSoftwareWindow::new(
-                        slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
-                    ),
-                }))
+                let _ = kindle_ui_harness::HeadlessHarness::install_thread_local(
+                    slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+                )
                 .unwrap();
                 installed.set(true);
             }

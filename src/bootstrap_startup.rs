@@ -789,23 +789,12 @@ fn publish(sender: &Sender<StartupEvent>, wake: &StartupWake, event: StartupEven
 mod tests {
     use super::*;
 
-    struct TestDisplay(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
-
-    impl slint::platform::Platform for TestDisplay {
-        fn create_window_adapter(
-            &self,
-        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
-            Ok(self.0.clone())
-        }
-    }
-
     #[test]
     fn in_flight_resources_never_publish_the_library_or_activate_normal_work() -> Result<()> {
         std::thread::spawn(|| -> Result<()> {
-            use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-            slint::platform::set_platform(Box::new(TestDisplay(MinimalSoftwareWindow::new(
-                RepaintBufferType::ReusedBuffer,
-            ))))?;
+            let _harness = kindle_ui_harness::HeadlessHarness::install_thread_local(
+                slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+            )?;
             let ui = AppWindow::new()?;
             ui.global::<State>().set_booting(true);
             let dir = tempfile::tempdir()?;

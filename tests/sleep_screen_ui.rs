@@ -5,12 +5,11 @@
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
     fs,
     io::Read,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -21,59 +20,19 @@ use aidoku_kindle::{
 };
 use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
+use kindle_ui_harness::HeadlessHarness;
 use serde_json::{Value, json};
 use slint::{
     ComponentHandle, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer,
     fontique_010::fontique,
-    platform::{
-        EventLoopProxy, WindowAdapter,
-        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
-    },
+    platform::software_renderer::MinimalSoftwareWindow,
 };
 
-type Callback = Box<dyn FnOnce() + Send>;
-type EventQueue = Arc<Mutex<VecDeque<Callback>>>;
-
-struct OffscreenPlatform {
-    window: Rc<MinimalSoftwareWindow>,
-    events: EventQueue,
-    started: Instant,
-}
-
-struct OffscreenProxy(EventQueue);
-
-impl EventLoopProxy for OffscreenProxy {
-    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
-        Ok(())
-    }
-
-    fn invoke_from_event_loop(&self, event: Callback) -> Result<(), slint::EventLoopError> {
-        self.0.lock().unwrap().push_back(event);
-        Ok(())
-    }
-}
-
-impl slint::platform::Platform for OffscreenPlatform {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.window.clone())
-    }
-
-    fn duration_since_start(&self) -> Duration {
-        self.started.elapsed()
-    }
-
-    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
-        Some(Box::new(OffscreenProxy(self.events.clone())))
-    }
-}
-
-fn drain_events(events: &EventQueue) {
-    for _ in 0..10_000 {
-        let next = events.lock().unwrap().pop_front();
-        let Some(next) = next else { return };
-        next();
-    }
-    panic!("The offline control queue did not become idle");
+fn drain_events(harness: &HeadlessHarness) {
+    assert!(
+        harness.drain_events(10_000) < 10_000,
+        "The offline control queue did not become idle"
+    );
 }
 
 fn register_fonts() -> Result<()> {
@@ -700,15 +659,14 @@ fn assert_reader_toolbar_interactions(
 
 #[test]
 fn sleep_screen_preserves_complete_covers_text_and_retained_reader_at_all_layouts() -> Result<()> {
-    let events = EventQueue::default();
-    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(OffscreenPlatform {
-        window: window.clone(),
-        events: events.clone(),
-        started: Instant::now(),
-    }))
-    .map_err(|error| anyhow::anyhow!("Install the offline software platform: {error}"))?;
+    let harness = HeadlessHarness::install()
+        .map_err(|error| anyhow::anyhow!("Install the offline software platform: {error}"))?;
     let ui = AppWindow::new()?;
+    let window = harness
+        .active_window()
+        .context("Headless harness must capture the instantiated window")?
+        .raw_window()
+        .clone();
     register_fonts()?;
     ui.show()?;
     let directory = tempfile::tempdir()?;
@@ -828,7 +786,7 @@ fn sleep_screen_preserves_complete_covers_text_and_retained_reader_at_all_layout
             ui.global::<State>().set_booting(false);
             let deadline = Instant::now() + Duration::from_secs(20);
             loop {
-                drain_events(&events);
+                drain_events(&harness);
                 app.borrow_mut().poll();
                 let snapshot = app.borrow().snapshot();
                 if ui.global::<State>().get_reader_image_ready()
@@ -979,7 +937,7 @@ fn sleep_screen_preserves_complete_covers_text_and_retained_reader_at_all_layout
                 "The offline application must release its owned worker before the next layout"
             );
             drop(app);
-            drain_events(&events);
+            drain_events(&harness);
         }
     }
     if let Some(root) = evidence.as_deref() {

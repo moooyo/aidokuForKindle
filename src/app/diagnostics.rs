@@ -466,24 +466,12 @@ mod startup_library_log_tests {
         }
     }
 
-    struct TestDisplay(Rc<slint::platform::software_renderer::MinimalSoftwareWindow>);
-
-    impl slint::platform::Platform for TestDisplay {
-        fn create_window_adapter(
-            &self,
-        ) -> std::result::Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
-        {
-            Ok(self.0.clone())
-        }
-    }
-
     #[test]
     fn projected_library_log_uses_the_rendered_state_without_cover_reads() -> Result<()> {
         std::thread::spawn(|| -> Result<()> {
-            use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-            slint::platform::set_platform(Box::new(TestDisplay(MinimalSoftwareWindow::new(
-                RepaintBufferType::ReusedBuffer,
-            ))))?;
+            let _harness = kindle_ui_harness::HeadlessHarness::install_thread_local(
+                slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+            )?;
             let ui = AppWindow::new()?;
             let state = ui.global::<State>();
             state.set_booting(true);
