@@ -64,8 +64,9 @@ the existing Regular and Black faces. Their outlines and assets remain intact.
   Copyright 2017 The Literata Project Authors.
 
 All three families are distributed under SIL Open Font License 1.1. Complete
-license text is retained in `NotoSansCJK-LICENSE.txt`,
-`NotoSerifCJK-LICENSE.txt`, and `Literata-OFL.txt`. Copyright and license name
+license text is retained in `third_party/kindle-dev-kit/assets/fonts/NotoSansCJK-LICENSE.txt`,
+`third_party/kindle-dev-kit/assets/fonts/NotoSerifCJK-LICENSE.txt`, and `Literata-OFL.txt`
+(all bundled under `licenses/fonts/`). Copyright and license name
 records are preserved inside every prepared face and in `manifest.json`.
 
 ## Coverage and preparation

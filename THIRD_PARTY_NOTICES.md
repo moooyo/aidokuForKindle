@@ -51,12 +51,12 @@ source-package authors retain their own licenses.
 - Revision: `49aebad1c1cfbbcaa9288ffed5161e79e57c3679`.
 - Copyright: 2009, The Android Open Source Project.
 - License: Apache License 2.0; the complete upstream notice and license are in
-  `assets/pinyin/LICENSE-AOSP.txt`.
+  `third_party/kindle-dev-kit/assets/pinyin/LICENSE-AOSP.txt`.
 - Source data: `jni/data/rawdict_utf16_65105_freq.txt`.
 - Transformation: lowercase toneless Pinyin/phrase/frequency-rank TSV provided
   canonically by `third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv` and
   reproduced by `third_party/kindle-dev-kit/assets/pinyin/generate_dictionary.py`;
-  `assets/pinyin/` retains `LICENSE-AOSP.txt` and `README.md` for packaging.
+  `assets/pinyin/README.md` retains the local packaging documentation.
 
 The 65,105-entry dictionary and the offline candidate-engine approach are shared
 with the sibling WeRead project. Android's decoder, JNI implementation, and
@@ -66,8 +66,8 @@ binary dictionary are not included.
 
 | Family | Upstream and copyright | License text |
 | --- | --- | --- |
-| Noto Sans CJK SC and Aidoku Locale Fallback | [Noto CJK](https://github.com/notofonts/noto-cjk), Copyright 2014-2021 Adobe | `assets/fonts/NotoSansCJK-LICENSE.txt` |
-| Noto Serif CJK SC | [Noto CJK](https://github.com/notofonts/noto-cjk), Copyright 2017-2024 Adobe | `assets/fonts/NotoSerifCJK-LICENSE.txt` |
+| Noto Sans CJK SC and Aidoku Locale Fallback | [Noto CJK](https://github.com/notofonts/noto-cjk), Copyright 2014-2021 Adobe | `third_party/kindle-dev-kit/assets/fonts/NotoSansCJK-LICENSE.txt` |
+| Noto Serif CJK SC | [Noto CJK](https://github.com/notofonts/noto-cjk), Copyright 2017-2024 Adobe | `third_party/kindle-dev-kit/assets/fonts/NotoSerifCJK-LICENSE.txt` |
 | Literata | [Literata](https://github.com/googlefonts/literata), Copyright 2017 The Literata Project Authors | `assets/fonts/Literata-OFL.txt` |
 
 All three font families use SIL Open Font License 1.1. The repository bundles

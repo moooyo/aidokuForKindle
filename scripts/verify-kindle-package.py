@@ -70,7 +70,7 @@ def expected_inputs(root: Path) -> dict[str, Path]:
         "kindle-dev-kit": ("third_party/kindle-dev-kit", ("LICENSE", "THIRD_PARTY_NOTICES.md")),
         "image-triangle": ("vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
         "libjpeg-turbo": ("vendor/libjpeg-turbo-3.1.0", ("LICENSE.md", "README.ijg", "AIDOKU_PROVENANCE.md")),
-        "pinyin": ("assets/pinyin", ("LICENSE-AOSP.txt", "README.md")),
+        "pinyin": ("assets/pinyin", ("README.md",)),
         "sources": ("src/sources", ("aidoku-rs.LICENSE", "README.md")),
         "icons": ("assets/icons", ("README.md",)),
         "demo": ("assets/demo", ("README.md", "manifest.json")),
@@ -78,9 +78,16 @@ def expected_inputs(root: Path) -> dict[str, Path]:
     for category, (directory, names) in groups.items():
         for name in names:
             inputs[f"aidoku/licenses/{category}/{name}"] = root / directory / name
+    inputs["aidoku/licenses/pinyin/LICENSE-AOSP.txt"] = (
+        root / "third_party/kindle-dev-kit/assets/pinyin/LICENSE-AOSP.txt"
+    )
     for path in (root / "assets/fonts").iterdir():
         if path.is_file() and path.suffix in (".txt", ".json", ".md"):
             inputs[f"aidoku/licenses/fonts/{path.name}"] = path
+    for name in ("NotoSansCJK-LICENSE.txt", "NotoSerifCJK-LICENSE.txt"):
+        inputs[f"aidoku/licenses/fonts/{name}"] = (
+            root / "third_party/kindle-dev-kit/assets/fonts" / name
+        )
     return inputs
 
 

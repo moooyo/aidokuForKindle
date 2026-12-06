@@ -70,7 +70,7 @@ for notice in LICENSE.md README.ijg AIDOKU_PROVENANCE.md; do
 done
 # Fonts, dictionary data, and icons are embedded in the ELF. Retain their full
 # license/provenance records without staging another copy of those payloads.
-install -m 644 assets/pinyin/LICENSE-AOSP.txt assets/pinyin/README.md "$STAGING_ROOT/aidoku/licenses/pinyin/"
+install -m 644 third_party/kindle-dev-kit/assets/pinyin/LICENSE-AOSP.txt assets/pinyin/README.md "$STAGING_ROOT/aidoku/licenses/pinyin/"
 install -m 644 src/sources/aidoku-rs.LICENSE src/sources/README.md "$STAGING_ROOT/aidoku/licenses/sources/"
 install -m 644 assets/icons/README.md "$STAGING_ROOT/aidoku/licenses/icons/README.md"
 install -m 644 assets/demo/README.md assets/demo/manifest.json "$STAGING_ROOT/aidoku/licenses/demo/"
@@ -79,6 +79,9 @@ if [ -d assets/fonts ]; then
     for notice in assets/fonts/*.txt assets/fonts/*.json assets/fonts/*.md; do
         [ -f "$notice" ] || continue
         install -m 644 "$notice" "$STAGING_ROOT/aidoku/licenses/fonts/$(basename "$notice")"
+    done
+    for notice in NotoSansCJK-LICENSE.txt NotoSerifCJK-LICENSE.txt; do
+        install -m 644 "third_party/kindle-dev-kit/assets/fonts/$notice" "$STAGING_ROOT/aidoku/licenses/fonts/$notice"
     done
 fi
 python3 scripts/package-kindle.py --staging "$STAGING_ROOT" --output dist/aidoku-kindle-development.zip --byte-verified

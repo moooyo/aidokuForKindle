@@ -20,7 +20,9 @@ never silently discarded on submission.
 - Source: `jni/data/rawdict_utf16_65105_freq.txt`.
 - Copyright: 2009, The Android Open Source Project.
 - License: Apache License, Version 2.0. The complete upstream NOTICE and license
-  are preserved verbatim in `LICENSE-AOSP.txt`.
+  are preserved verbatim in
+  `third_party/kindle-dev-kit/assets/pinyin/LICENSE-AOSP.txt` (bundled alongside
+  this file in `licenses/pinyin/LICENSE-AOSP.txt`).
 
 The dictionary license is independent of the application license. Android's
 decoder, binary dictionary, JNI implementation, and other source code are not

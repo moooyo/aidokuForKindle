@@ -64,7 +64,7 @@ def production_inputs(root: Path, application: Path) -> dict[str, Path]:
     groups = {
         "backend": ("third_party/kindle-dev-kit/crates/slint-backend-kindle", ("LICENSE-MIT", "LICENSE-APACHE", "UPSTREAM_REVISION", "PATCHES.md", "AIDOKU_PROVENANCE.md")),
         "image-triangle": ("vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
-        "pinyin": ("assets/pinyin", ("LICENSE-AOSP.txt", "README.md")),
+        "pinyin": ("assets/pinyin", ("README.md",)),
         "sources": ("src/sources", ("aidoku-rs.LICENSE", "README.md")),
         "icons": ("assets/icons", ("README.md",)),
         "demo": ("assets/demo", ("README.md", "manifest.json")),
@@ -72,6 +72,9 @@ def production_inputs(root: Path, application: Path) -> dict[str, Path]:
     for category, (directory, names) in groups.items():
         for name in names:
             inputs[f"aidoku/licenses/{category}/{name}"] = root / directory / name
+    inputs["aidoku/licenses/pinyin/LICENSE-AOSP.txt"] = (
+        root / "third_party/kindle-dev-kit/assets/pinyin/LICENSE-AOSP.txt"
+    )
     for category in ("fonts", "startup"):
         directory = root / "assets" / category
         if not directory.is_dir() or directory.is_symlink():
@@ -81,6 +84,10 @@ def production_inputs(root: Path, application: Path) -> dict[str, Path]:
         for path in sorted(directory.iterdir()):
             if path.suffix in (".txt", ".json", ".md"):
                 inputs[f"aidoku/licenses/{category}/{path.name}"] = path
+    for name in ("NotoSansCJK-LICENSE.txt", "NotoSerifCJK-LICENSE.txt"):
+        inputs[f"aidoku/licenses/fonts/{name}"] = (
+            root / "third_party/kindle-dev-kit/assets/fonts" / name
+        )
     return inputs
 
 
