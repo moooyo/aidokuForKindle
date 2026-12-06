@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
     io::{Read, Write},
-    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
+    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -151,11 +151,11 @@ impl Drop for PairingServer {
 
 fn lan_address() -> Result<Ipv4Addr> {
     // UDP connect selects a route without transmitting a packet or requiring Internet access.
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
-    match socket.local_addr()?.ip() {
-        IpAddr::V4(address) if !address.is_loopback() && !address.is_unspecified() => Ok(address),
-        _ => bail!("An active IPv4 local-network address is required"),
+    let address = kindle_hw::discover_local_ipv4(SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 9))?;
+    if !address.is_loopback() && !address.is_unspecified() {
+        Ok(address)
+    } else {
+        bail!("An active IPv4 local-network address is required");
     }
 }
 

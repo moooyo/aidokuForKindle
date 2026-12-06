@@ -273,10 +273,9 @@ mod linux {
     }
 
     fn birth(pid: u32) -> io::Result<u64> {
-        let s = fs::read_to_string(format!("/proc/{pid}/stat"))?;
-        s.rsplit_once(')')
-            .and_then(|(_, tail)| tail.split_whitespace().nth(19))
-            .and_then(|s| s.parse().ok())
+        let raw = fs::read(format!("/proc/{pid}/stat"))?;
+        kindle_hw::parse_proc_stat_bytes(&raw)
+            .map(|stat| stat.start_ticks)
             .filter(|&n| n != 0)
             .ok_or_else(invalid)
     }

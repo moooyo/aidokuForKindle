@@ -401,31 +401,29 @@ fn process_identity(pid: u32) -> Result<ProcessIdentity> {
     use std::os::unix::fs::MetadataExt;
     ensure!(pid > 1, "Invalid native process identifier");
     let path = PathBuf::from(format!("/proc/{pid}"));
-    let raw = fs::read_to_string(path.join("stat"))?;
+    let raw = fs::read(path.join("stat"))?;
     ensure!(
         raw.len() <= MAX_STATUS_BYTES,
         "The native process record is too large"
     );
-    let (head, tail) = raw
-        .rsplit_once(") ")
-        .context("Invalid native process stat record")?;
+    let stat =
+        kindle_hw::parse_proc_stat_bytes(&raw).context("Invalid native process stat record")?;
     ensure!(
-        head.starts_with(&format!("{pid} (")),
+        u32::try_from(stat.pid).ok() == Some(pid),
         "The native process identifier changed"
     );
-    let values = tail.split_ascii_whitespace().collect::<Vec<_>>();
     ensure!(
-        values.len() >= 20 && !matches!(values[0], "Z" | "X" | "x"),
+        !matches!(stat.state, b'Z' | b'X' | b'x'),
         "The native process is no longer alive"
     );
     let executable_path = path.join("exe");
     let metadata = fs::metadata(&executable_path)?;
     Ok(ProcessIdentity {
         pid,
-        parent: values[1].parse()?,
-        group: values[2].parse()?,
-        session: values[3].parse()?,
-        birth: values[19].parse()?,
+        parent: u32::try_from(stat.ppid).context("Invalid native parent pid")?,
+        group: u32::try_from(stat.pgrp).context("Invalid native process group")?,
+        session: u32::try_from(stat.session).context("Invalid native process session")?,
+        birth: stat.start_ticks,
         executable: ExecutableIdentity {
             path: fs::read_link(executable_path)?,
             device: metadata.dev(),

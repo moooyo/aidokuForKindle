@@ -26,7 +26,7 @@ pub(crate) use decode_scheduler::{
 use std::{
     borrow::Cow,
     fs,
-    io::{BufReader, Cursor, Read},
+    io::{BufReader, Cursor},
     path::Path,
     sync::Arc,
 };
@@ -184,9 +184,7 @@ pub fn render_page(path: impl AsRef<Path>, options: &ImageOptions) -> Result<Gra
         .len();
     ensure!(size <= MAX_PAGE_BYTES, "The compressed page exceeds 32 MiB");
     let file = fs::File::open(path).with_context(|| format!("Open image: {}", path.display()))?;
-    let mut bytes = Vec::with_capacity(size as usize);
-    file.take(MAX_PAGE_BYTES + 1)
-        .read_to_end(&mut bytes)
+    let bytes = kindle_hw::read_bounded_stream(file, MAX_PAGE_BYTES as usize)
         .with_context(|| format!("Read image: {}", path.display()))?;
     decode_page(&bytes, options)
 }
@@ -700,10 +698,8 @@ struct CropRect {
 }
 
 fn png_decoder(bytes: &[u8]) -> Result<png::Decoder<Cursor<&[u8]>>> {
-    ensure!(
-        !bytes.is_empty() && bytes.len() as u64 <= MAX_PAGE_BYTES,
-        "The compressed page is empty or exceeds 32 MiB"
-    );
+    kindle_imaging::validate_encoded_len(bytes.len(), MAX_PAGE_BYTES as usize)
+        .map_err(|_| anyhow::anyhow!("The compressed page is empty or exceeds 32 MiB"))?;
     let mut decoder = png::Decoder::new_with_limits(
         Cursor::new(bytes),
         png::Limits {
