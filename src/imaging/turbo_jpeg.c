@@ -22,8 +22,8 @@
 #include "jsimddct.h"
 #include "simd/jsimd.h"
 
-extern void aidoku_reader_rgb8_luma(uint8_t *restrict out, const uint8_t *restrict src, size_t count);
-extern void aidoku_cover_rgb8_luma(uint8_t *restrict out, const uint8_t *restrict src, size_t count);
+extern void kindle_neon_rgb8_luma_rec709(uint8_t *restrict out, const uint8_t *restrict src, size_t count);
+extern void kindle_neon_rgb8_luma_exact(uint8_t *restrict out, const uint8_t *restrict src, size_t count);
 
 /* Runtime NEON check is performed by the Rust caller via AT_HWCAP (HWCAP_NEON)
  * before invoking aidoku_turbo_jpeg_decode_gray on ARMv7 Linux. */
@@ -175,9 +175,9 @@ AIDOKU_UNSUPPORTED_INIT1(j16init_lossless_decompressor)
 static void convert_rgb_strip(uint8_t *dst, const uint8_t *src, size_t count, int reader_luma) {
 #ifdef AIDOKU_LJT_NEON
     if (reader_luma) {
-        aidoku_reader_rgb8_luma(dst, src, count);
+        kindle_neon_rgb8_luma_rec709(dst, src, count);
     } else {
-        aidoku_cover_rgb8_luma(dst, src, count);
+        kindle_neon_rgb8_luma_exact(dst, src, count);
     }
 #else
     if (reader_luma) {

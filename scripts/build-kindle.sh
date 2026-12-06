@@ -64,7 +64,7 @@ TEXT_ORDER_SCRIPT=$CARGO_TARGET_DIR/kindle-text-order.ld
 python3 "$REPO_ROOT/third_party/kindle-dev-kit/linker/generate_linker_script.py" \
     --profile "$SCRIPT_DIR/kindle-linker-profile.json" \
     --output "$TEXT_ORDER_SCRIPT"
-RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-T,$TEXT_ORDER_SCRIPT" \
+RUSTFLAGS=$(kindle_rustflags_neon "-C link-arg=-Wl,-T,$TEXT_ORDER_SCRIPT") \
     cargo zigbuild --locked --profile "$CARGO_PROFILE" --no-default-features --features kindle --target "$TARGET"
 NATIVE_QUERY_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-native-query
 sh "$SCRIPT_DIR/build-native-query.sh" "$NATIVE_QUERY_HELPER"
@@ -105,9 +105,7 @@ install -m 755 packaging/kual/set-profile.sh "$STAGING_ROOT/extensions/aidoku/"
 for notice in LICENSE-MIT LICENSE-APACHE UPSTREAM_REVISION PATCHES.md AIDOKU_PROVENANCE.md; do
     install -m 644 "third_party/kindle-dev-kit/crates/slint-backend-kindle/$notice" "$STAGING_ROOT/aidoku/licenses/backend/$notice"
 done
-for notice in LICENSE THIRD_PARTY_NOTICES.md; do
-    install -m 644 "third_party/kindle-dev-kit/$notice" "$STAGING_ROOT/aidoku/licenses/kindle-dev-kit/$notice"
-done
+kindle_stage_notices third_party/kindle-dev-kit "$STAGING_ROOT/aidoku/licenses/kindle-dev-kit"
 for notice in README.md LICENSE-MIT LICENSE-APACHE; do
     install -m 644 "vendor/image-triangle-reference-0.25.10/$notice" "$STAGING_ROOT/aidoku/licenses/image-triangle/$notice"
 done

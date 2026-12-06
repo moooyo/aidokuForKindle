@@ -12,11 +12,14 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import re
+import sys
 import tarfile
 import tomllib
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY / "third_party/kindle-dev-kit/tools"))
+import arm_elf_check  # noqa: E402
 
 
 def sha256(content: bytes) -> str:
@@ -176,28 +179,23 @@ def main() -> None:
             payload_hashes[name] = digest
             records.append({"path": name, "bytes": len(content), "mode": f"{mode:o}", "sha256": digest})
         application = payload["aidoku/app/aidoku"][0]
-        if len(application) < 52 or application[:7] != b"\x7fELF\x01\x01\x01" or int.from_bytes(application[18:20], "little") != 40:
-            raise ValueError("The application must be a prebuilt ELF32 little-endian ARM executable")
+        arm_elf_check.assert_arm32_le_elf_bytes(application, "aidoku/app/aidoku")
         if arguments.native_query_helper is not None:
             query = payload["aidoku/app/aidoku-native-query"][0]
-            if (len(query) < 52 or query[:7] != b"\x7fELF\x01\x01\x01"
-                    or int.from_bytes(query[18:20], "little") != 40
-                    or int.from_bytes(query[36:40], "little") & 0x600 != 0x400):
-                raise ValueError("The query helper must be a prebuilt ELF32 ARM hard-float executable")
+            arm_elf_check.assert_arm32_le_elf_bytes(
+                query, "aidoku/app/aidoku-native-query", require_hard_float=True
+            )
         if arguments.startup_portrait_helper is not None:
             helper = payload["aidoku/app/aidoku-startup-portrait"][0]
-            if (len(helper) < 52 or helper[:7] != b"\x7fELF\x01\x01\x01"
-                    or int.from_bytes(helper[16:18], "little") not in (2, 3)
-                    or int.from_bytes(helper[18:20], "little") != 40
-                    or int.from_bytes(helper[36:40], "little") & 0x600 != 0x400):
-                raise ValueError("The portrait supervisor must be a prebuilt ELF32 ARM hard-float executable")
+            arm_elf_check.assert_arm32_le_elf_bytes(
+                helper, "aidoku/app/aidoku-startup-portrait", require_hard_float=True
+            )
         if arguments.native_catalog_dir is not None:
             for name in ("aidoku-library-dispatch", "aidoku-entry-hooks.so", "aidoku-catalog-client"):
                 content = payload["aidoku/native-catalog/" + name][0]
-                if (len(content) < 52 or content[:7] != b"\x7fELF\x01\x01\x01"
-                        or int.from_bytes(content[18:20], "little") != 40
-                        or int.from_bytes(content[36:40], "little") & 0x600 != 0x400):
-                    raise ValueError("The catalog runtime must use ELF32 ARM hard-float objects")
+                arm_elf_check.assert_arm32_le_elf_bytes(
+                    content, f"aidoku/native-catalog/{name}", require_hard_float=True
+                )
         manifest = {
             "manifest_version": 2,
             "id": "aidoku",

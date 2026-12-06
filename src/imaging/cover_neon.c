@@ -2,49 +2,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "../../third_party/kindle-dev-kit/c/imaging_neon/kindle_imaging_neon.h"
-
-void aidoku_cover_weighted_rows_strided(float *restrict out, const uint8_t *restrict src,
-                                        size_t width, size_t stride,
-                                        const float *restrict weights, size_t taps) {
-    kindle_neon_weighted_rows_f32(out, src, width, stride, weights, taps);
-}
-
-void aidoku_cover_weighted_rows(float *restrict out, const uint8_t *restrict src,
-                                size_t width, const float *restrict weights, size_t taps) {
-    kindle_neon_weighted_rows_f32(out, src, width, width, weights, taps);
-}
-
-void aidoku_cover_rgb8_luma(uint8_t *restrict out, const uint8_t *restrict src, size_t count) {
-    kindle_neon_rgb8_luma_exact(out, src, count);
-}
-
-void aidoku_reader_rgb8_luma(uint8_t *restrict out, const uint8_t *restrict src, size_t count) {
-    kindle_neon_rgb8_luma_rec709(out, src, count);
-}
-
-void aidoku_cover_weighted_rows_init_strided(float *restrict out, const uint8_t *restrict src,
-                                             size_t width, size_t stride,
-                                             const float *restrict weights, size_t taps) {
-    kindle_neon_weighted_rows_init_f32(out, src, width, stride, weights, taps);
-}
-
-void aidoku_cover_weighted_rows_init(float *restrict out, const uint8_t *restrict src,
-                                     size_t width, const float *restrict weights, size_t taps) {
-    kindle_neon_weighted_rows_init_f32(out, src, width, width, weights, taps);
-}
-
-void aidoku_reader_vert_q8_strided(
-    uint16_t *restrict out,
-    const uint8_t *restrict src,
-    size_t width,
-    size_t stride,
-    const uint16_t *restrict weights,
-    size_t taps
-) {
-    kindle_neon_vert_q8_strided(out, src, width, stride, weights, taps);
-}
-
 static inline uint16x4_t horiz_q8_tri2_4(
     const uint16_t *restrict row,
     const uint32_t *restrict first,
@@ -321,64 +278,5 @@ void aidoku_reader_horiz_q8_general_lut8(
         for (size_t x = 0; x < count; ++x) {
             out[x] = horiz_q8_general_pixel(row + first[x], weights + offset[x], len[x]);
         }
-    }
-}
-
-size_t aidoku_find_first_below(const uint8_t *row, size_t len, uint8_t threshold) {
-    return kindle_neon_find_first_below(row, len, threshold);
-}
-
-size_t aidoku_find_last_below(const uint8_t *row, size_t len, uint8_t threshold) {
-    return kindle_neon_find_last_below(row, len, threshold);
-}
-
-void aidoku_gray8_to_rgb8(uint8_t *restrict dst, const uint8_t *restrict src, size_t count) {
-    kindle_neon_gray8_to_rgb8(dst, src, count);
-}
-
-/* Fast 4-phase Bayer binary threshold Gray8 -> Gray8 (16 px per NEON vcgtq_u8).
- * Caller supplies the 4 phase-aligned thresholds for this row (each in [8, 248]).
- * vcgtq_u8 outputs 0xFF where src[x] > thresholds4[x & 3], else 0x00. */
-void aidoku_bayer4_threshold_gray8(
-    uint8_t *restrict dst,
-    const uint8_t *restrict src,
-    size_t count,
-    const uint8_t thresholds4[4]
-) {
-    uint8_t rep[16];
-    for (int i = 0; i < 16; ++i) rep[i] = thresholds4[i & 3];
-    uint8x16_t vth = vld1q_u8(rep);
-    size_t x = 0;
-    for (; count - x >= 16; x += 16) {
-        uint8x16_t px = vld1q_u8(src + x);
-        vst1q_u8(dst + x, vcgtq_u8(px, vth));
-    }
-    for (; x < count; ++x) {
-        dst[x] = src[x] > thresholds4[x & 3u] ? 255u : 0u;
-    }
-}
-
-/* Fast 4-phase Bayer binary threshold Gray8 -> RGB8 (16 px per NEON iter). */
-void aidoku_bayer4_threshold_rgb8(
-    uint8_t *restrict dst,
-    const uint8_t *restrict src,
-    size_t count,
-    const uint8_t thresholds4[4]
-) {
-    uint8_t rep[16];
-    for (int i = 0; i < 16; ++i) rep[i] = thresholds4[i & 3];
-    uint8x16_t vth = vld1q_u8(rep);
-    size_t x = 0;
-    for (; count - x >= 16; x += 16) {
-        uint8x16_t px = vld1q_u8(src + x);
-        uint8x16_t bin = vcgtq_u8(px, vth);
-        uint8x16x3_t rgb = {{ bin, bin, bin }};
-        vst3q_u8(dst + 3 * x, rgb);
-    }
-    for (; x < count; ++x) {
-        uint8_t v = src[x] > thresholds4[x & 3u] ? 255u : 0u;
-        dst[3 * x + 0] = v;
-        dst[3 * x + 1] = v;
-        dst[3 * x + 2] = v;
     }
 }

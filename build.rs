@@ -380,13 +380,10 @@ fn main() {
         && env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "arm")
     {
         println!("cargo:rerun-if-changed=src/imaging/cover_neon.c");
-        println!("cargo:rerun-if-changed=third_party/kindle-dev-kit/c/imaging_neon/kindle_imaging_neon.c");
-        println!("cargo:rerun-if-changed=third_party/kindle-dev-kit/c/imaging_neon/kindle_imaging_neon.h");
         // Only this object may use NEON. Rust dispatches after checking AT_HWCAP.
         let mut cover_kernels = cc::Build::new();
         cover_kernels
             .file("src/imaging/cover_neon.c")
-            .file("third_party/kindle-dev-kit/c/imaging_neon/kindle_imaging_neon.c")
             .std("c11")
             .opt_level(3)
             .flag("-mfpu=neon")
@@ -468,11 +465,19 @@ fn main() {
     }
     translations.push_str("}\n");
     setters.push_str("    labels.set_locale_code(code.into());\n    true\n}\n");
-    fs::write(output.join("strings.slint"), translations).expect("Write generated translations");
-    fs::write(output.join("translation_setters.rs"), setters)
-        .expect("Write generated translation setters");
+    kindle_fonts::build_support::write_if_changed(
+        &output.join("strings.slint"),
+        translations.as_bytes(),
+    )
+    .expect("Write generated translations");
+    kindle_fonts::build_support::write_if_changed(
+        &output.join("translation_setters.rs"),
+        setters.as_bytes(),
+    )
+    .expect("Write generated translation setters");
     let ui_kit = PathBuf::from("third_party/kindle-dev-kit/ui");
-    println!("cargo:rerun-if-changed={}", ui_kit.display());
+    kindle_fonts::build_support::emit_kindle_ui_rerun(&ui_kit)
+        .expect("Emit @kindle-ui rerun directives");
     slint_build::compile_with_config(
         "ui/app.slint",
         slint_build::CompilerConfiguration::new()

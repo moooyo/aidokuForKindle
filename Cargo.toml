@@ -15,7 +15,7 @@ path = "src/main.rs"
 [features]
 default = ["desktop"]
 desktop = ["slint/backend-winit", "slint/renderer-software", "slint/unstable-winit-030"]
-kindle = ["dep:slint-backend-kindle"]
+kindle = ["dep:slint-backend-kindle", "kindle-imaging/c-neon"]
 startup-stage-diagnostics = []
 startup-draw-diagnostics = ["kindle", "startup-stage-diagnostics", "slint-backend-kindle/startup-draw-diagnostics"]
 
@@ -52,9 +52,6 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 slint-backend-kindle = { path = "third_party/kindle-dev-kit/crates/slint-backend-kindle", optional = true }
-
-[target.'cfg(all(target_os = "linux", target_arch = "arm"))'.dependencies]
-kindle-imaging = { path = "third_party/kindle-dev-kit/crates/kindle-imaging", features = ["c-neon-extern"] }
 
 [build-dependencies]
 cc = "1"

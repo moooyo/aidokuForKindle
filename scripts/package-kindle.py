@@ -9,9 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
-import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "third_party/kindle-dev-kit/tools"))
 import arm_elf_check  # noqa: E402
@@ -83,22 +81,27 @@ def main() -> None:
     if output.is_relative_to(staging):
         parser.error("The output archive must be outside the staging directory")
     output.parent.mkdir(parents=True, exist_ok=True)
-    manifest = []
-    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for path in sorted(staging.rglob("*")):
-            if not path.is_file():
-                continue
-            relative = path.relative_to(staging).as_posix()
-            if path.is_symlink() or "data" in path.relative_to(staging).parts:
-                raise ValueError(f"Runtime state or a symlink is not a package input: {relative}")
-            content = path.read_bytes()
-            executable_file = path.suffix == ".sh" or relative in ("aidoku/app/aidoku", "aidoku/app/aidoku-native-query", "aidoku/app/aidoku-startup-portrait", "aidoku/app/aidoku-launcher", "aidoku/native-catalog/aidoku-library-dispatch", "aidoku/native-catalog/aidoku-catalog-client")
-            info = zipfile.ZipInfo(relative, date_time=(2026, 11, 4, 0, 0, 0))
-            info.create_system = 3
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = (stat.S_IFREG | (0o755 if executable_file else 0o644)) << 16
-            archive.writestr(info, content)
-            manifest.append({"path": relative, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+    members = byte_verified_zip.build_deterministic_zip(
+        staging,
+        output,
+        executable_paths=(
+            "aidoku/app/aidoku",
+            "aidoku/app/aidoku-native-query",
+            "aidoku/app/aidoku-startup-portrait",
+            "aidoku/app/aidoku-launcher",
+            "aidoku/native-catalog/aidoku-library-dispatch",
+            "aidoku/native-catalog/aidoku-catalog-client",
+        ),
+        date_time=(2026, 11, 4, 0, 0, 0),
+    )
+    manifest = [
+        {
+            "path": relative,
+            "bytes": (staging / relative).stat().st_size,
+            "sha256": hashlib.sha256((staging / relative).read_bytes()).hexdigest(),
+        }
+        for relative in members
+    ]
     with output.open("rb") as handle:
         archive_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
     output.with_suffix(".manifest.json").write_text(json.dumps({

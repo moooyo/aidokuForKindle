@@ -1600,36 +1600,9 @@ fn next_refresh(requested: RefreshKind, count: u32, every: u32) -> (RefreshKind,
 
 #[cfg(all(feature = "kindle", target_os = "linux"))]
 fn native_geometry() -> Result<(u32, u32)> {
-    use std::{fs::OpenOptions, os::fd::AsRawFd};
-    #[repr(C)]
-    struct FramebufferInfo {
-        words: [u32; 40],
-    }
-    let file = OpenOptions::new()
-        .read(true)
-        .open("/dev/fb0")
-        .context("Open the native framebuffer")?;
-    let mut information = FramebufferInfo { words: [0; 40] };
-    // SAFETY: Linux FBIOGET_VSCREENINFO fills this aligned 160-byte structure.
-    // It does not retain the pointer or mutate the framebuffer.
-    let result = unsafe {
-        libc::ioctl(
-            file.as_raw_fd(),
-            0x4600,
-            &mut information as *mut FramebufferInfo,
-        )
-    };
-    if result == -1 {
-        return Err(std::io::Error::last_os_error()).context("Read visible display geometry");
-    }
-    let (width, height) = (information.words[0], information.words[1]);
-    if width == 0 || height == 0 || width > 8192 || height > 8192 {
-        bail!("The framebuffer reported unsupported visible dimensions: {width} x {height}");
-    }
-    if information.words[4] != 0 || information.words[5] != 0 {
-        bail!("A nonzero native framebuffer panning offset is unsupported");
-    }
-    Ok((width, height))
+    let obs = kindle_hw::epdc::probe_native_framebuffer()
+        .context("Read visible native framebuffer geometry")?;
+    Ok((obs.xres, obs.yres))
 }
 
 #[cfg(not(all(feature = "kindle", target_os = "linux")))]

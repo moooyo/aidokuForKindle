@@ -290,8 +290,8 @@ fn decode_raster(
     } else {
         None
     };
-    let mut output = if let Some(kernels) = kernels {
-        row_resize::resize_with_kernels(&gray, width, height, Some(kernels))?
+    let mut output = if kernels.is_some() {
+        row_resize::resize_gray(&gray, width, height)?
     } else if bili_zero_copy_crop {
         reader_raster::resize_cropped_gray_with_post(&gray, crop, width, height, fused_post.as_ref())?
     } else {
@@ -1140,20 +1140,13 @@ fn white_border_crop(image: &GrayImage) -> CropRect {
     if width == 0 || height == 0 {
         return whole;
     }
-    let kernels = cover_kernels::available();
     let find_first = |row: &[u8]| -> Option<usize> {
-        if let Some(k) = kernels {
-            k.find_first_below(row, 247)
-        } else {
-            row.iter().position(|value| *value < 247)
-        }
+        let pos = kindle_imaging::find_first_below(row, 247);
+        (pos < row.len()).then_some(pos)
     };
     let find_last = |row: &[u8]| -> Option<usize> {
-        if let Some(k) = kernels {
-            k.find_last_below(row, 247)
-        } else {
-            row.iter().rposition(|value| *value < 247)
-        }
+        let pos = kindle_imaging::find_last_below(row, 247);
+        (pos < row.len()).then_some(pos)
     };
     let rows = image.as_raw()[..width as usize * height as usize].chunks_exact(width as usize);
     let Some(top) = rows.clone().position(|row| find_first(row).is_some()) else {

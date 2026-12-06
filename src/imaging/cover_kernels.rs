@@ -54,11 +54,6 @@ pub(super) struct Kernels {
         usize,
         *const *const u8,
     ),
-    find_first_below: unsafe extern "C" fn(*const u8, usize, u8) -> usize,
-    find_last_below: unsafe extern "C" fn(*const u8, usize, u8) -> usize,
-    gray8_to_rgb8: unsafe extern "C" fn(*mut u8, *const u8, usize),
-    bayer4_threshold_gray8: unsafe extern "C" fn(*mut u8, *const u8, usize, *const u8),
-    bayer4_threshold_rgb8: unsafe extern "C" fn(*mut u8, *const u8, usize, *const u8),
 }
 
 #[cfg(all(feature = "kindle", target_os = "linux", target_arch = "arm"))]
@@ -66,7 +61,7 @@ pub(super) fn available() -> Option<Kernels> {
     use std::sync::OnceLock;
 
     unsafe extern "C" {
-        fn aidoku_cover_weighted_rows_strided(
+        fn kindle_neon_weighted_rows_f32(
             out: *mut f32,
             source: *const u8,
             width: usize,
@@ -74,7 +69,7 @@ pub(super) fn available() -> Option<Kernels> {
             weights: *const f32,
             taps: usize,
         );
-        fn aidoku_cover_weighted_rows_init_strided(
+        fn kindle_neon_weighted_rows_init_f32(
             out: *mut f32,
             source: *const u8,
             width: usize,
@@ -82,9 +77,9 @@ pub(super) fn available() -> Option<Kernels> {
             weights: *const f32,
             taps: usize,
         );
-        fn aidoku_cover_rgb8_luma(out: *mut u8, source: *const u8, count: usize);
-        fn aidoku_reader_rgb8_luma(out: *mut u8, source: *const u8, count: usize);
-        fn aidoku_reader_vert_q8_strided(
+        fn kindle_neon_rgb8_luma_exact(out: *mut u8, source: *const u8, count: usize);
+        fn kindle_neon_rgb8_luma_rec709(out: *mut u8, source: *const u8, count: usize);
+        fn kindle_neon_vert_q8_strided(
             out: *mut u16,
             source: *const u8,
             width: usize,
@@ -132,21 +127,6 @@ pub(super) fn available() -> Option<Kernels> {
             count: usize,
             luts: *const *const u8,
         );
-        fn aidoku_find_first_below(row: *const u8, len: usize, threshold: u8) -> usize;
-        fn aidoku_find_last_below(row: *const u8, len: usize, threshold: u8) -> usize;
-        fn aidoku_gray8_to_rgb8(dst: *mut u8, src: *const u8, count: usize);
-        fn aidoku_bayer4_threshold_gray8(
-            dst: *mut u8,
-            src: *const u8,
-            count: usize,
-            thresholds4: *const u8,
-        );
-        fn aidoku_bayer4_threshold_rgb8(
-            dst: *mut u8,
-            src: *const u8,
-            count: usize,
-            thresholds4: *const u8,
-        );
     }
     const HWCAP_NEON: libc::c_ulong = 1 << 12;
     static DISPATCH: OnceLock<Option<Kernels>> = OnceLock::new();
@@ -154,20 +134,15 @@ pub(super) fn available() -> Option<Kernels> {
         // SAFETY: this reads the calling process's Linux auxiliary vector only.
         let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
         (hwcap & HWCAP_NEON != 0).then_some(Kernels {
-            weighted_rows_strided: aidoku_cover_weighted_rows_strided,
-            weighted_rows_init_strided: aidoku_cover_weighted_rows_init_strided,
-            rgb8_luma: aidoku_cover_rgb8_luma,
-            reader_rgb8_luma: aidoku_reader_rgb8_luma,
-            vert_q8_strided: aidoku_reader_vert_q8_strided,
+            weighted_rows_strided: kindle_neon_weighted_rows_f32,
+            weighted_rows_init_strided: kindle_neon_weighted_rows_init_f32,
+            rgb8_luma: kindle_neon_rgb8_luma_exact,
+            reader_rgb8_luma: kindle_neon_rgb8_luma_rec709,
+            vert_q8_strided: kindle_neon_vert_q8_strided,
             horiz_q8_tri2_lut8: aidoku_reader_horiz_q8_tri2_lut8,
             horiz_q8_tri3_lut8: aidoku_reader_horiz_q8_tri3_lut8,
             horiz_q8_tri4_lut8: aidoku_reader_horiz_q8_tri4_lut8,
             horiz_q8_general_lut8: aidoku_reader_horiz_q8_general_lut8,
-            find_first_below: aidoku_find_first_below,
-            find_last_below: aidoku_find_last_below,
-            gray8_to_rgb8: aidoku_gray8_to_rgb8,
-            bayer4_threshold_gray8: aidoku_bayer4_threshold_gray8,
-            bayer4_threshold_rgb8: aidoku_bayer4_threshold_rgb8,
         })
     })
 }
@@ -211,10 +186,6 @@ impl Kernels {
             unsafe { kernel(dst.as_mut_ptr(), src.as_ptr(), dst.len()) };
         }
         Ok(gray)
-    }
-
-    pub(super) fn accumulate(self, out: &mut [f32], source: &[u8], weights: &[f32]) -> Result<()> {
-        self.accumulate_inner(out, source, out.len(), weights, false)
     }
 
     pub(super) fn accumulate_init_strided(
@@ -270,18 +241,6 @@ impl Kernels {
             };
         }
         Ok(())
-    }
-
-    pub(super) fn find_first_below(self, row: &[u8], threshold: u8) -> Option<usize> {
-        // SAFETY: `row` is valid for `row.len()` bytes and NEON is verified.
-        let pos = unsafe { (self.find_first_below)(row.as_ptr(), row.len(), threshold) };
-        (pos < row.len()).then_some(pos)
-    }
-
-    pub(super) fn find_last_below(self, row: &[u8], threshold: u8) -> Option<usize> {
-        // SAFETY: `row` is valid for `row.len()` bytes and NEON is verified.
-        let pos = unsafe { (self.find_last_below)(row.as_ptr(), row.len(), threshold) };
-        (pos < row.len()).then_some(pos)
     }
 
     pub(super) fn vert_q8_strided(
@@ -468,95 +427,19 @@ impl Kernels {
             )
         };
     }
-
-    pub(super) fn expand_gray8_to_rgb8(self, dst: &mut [u8], src: &[u8]) {
-        assert!(dst.len() >= src.len() * 3);
-        // SAFETY: `dst` has at least `3 * src.len()` writable bytes and does not alias `src`.
-        unsafe { (self.gray8_to_rgb8)(dst.as_mut_ptr(), src.as_ptr(), src.len()) };
-    }
-
-    pub(super) fn bayer4_threshold_gray8(self, dst: &mut [u8], src: &[u8], thresholds4: &[u8; 4]) {
-        assert!(dst.len() >= src.len());
-        // SAFETY: `dst` has at least `src.len()` writable bytes and `thresholds4` has 4 bytes.
-        unsafe {
-            (self.bayer4_threshold_gray8)(
-                dst.as_mut_ptr(),
-                src.as_ptr(),
-                src.len(),
-                thresholds4.as_ptr(),
-            );
-        }
-    }
-
-    pub(super) fn bayer4_threshold_rgb8(self, dst: &mut [u8], src: &[u8], thresholds4: &[u8; 4]) {
-        assert!(dst.len() >= src.len() * 3);
-        // SAFETY: `dst` has at least `3 * src.len()` writable bytes and `thresholds4` has 4 bytes.
-        unsafe {
-            (self.bayer4_threshold_rgb8)(
-                dst.as_mut_ptr(),
-                src.as_ptr(),
-                src.len(),
-                thresholds4.as_ptr(),
-            );
-        }
-    }
 }
 
-/// Expand grayscale bytes into interleaved RGB8 bytes, using ARMv7 NEON `vst3q_u8`
-/// when available and a clean scalar fallback otherwise.
+/// Expand grayscale bytes into interleaved RGB8 bytes via `kindle-imaging`.
 pub(crate) fn expand_gray8_to_rgb8(dst: &mut [u8], src: &[u8]) {
-    if let Some(kernels) = available() {
-        kernels.expand_gray8_to_rgb8(dst, src);
-        return;
-    }
-    for (rgb, &gray) in dst[..src.len() * 3].chunks_exact_mut(3).zip(src) {
-        rgb[0] = gray;
-        rgb[1] = gray;
-        rgb[2] = gray;
-    }
+    kindle_imaging::gray8_to_rgb8_into(dst, src);
 }
 
-/// Apply 4-phase Bayer binary thresholding to a grayscale row (Gray8 -> Gray8),
-/// using ARMv7 NEON `vcgtq_u8` when available and an unrolled fallback otherwise.
+/// Apply 4-phase Bayer binary thresholding to a grayscale row (Gray8 -> Gray8).
 pub(crate) fn bayer4_threshold_gray8(dst: &mut [u8], src: &[u8], thresholds4: &[u8; 4]) {
-    if let Some(kernels) = available() {
-        kernels.bayer4_threshold_gray8(dst, src, thresholds4);
-        return;
-    }
-    let [t0, t1, t2, t3] = *thresholds4;
-    let mut dst_chunks = dst[..src.len()].chunks_exact_mut(4);
-    let mut src_chunks = src.chunks_exact(4);
-    for (d, s) in (&mut dst_chunks).zip(&mut src_chunks) {
-        d[0] = if s[0] > t0 { 255 } else { 0 };
-        d[1] = if s[1] > t1 { 255 } else { 0 };
-        d[2] = if s[2] > t2 { 255 } else { 0 };
-        d[3] = if s[3] > t3 { 255 } else { 0 };
-    }
-    for (i, (d, &s)) in dst_chunks
-        .into_remainder()
-        .iter_mut()
-        .zip(src_chunks.remainder())
-        .enumerate()
-    {
-        *d = if s > thresholds4[i] { 255 } else { 0 };
-    }
+    kindle_imaging::bayer4_threshold_gray8_custom(dst, src, thresholds4);
 }
 
-/// Apply 4-phase Bayer binary thresholding to a grayscale row (Gray8 -> RGB8),
-/// using ARMv7 NEON `vcgtq_u8` + `vst3q_u8` when available and a fallback otherwise.
+/// Apply 4-phase Bayer binary thresholding to a grayscale row (Gray8 -> RGB8).
 pub(crate) fn bayer4_threshold_rgb8(dst: &mut [u8], src: &[u8], thresholds4: &[u8; 4]) {
-    if let Some(kernels) = available() {
-        kernels.bayer4_threshold_rgb8(dst, src, thresholds4);
-        return;
-    }
-    for (x, (rgb, &v)) in dst[..src.len() * 3]
-        .chunks_exact_mut(3)
-        .zip(src)
-        .enumerate()
-    {
-        let out = if v > thresholds4[x & 3] { 255 } else { 0 };
-        rgb[0] = out;
-        rgb[1] = out;
-        rgb[2] = out;
-    }
+    kindle_imaging::bayer4_threshold_rgb8_custom(dst, src, thresholds4);
 }

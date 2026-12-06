@@ -391,17 +391,9 @@ fn validate_image(bytes: &[u8]) -> Result<()> {
         .context("Validate comic image within the reader decode limits")
 }
 
-fn read_bounded(reader: impl Read, maximum: u64) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    reader
-        .take(maximum + 1)
-        .read_to_end(&mut bytes)
-        .context("Read comic data")?;
-    ensure!(
-        bytes.len() as u64 <= maximum,
-        "The comic entry exceeds the size limit"
-    );
-    Ok(bytes)
+fn read_bounded(mut reader: impl Read, maximum: u64) -> Result<Vec<u8>> {
+    kindle_hw::storage_io::read_bounded_stream(&mut reader, maximum as usize)
+        .context("The comic entry exceeds the size limit or failed to read")
 }
 
 fn is_archive(path: &Path) -> bool {
