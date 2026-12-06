@@ -22,6 +22,7 @@ use aidoku_kindle::{
     ui::{AppWindow, Commands, State},
 };
 use anyhow::{Context, Result, anyhow};
+use kindle_hw::WakeGate;
 use slint::ComponentHandle;
 
 use crate::bootstrap_fonts::{Fonts, PreparedFont};
@@ -35,35 +36,6 @@ enum StartupEvent {
     Font(PreparedFont),
     State(PreparedApp),
     Failed(String),
-}
-
-#[derive(Default)]
-struct WakeGate {
-    queued: AtomicBool,
-    stopped: AtomicBool,
-}
-
-impl WakeGate {
-    fn request(&self) -> bool {
-        if self.stopped.load(Ordering::Acquire) || self.queued.swap(true, Ordering::AcqRel) {
-            return false;
-        }
-        if self.stopped.load(Ordering::Acquire) {
-            self.queued.store(false, Ordering::Release);
-            return false;
-        }
-        true
-    }
-
-    fn begin_dispatch(&self) -> bool {
-        self.queued.store(false, Ordering::Release);
-        !self.stopped.load(Ordering::Acquire)
-    }
-
-    fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
-        self.queued.store(false, Ordering::Release);
-    }
 }
 
 #[derive(Clone)]
@@ -110,7 +82,7 @@ impl StartupWake {
             })
             .is_err()
         {
-            self.gate.queued.store(false, Ordering::Release);
+            self.gate.post_failed();
         }
     }
 }

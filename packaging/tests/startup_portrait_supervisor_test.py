@@ -18,6 +18,7 @@ import unittest
 
 SOURCE = Path(__file__).resolve().parents[2] / 'src/native_query/startup_portrait.c'
 DBUS_SOURCE = Path(__file__).resolve().parents[2] / 'third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.c'
+EVDEV_SOURCE = Path(__file__).resolve().parents[2] / 'third_party/kindle-dev-kit/c/native_query/kindle_evdev_probe.c'
 NAME = 'aidoku-startup-portrait'
 NONCE = 'de12345678abcdef0123456789abcdef'
 SEQ = '17'
@@ -223,9 +224,9 @@ class StartupPortraitSupervisorTests(unittest.TestCase):
         subprocess.run(['cc', '-shared', '-fPIC', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                         str(mock_src), '-o', str(cls.mock_lib)], check=True)
         subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-DAIDOKU_STARTUP_PORTRAIT_TEST', str(SOURCE), str(DBUS_SOURCE), '-ldl', '-pthread', '-o', str(cls.binary)], check=True)
+                        '-DAIDOKU_STARTUP_PORTRAIT_TEST', str(SOURCE), str(DBUS_SOURCE), str(EVDEV_SOURCE), '-ldl', '-pthread', '-o', str(cls.binary)], check=True)
         subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        str(SOURCE), str(DBUS_SOURCE), '-ldl', '-pthread', '-o', str(cls.prod_binary)], check=True)
+                        str(SOURCE), str(DBUS_SOURCE), str(EVDEV_SOURCE), '-ldl', '-pthread', '-o', str(cls.prod_binary)], check=True)
         libc = ctypes.CDLL(None, use_errno=True)
         previous = ctypes.c_int()
         # Adopt and reap orphaned fixture descendants when simulating parent loss.

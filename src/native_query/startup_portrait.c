@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #include "../../third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.h"
+#include "../../third_party/kindle-dev-kit/c/native_query/kindle_evdev_probe.h"
 
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE (1U << 0)
@@ -839,60 +840,10 @@ static unsigned long evdev_ior(unsigned number, size_t bytes) {
     return (2UL << 30) | ((unsigned long)bytes << 16) | ((unsigned long)'E' << 8) | number;
 }
 
-static bool has_bit(const unsigned long *bits, size_t words, size_t bit) {
-    size_t idx = bit / WORD_BITS;
-    return idx < words && (bits[idx] & (1UL << (bit % WORD_BITS))) != 0;
-}
-
-static bool pressure_only_axes(const unsigned long axes[ABS_WORDS]) {
-    for (size_t i = 0; i < ABS_WORDS; ++i) {
-        unsigned long expected = (i == (size_t)ABS_PRESSURE_CODE / WORD_BITS)
-                                     ? (1UL << ((size_t)ABS_PRESSURE_CODE % WORD_BITS))
-                                     : 0UL;
-        if (axes[i] != expected) return false;
-    }
-    return true;
-}
-
-static bool has_digitizer_keys(const unsigned long keys[KEY_WORDS]) {
-    for (size_t key = 0x140; key <= 0x14f; ++key)
-        if (has_bit(keys, KEY_WORDS, key)) return true;
-    return false;
-}
-
-static bool ascii_ieq(const char *a, const char *b, size_t len) {
-    for (size_t i = 0; i < len; ++i) {
-        unsigned char ca = (unsigned char)a[i];
-        unsigned char cb = (unsigned char)b[i];
-        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
-        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
-        if (ca != cb) return false;
-    }
-    return true;
-}
-
 static bool known_portrait_sensor_name(const char *name, size_t len) {
-    if (len == 14 && ascii_ieq(name, "bma4xy_feature", 14)) return true;
-    if (len >= 5) {
-        for (size_t i = 0; i + 5 <= len; ++i)
-            if (ascii_ieq(name + i, "kx132", 5)) return true;
-    }
-    return false;
+    return kindle_evdev_name_equals_ci(name, len, "bma4xy_feature") ||
+           kindle_evdev_name_contains_ci(name, len, "kx132");
 }
-
-struct evdev_entry {
-    unsigned index;
-    uint64_t fs_dev;
-    uint64_t inode;
-    dev_t rdev;
-    char name[SENSOR_NAME_BYTES];
-    size_t name_len;
-};
-
-struct evdev_snapshot {
-    size_t count;
-    struct evdev_entry entries[MAX_EVENT_INDEX + 1];
-};
 
 static bool read_small_file(const char *path, char *buf, size_t max_bytes, size_t *out_len) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -919,99 +870,30 @@ static bool read_small_file(const char *path, char *buf, size_t max_bytes, size_
     return true;
 }
 
-static bool parse_sysfs_dev(const char *buf, size_t len, uint64_t *maj, uint64_t *min) {
-    if (len > 0 && buf[len - 1] == '\n') len--;
-    const char *colon = memchr(buf, ':', len);
-    if (!colon) return false;
-    size_t left_len = (size_t)(colon - buf);
-    size_t right_len = len - left_len - 1;
-    return parse_u64_strict(buf, left_len, maj) &&
-           parse_u64_strict(colon + 1, right_len, min);
-}
-
-static bool capture_evdev_snapshot(struct evdev_snapshot *snap) {
-    snap->count = 0;
-    for (unsigned idx = 0; idx <= MAX_EVENT_INDEX; ++idx) {
-        char dev_path[64], sys_dev[96], sys_name[96];
-        snprintf(dev_path, sizeof(dev_path), "/dev/input/event%u", idx);
-        struct stat st;
-        if (lstat(dev_path, &st) != 0) {
-            if (errno == ENOENT) continue;
-            return false;
-        }
-        if (!S_ISCHR(st.st_mode)) return false;
-
-        snprintf(sys_dev, sizeof(sys_dev), "/sys/class/input/event%u/dev", idx);
-        char dev_buf[64];
-        size_t dev_len = 0;
-        uint64_t maj = 0, min = 0;
-        if (!read_small_file(sys_dev, dev_buf, sizeof(dev_buf), &dev_len) ||
-            !parse_sysfs_dev(dev_buf, dev_len, &maj, &min) ||
-            (uint64_t)major(st.st_rdev) != maj ||
-            (uint64_t)minor(st.st_rdev) != min)
-            return false;
-
-        snprintf(sys_name, sizeof(sys_name), "/sys/class/input/event%u/device/name", idx);
-        char name_buf[SENSOR_NAME_BYTES];
-        size_t name_len = 0;
-        if (!read_small_file(sys_name, name_buf, sizeof(name_buf), &name_len))
-            return false;
-        if (name_len > 0 && name_buf[name_len - 1] == '\n') name_len--;
-        if (name_len > SENSOR_NAME_BYTES - 1) return false;
-        for (size_t j = 0; j < name_len; ++j)
-            if (name_buf[j] == '\0' || name_buf[j] == '\n' || name_buf[j] == '\r')
-                return false;
-
-        struct evdev_entry *e = &snap->entries[snap->count++];
-        e->index = idx;
-        e->fs_dev = (uint64_t)st.st_dev;
-        e->inode = (uint64_t)st.st_ino;
-        e->rdev = st.st_rdev;
-        memcpy(e->name, name_buf, name_len);
-        e->name[name_len] = '\0';
-        e->name_len = name_len;
-    }
-    return true;
-}
-
-static bool evdev_snapshot_equal(const struct evdev_snapshot *a, const struct evdev_snapshot *b) {
-    if (a->count != b->count) return false;
-    for (size_t i = 0; i < a->count; ++i) {
-        const struct evdev_entry *ea = &a->entries[i];
-        const struct evdev_entry *eb = &b->entries[i];
-        if (ea->index != eb->index || ea->fs_dev != eb->fs_dev ||
-            ea->inode != eb->inode || ea->rdev != eb->rdev ||
-            ea->name_len != eb->name_len ||
-            memcmp(ea->name, eb->name, ea->name_len) != 0)
-            return false;
-    }
-    return true;
-}
-
 /* Returns 1 if recognized sensor, 0 if not a sensor, -1 on I/O error. */
-static int inspect_evdev_sensor(int fd, char name_out[SENSOR_NAME_BYTES], size_t *name_len_out) {
+static int inspect_evdev_sensor(int fd, char name_out[KINDLE_EVDEV_NAME_BYTES], size_t *name_len_out) {
     struct stat st;
     if (fstat(fd, &st) != 0) return -1;
     if (!S_ISCHR(st.st_mode)) return 0;
 
     unsigned long ev_bits[1] = {0};
     if (ioctl(fd, evdev_ior(0x20, sizeof(ev_bits)), ev_bits) < 0) return -1;
-    if (!has_bit(ev_bits, 1, EV_ABS_CODE)) return 0;
+    if (!kindle_evdev_has_bit(ev_bits, 1, EV_ABS_CODE)) return 0;
 
     unsigned long abs_bits[ABS_WORDS] = {0};
     if (ioctl(fd, evdev_ior(0x20 + EV_ABS_CODE, sizeof(abs_bits)), abs_bits) < 0) return -1;
-    if (!pressure_only_axes(abs_bits)) return 0;
+    if (!kindle_evdev_pressure_only_axes(abs_bits, ABS_WORDS)) return 0;
 
-    if (has_bit(ev_bits, 1, EV_KEY_CODE)) {
+    if (kindle_evdev_has_bit(ev_bits, 1, EV_KEY_CODE)) {
         unsigned long key_bits[KEY_WORDS] = {0};
         if (ioctl(fd, evdev_ior(0x20 + EV_KEY_CODE, sizeof(key_bits)), key_bits) < 0) return -1;
-        if (has_digitizer_keys(key_bits)) return 0;
+        if (kindle_evdev_has_digitizer_keys(key_bits, KEY_WORDS)) return 0;
     }
 
-    char name[SENSOR_NAME_BYTES];
+    char name[KINDLE_EVDEV_NAME_BYTES];
     memset(name, 0, sizeof(name));
     if (ioctl(fd, evdev_ior(0x06, sizeof(name)), name) < 0) return -1;
-    name[SENSOR_NAME_BYTES - 1] = '\0';
+    name[KINDLE_EVDEV_NAME_BYTES - 1] = '\0';
     size_t len = strlen(name);
     if (!known_portrait_sensor_name(name, len)) return 0;
     memcpy(name_out, name, len + 1);
@@ -1097,9 +979,11 @@ static int verify_sensor_via_sysfs_caps(unsigned idx) {
     snprintf(path, sizeof(path), "/sys/class/input/event%u/device/capabilities/key", idx);
     if (!read_small_file(path, buf, sizeof(buf), &len) || !parse_sysfs_bitmap(buf, len, key_bits, KEY_WORDS))
         return -1;
-    if (!has_bit(ev_bits, 1, EV_ABS_CODE)) return 0;
-    if (!pressure_only_axes(abs_bits)) return 0;
-    if (has_bit(ev_bits, 1, EV_KEY_CODE) && has_digitizer_keys(key_bits)) return 0;
+    if (!kindle_evdev_has_bit(ev_bits, 1, EV_ABS_CODE)) return 0;
+    if (!kindle_evdev_pressure_only_axes(abs_bits, ABS_WORDS)) return 0;
+    if (kindle_evdev_has_bit(ev_bits, 1, EV_KEY_CODE) &&
+        kindle_evdev_has_digitizer_keys(key_bits, KEY_WORDS))
+        return 0;
     return 1;
 }
 
@@ -1120,14 +1004,14 @@ static bool observe_native_portrait_sensor(bool *automatic, struct sensor_probe_
         }
     }
 #endif
-    struct evdev_snapshot snap;
-    if (capture_evdev_snapshot(&snap)) {
+    struct kindle_evdev_snapshot snap;
+    if (kindle_evdev_capture_snapshot(NULL, &snap)) {
         /* Fast read-only sysfs path: only read capabilities for name-matched
          * candidates (1 device on Scribe, 0 on PW6), avoiding evdev close RCU wait. */
         bool sysfs_ok = true;
         size_t sysfs_matches = 0;
         for (size_t i = 0; i < snap.count; ++i) {
-            const struct evdev_entry *e = &snap.entries[i];
+            const struct kindle_evdev_entry *e = &snap.entries[i];
             if (!known_portrait_sensor_name(e->name, e->name_len)) continue;
             int v = verify_sensor_via_sysfs_caps(e->index);
             if (v < 0) { sysfs_ok = false; break; }
@@ -1135,8 +1019,9 @@ static bool observe_native_portrait_sensor(bool *automatic, struct sensor_probe_
         }
         if (sysfs_ok) {
             if (sysfs_matches > 1) return false;
-            struct evdev_snapshot recheck;
-            if (capture_evdev_snapshot(&recheck) && evdev_snapshot_equal(&snap, &recheck)) {
+            struct kindle_evdev_snapshot recheck;
+            if (kindle_evdev_capture_snapshot(NULL, &recheck) &&
+                kindle_evdev_snapshots_equal(&snap, &recheck)) {
                 *automatic = (sysfs_matches == 1);
                 sensor_probe_publish(notify, true, *automatic);
                 return true;
@@ -1146,7 +1031,7 @@ static bool observe_native_portrait_sensor(bool *automatic, struct sensor_probe_
         int found_fd = -1;
         bool current = true;
         for (size_t i = 0; i < snap.count; ++i) {
-            const struct evdev_entry *e = &snap.entries[i];
+            const struct kindle_evdev_entry *e = &snap.entries[i];
             if (!known_portrait_sensor_name(e->name, e->name_len)) continue;
             char dev_path[64];
             snprintf(dev_path, sizeof(dev_path), "/dev/input/event%u", e->index);
@@ -1163,7 +1048,7 @@ static bool observe_native_portrait_sensor(bool *automatic, struct sensor_probe_
                 current = false;
                 break;
             }
-            char name[SENSOR_NAME_BYTES];
+            char name[KINDLE_EVDEV_NAME_BYTES];
             size_t name_len = 0;
             int inspected = inspect_evdev_sensor(fd, name, &name_len);
             if (inspected != 1 || name_len != e->name_len ||
@@ -1180,8 +1065,9 @@ static bool observe_native_portrait_sensor(bool *automatic, struct sensor_probe_
             found_fd = fd;
         }
         if (current && found_fd >= 0) {
-            struct evdev_snapshot recheck;
-            if (capture_evdev_snapshot(&recheck) && evdev_snapshot_equal(&snap, &recheck)) {
+            struct kindle_evdev_snapshot recheck;
+            if (kindle_evdev_capture_snapshot(NULL, &recheck) &&
+                kindle_evdev_snapshots_equal(&snap, &recheck)) {
                 bool ok = query_sensor_pressure(found_fd);
                 if (ok) {
                     *automatic = true;
@@ -1210,7 +1096,7 @@ static bool observe_native_portrait_sensor(bool *automatic, struct sensor_probe_
             if (found_fd >= 0) close(found_fd);
             return false;
         }
-        char name[SENSOR_NAME_BYTES];
+        char name[KINDLE_EVDEV_NAME_BYTES];
         size_t name_len = 0;
         int inspected = inspect_evdev_sensor(fd, name, &name_len);
         if (inspected < 0) {
