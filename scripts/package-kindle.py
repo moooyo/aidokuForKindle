@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -65,6 +66,15 @@ def main() -> None:
     arguments = parser.parse_args()
     provenance = source_metadata(arguments.source_manifest)
     staging = arguments.staging.resolve(strict=True)
+    if os.environ.get("KINDLE_CARGO_PROFILE", "release") != "release":
+        parser.error("Official packaging requires Cargo profile 'release', not 'release-fast'")
+    if any(part in ("release-fast", "kindle-fast") for part in staging.parts):
+        parser.error(f"Refusing to package non-release staging directory: {staging}")
+    profile_marker = staging / ".kindle-build-profile"
+    if profile_marker.exists():
+        marked = profile_marker.read_text(encoding="utf-8", errors="replace").strip()
+        if marked != "release":
+            parser.error(f"Refusing to package staging tree built with non-release profile '{marked}'")
     if not arm_elf_check.is_arm32_le_elf(staging / "aidoku/app/aidoku"):
         parser.error("The staging directory must contain a 32-bit little-endian ARM ELF")
     if not arm_elf_check.is_arm32_le_elf(staging / "aidoku/app/aidoku-native-query"):

@@ -141,6 +141,17 @@ def main() -> None:
         parser.error("Use a fresh output path to preserve earlier package evidence")
 
     try:
+        if os.environ.get("KINDLE_CARGO_PROFILE", "release") != "release":
+            raise ValueError("KPM packaging requires Cargo profile 'release', not 'release-fast'")
+        app_resolved = arguments.application.resolve(strict=True)
+        if any(part in ("release-fast", "kindle-fast") for part in app_resolved.parts):
+            raise ValueError(f"Refusing to package non-release binary into KPM: {app_resolved}")
+        for parent in app_resolved.parents[:4]:
+            marker = parent / ".kindle-build-profile"
+            if marker.exists():
+                marked = marker.read_text(encoding="utf-8", errors="replace").strip()
+                if marked != "release":
+                    raise ValueError(f"Refusing to package binary from non-release profile '{marked}'")
         version = package_version(root, arguments.version)
         inputs = production_inputs(root, arguments.application)
         if arguments.native_query_helper is not None:

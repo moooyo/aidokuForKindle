@@ -31,10 +31,17 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$CARGO_PROFILE" in
-    release) ;;
+    release)
+        STAGING_ROOT=$REPO_ROOT/dist/kindle
+        ;;
     release-fast)
+        if [ "${KINDLE_OFFICIAL_BUNDLE:-0}" = "1" ]; then
+            printf '%s\n' 'error: official bundle cannot be built with profile release-fast' >&2
+            exit 64
+        fi
         ulimit -n 65536 2>/dev/null || true
-        printf 'note: building with Cargo profile %s (fast ThinLTO iteration; use release for cold-start benchmarks and official bundles)\n' "$CARGO_PROFILE" >&2
+        STAGING_ROOT=$REPO_ROOT/dist/kindle-fast
+        printf 'note: building with Cargo profile %s (fast ThinLTO iteration; staging under %s without official ZIP packaging)\n' "$CARGO_PROFILE" "$STAGING_ROOT" >&2
         ;;
     *)
         printf 'error: unsupported Cargo profile: %s (expected release or release-fast)\n' "$CARGO_PROFILE" >&2
@@ -123,5 +130,11 @@ if [ -d assets/fonts ]; then
         install -m 644 "third_party/kindle-dev-kit/assets/fonts/$notice" "$STAGING_ROOT/aidoku/licenses/fonts/$notice"
     done
 fi
-python3 scripts/package-kindle.py --staging "$STAGING_ROOT" --output dist/aidoku-kindle-development.zip --byte-verified
-printf '%s\n' "Staged ARM development bundle: $STAGING_ROOT"
+if [ "$CARGO_PROFILE" = "release" ]; then
+    rm -f -- "$STAGING_ROOT/.kindle-build-profile"
+    python3 scripts/package-kindle.py --staging "$STAGING_ROOT" --output dist/aidoku-kindle-development.zip --byte-verified
+    printf '%s\n' "Staged ARM development bundle: $STAGING_ROOT"
+else
+    printf '%s\n' "$CARGO_PROFILE" > "$STAGING_ROOT/.kindle-build-profile"
+    printf '%s\n' "Staged ARM fast-iteration tree (non-release, not packaged): $STAGING_ROOT"
+fi
