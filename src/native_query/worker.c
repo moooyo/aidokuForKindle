@@ -1,12 +1,13 @@
-/* Fixed LIPC sessions and lighting operations for the firmware's native C ABI.
+/* Static C11 LIPC session and lighting worker over the system D-Bus Unix socket.
  *
- * The static musl application cannot load the firmware's glibc libraries.
- * This small, separately linked process retains one LIPC handle per bounded
- * transaction. The parent owns deadlines and validates the returned values.
- * No firmware library or third-party binding implementation is bundled.
+ * Uses `third_party/kindle-dev-kit/c/dbus_lipc` directly so `aidoku-native-query`
+ * compiles as a static ARMv7 musl executable with zero firmware `liblipc.so` or
+ * glibc dynamic-loader dependencies while preserving the exact AQ1/AQ2 binary
+ * session protocol and `--apply-lighting` CLI contract.
  */
 #define _GNU_SOURCE
-#include <dlfcn.h>
+#include "../../third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.h"
+
 #include <errno.h>
 #include <signal.h>
 #include <stdint.h>
@@ -18,16 +19,8 @@
 
 #define MAX_VALUE 128
 #define MAX_REQUESTS 32
-
-typedef void LipcHandle;
-struct lipc_api {
-    LipcHandle *(*open)(void);
-    void (*close)(LipcHandle *);
-    int (*get_string)(LipcHandle *, const char *, const char *, char **);
-    int (*get_int)(LipcHandle *, const char *, const char *, int *);
-    int (*set_int)(LipcHandle *, const char *, const char *, int);
-    void (*free_string)(char *);
-};
+#define CONNECT_TIMEOUT_MS 2000ULL
+#define REQUEST_TIMEOUT_MS 2000ULL
 
 struct property {
     const char *service;
@@ -70,31 +63,6 @@ static int reply(unsigned char opcode, unsigned char status,
     return write_all(frame, 4 + length);
 }
 
-static void *load_api(struct lipc_api *api) {
-#ifdef AIDOKU_QUERY_TEST_LIBRARY
-    void *library = dlopen(AIDOKU_QUERY_TEST_LIBRARY, RTLD_NOW | RTLD_LOCAL);
-#else
-    void *library = dlopen("/usr/lib/liblipc.so.1", RTLD_LAZY | RTLD_LOCAL);
-    if (library == NULL)
-        library = dlopen("/usr/lib/liblipc.so.1.0", RTLD_LAZY | RTLD_LOCAL);
-#endif
-    if (library == NULL) return NULL;
-    api->open = (LipcHandle *(*)(void))dlsym(library, "LipcOpenNoName");
-    api->close = (void (*)(LipcHandle *))dlsym(library, "LipcClose");
-    api->get_string = (int (*)(LipcHandle *, const char *, const char *, char **))
-        dlsym(library, "LipcGetStringProperty");
-    api->get_int = (int (*)(LipcHandle *, const char *, const char *, int *))
-        dlsym(library, "LipcGetIntProperty");
-    api->set_int = (int (*)(LipcHandle *, const char *, const char *, int))
-        dlsym(library, "LipcSetIntProperty");
-    api->free_string = (void (*)(char *))dlsym(library, "LipcFreeString");
-    if (!api->open || !api->close || !api->get_string || !api->get_int || !api->free_string) {
-        dlclose(library);
-        return NULL;
-    }
-    return library;
-}
-
 static int lighting_value(const char *text, int *value) {
     if (strcmp(text, "-") == 0) { *value = -1; return 1; }
     size_t length = strlen(text);
@@ -109,6 +77,12 @@ static int lighting_value(const char *text, int *value) {
     return 1;
 }
 
+static uint64_t next_deadline(uint64_t budget_ms) {
+    uint64_t now = kindle_dbus_monotonic_ms();
+    if (now == UINT64_MAX) return 0;
+    return now + budget_ms;
+}
+
 int main(int argc, char **argv) {
     int startup = argc == 2 && strcmp(argv[1], "--startup-session") == 0;
     int lighting = argc == 4 && strcmp(argv[1], "--apply-lighting") == 0;
@@ -121,26 +95,30 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     /* A lost parent or abandoned session cannot leave a permanent helper. */
     alarm(5);
-    struct lipc_api api = {0};
-    void *library = load_api(&api);
-    if (library == NULL) return 69;
-    if (lighting && api.set_int == NULL) { dlclose(library); return 69; }
-    LipcHandle *handle = api.open();
-    if (handle == NULL) {
-        dlclose(library);
+
+    struct kindle_dbus_client client;
+    if (!kindle_dbus_connect(&client, NULL, next_deadline(CONNECT_TIMEOUT_MS))) {
         return 69;
     }
+
     if (lighting) {
-        int status = 0;
-        if (brightness >= 0)
-            status = api.set_int(handle, "com.lab126.powerd", "flIntensity", brightness);
-        if (status == 0 && warmth >= 0)
-            status = api.set_int(handle, "com.lab126.powerd", "currentAmberLevel", warmth);
-        if (status == 0) status = write_all("APPLIED\n", 8);
-        api.close(handle);
-        dlclose(library);
-        return status == 0 ? 0 : 74;
+        int ok = 1;
+        uint64_t deadline = next_deadline(REQUEST_TIMEOUT_MS);
+        if (brightness >= 0) {
+            ok = kindle_dbus_lipc_set_int(
+                &client, "com.lab126.powerd", "flIntensity", brightness, deadline) ? 1 : 0;
+        }
+        if (ok && warmth >= 0) {
+            ok = kindle_dbus_lipc_set_int(
+                &client, "com.lab126.powerd", "currentAmberLevel", warmth, deadline) ? 1 : 0;
+        }
+        if (ok) {
+            ok = write_all("APPLIED\n", 8) == 0 ? 1 : 0;
+        }
+        kindle_dbus_close(&client);
+        return ok ? 0 : 74;
     }
+
     int result = 0;
     /* The original command keeps AQ1 and its eight read-only opcodes. Only
      * the explicit extended command advertises the optional blanket read. */
@@ -157,41 +135,45 @@ int main(int argc, char **argv) {
             break;
         }
         const struct property *property = &properties[opcode - 1];
+        uint64_t deadline = next_deadline(REQUEST_TIMEOUT_MS);
         if (property->integer) {
-            int value = 0;
-            int status = api.get_int(handle, property->service, property->name, &value);
-            char text[32];
-            int length = snprintf(text, sizeof(text), "%d", value);
-            if (status != 0) result = reply(opcode, 1, NULL, 0);
-            else if (length < 0 || (size_t)length >= sizeof(text))
-                result = reply(opcode, 2, NULL, 0);
-            else result = reply(opcode, 0, text, (size_t)length);
+            int32_t value = 0;
+            if (!kindle_dbus_lipc_get_int(
+                    &client, property->service, property->name, deadline, &value)) {
+                result = reply(opcode, 1, NULL, 0);
+            } else {
+                char text[32];
+                int length = snprintf(text, sizeof(text), "%d", (int)value);
+                if (length < 0 || (size_t)length >= sizeof(text))
+                    result = reply(opcode, 2, NULL, 0);
+                else
+                    result = reply(opcode, 0, text, (size_t)length);
+            }
         } else {
-            char *value = NULL;
-            int status = api.get_string(handle, property->service, property->name, &value);
-            if (status != 0) result = reply(opcode, 1, NULL, 0);
-            else if (value == NULL) result = reply(opcode, 2, NULL, 0);
-            else {
-                size_t length = strnlen(value, MAX_VALUE + 1);
-                if (opcode == 9) {
-                    /* Preserve the legacy CLI's trailing newline and total
-                     * byte budget for the strict module parser. */
-                    char text[MAX_VALUE];
-                    if (length >= MAX_VALUE) result = reply(opcode, 2, NULL, 0);
-                    else {
-                        memcpy(text, value, length);
-                        text[length] = '\n';
-                        result = reply(opcode, 0, text, length + 1);
-                    }
+            char raw[KINDLE_DBUS_MAX_VALUE_BYTES + 1];
+            size_t length = 0;
+            if (!kindle_dbus_lipc_get_string(
+                    &client, property->service, property->name, false, deadline,
+                    raw, sizeof(raw), &length)) {
+                result = reply(opcode, 1, NULL, 0);
+            } else if (opcode == 9) {
+                /* Preserve the legacy CLI's trailing newline and total
+                 * byte budget for the strict module parser. */
+                if (length >= MAX_VALUE) {
+                    result = reply(opcode, 2, NULL, 0);
                 } else {
-                    result = length > MAX_VALUE ? reply(opcode, 2, NULL, 0)
-                                                : reply(opcode, 0, value, length);
+                    char text[MAX_VALUE];
+                    memcpy(text, raw, length);
+                    text[length] = '\n';
+                    result = reply(opcode, 0, text, length + 1);
                 }
-                api.free_string(value);
+            } else if (length > MAX_VALUE) {
+                result = reply(opcode, 2, NULL, 0);
+            } else {
+                result = reply(opcode, 0, raw, length);
             }
         }
     }
-    api.close(handle);
-    dlclose(library);
+    kindle_dbus_close(&client);
     return result == 0 ? 0 : 74;
 }

@@ -229,7 +229,7 @@ def main() -> int:
         query_sha256 = member_hashes["aidoku/app/aidoku-native-query"]
         require(query_sha256 == arguments.expected_native_query_sha256,
                 "The native query helper matches the frozen executable", query_sha256)
-        query_identity = elf_identity(query_helper, static=False)
+        query_identity = elf_identity(query_helper, static=True)
         if arguments.expected_startup_portrait_sha256 is not None:
             portrait = member_bytes["aidoku/app/aidoku-startup-portrait"]
             portrait_sha256 = member_hashes["aidoku/app/aidoku-startup-portrait"]

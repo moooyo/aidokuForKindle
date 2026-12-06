@@ -1,4 +1,4 @@
-//! Bounded read-only sessions with the optional firmware-ABI LIPC helper.
+//! Bounded read-only sessions with the static D-Bus LIPC helper.
 //!
 //! An unavailable helper falls back before any query is sent. Once connected,
 //! malformed or incomplete replies poison the session; they are never retried
@@ -7,7 +7,6 @@
 #![cfg_attr(not(feature = "kindle"), allow(dead_code))]
 
 use std::{
-    fs::File,
     io::{self, Read, Write},
     os::fd::AsRawFd,
     path::{Path, PathBuf},
@@ -60,7 +59,7 @@ pub(crate) struct Session {
 }
 
 pub(crate) fn helper_path() -> Option<PathBuf> {
-    if !system_abi_supported() {
+    if !dbus_socket_available() {
         return None;
     }
     let application = std::env::current_exe().ok()?;
@@ -267,24 +266,25 @@ impl Drop for Session {
     }
 }
 
-fn system_abi_supported() -> bool {
-    ["/usr/lib/liblipc.so.1", "/usr/lib/liblipc.so.1.0"]
-        .iter()
-        .any(|path| {
-            let mut header = [0; 52];
-            File::open(path)
-                .and_then(|mut file| file.read_exact(&mut header))
-                .is_ok()
-                && armhf_library(&header)
-        })
+fn parse_dbus_unix_socket_path(address: &str) -> Option<&str> {
+    let rest = address.strip_prefix("unix:")?;
+    for part in rest.split(',') {
+        if let Some(path) = part.strip_prefix("path=")
+            && !path.is_empty()
+        {
+            return Some(path);
+        }
+    }
+    None
 }
 
-fn armhf_library(header: &[u8]) -> bool {
-    header.len() >= 52
-        && &header[..7] == b"\x7fELF\x01\x01\x01"
-        && u16::from_le_bytes([header[16], header[17]]) == 3
-        && u16::from_le_bytes([header[18], header[19]]) == 40
-        && u32::from_le_bytes(header[36..40].try_into().unwrap()) & 0x600 == 0x400
+fn dbus_socket_available() -> bool {
+    if let Ok(address) = std::env::var("DBUS_SYSTEM_BUS_ADDRESS")
+        && let Some(path) = parse_dbus_unix_socket_path(&address)
+    {
+        return Path::new(path).exists();
+    }
+    Path::new("/var/run/dbus/system_bus_socket").exists()
 }
 
 fn nonblocking(fd: libc::c_int) -> Result<()> {
@@ -536,18 +536,16 @@ if mode == 'trailing': os.write(1, b'extra')
     }
 
     #[test]
-    fn firmware_abi_gate_rejects_other_architectures_and_float_abis() {
-        let mut header = [0; 52];
-        header[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
-        header[16] = 3;
-        header[18] = 40;
-        header[36..40].copy_from_slice(&0x5000400u32.to_le_bytes());
-        assert!(armhf_library(&header));
-        assert!(!armhf_library(&header[..51]));
-        header[36..40].copy_from_slice(&0x5000200u32.to_le_bytes());
-        assert!(!armhf_library(&header));
-        header[36..40].copy_from_slice(&0x5000400u32.to_le_bytes());
-        header[18] = 183;
-        assert!(!armhf_library(&header));
+    fn dbus_unix_socket_address_parser_accepts_only_explicit_paths() {
+        assert_eq!(
+            parse_dbus_unix_socket_path("unix:path=/var/run/dbus/system_bus_socket"),
+            Some("/var/run/dbus/system_bus_socket")
+        );
+        assert_eq!(
+            parse_dbus_unix_socket_path("unix:guid=abc,path=/tmp/test.sock"),
+            Some("/tmp/test.sock")
+        );
+        assert_eq!(parse_dbus_unix_socket_path("unix:abstract=/tmp/x"), None);
+        assert_eq!(parse_dbus_unix_socket_path("tcp:host=127.0.0.1"), None);
     }
 }

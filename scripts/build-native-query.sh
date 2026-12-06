@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build on the Linux worker. Firmware libraries stay on the Kindle.
+# Build static ARMv7 musl native query helper over D-Bus on the Linux worker.
 set -eu
 NATIVE_QUERY_SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
 NATIVE_QUERY_REPO=$(CDPATH= cd "$NATIVE_QUERY_SCRIPT_DIR/.." && pwd)
@@ -10,8 +10,9 @@ else
     NATIVE_QUERY_ZIG=zig
 fi
 mkdir -p "$(dirname "$NATIVE_QUERY_OUTPUT")"
-"$NATIVE_QUERY_ZIG" cc -target arm-linux-gnueabihf.2.4 \
+"$NATIVE_QUERY_ZIG" cc -target arm-linux-musleabihf \
     -mcpu=cortex_a8 -mfpu=vfpv3-d16 -mfloat-abi=hard \
-    -std=c11 -O2 -Wall -Wextra -Werror -fstack-protector-strong -fPIE -pie \
-    -Wl,-z,relro,-z,now -s "$NATIVE_QUERY_REPO/src/native_query/worker.c" \
-    -ldl -o "$NATIVE_QUERY_OUTPUT"
+    -std=c11 -O2 -Wall -Wextra -Werror -fstack-protector-strong -static -s \
+    "$NATIVE_QUERY_REPO/src/native_query/worker.c" \
+    "$NATIVE_QUERY_REPO/third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.c" \
+    -o "$NATIVE_QUERY_OUTPUT"
