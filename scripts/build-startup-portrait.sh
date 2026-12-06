@@ -11,4 +11,6 @@ mkdir -p "$(dirname "$out")"
     "$dir/../src/native_query/startup_portrait.c" \
     "$dir/../third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.c" \
     "$dir/../third_party/kindle-dev-kit/c/native_query/kindle_evdev_probe.c" \
-    -pthread -o "$out"
+    "$dir/../third_party/kindle-dev-kit/c/native_query/kindle_native_query.c" \
+    "$dir/../third_party/kindle-dev-kit/c/native_query/kindle_startup_snapshot.c" \
+    -o "$out"

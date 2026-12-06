@@ -35,7 +35,7 @@
 #include <unistd.h>
 
 #include "../../third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.h"
-#include "../../third_party/kindle-dev-kit/c/native_query/kindle_evdev_probe.h"
+#include "../../third_party/kindle-dev-kit/c/native_query/kindle_startup_snapshot.h"
 
 #ifndef RENAME_NOREPLACE
 #define RENAME_NOREPLACE (1U << 0)
@@ -562,31 +562,23 @@ static bool normalize_lipc_string(const char *raw, size_t len, bool trim, size_t
     *out_len = span;
     return true;
 }
-#endif
 
 static bool lipc_query_string(struct lipc_api *api, const char *service,
                               const char *property, uint64_t deadline_ms,
                               bool trim, size_t max_len,
                               char out[MAX_NATIVE_VALUE_BYTES + 1], size_t *out_len) {
     if (!deadline_ok(deadline_ms) || max_len > MAX_NATIVE_VALUE_BYTES) return false;
-#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
-    if (api->dbus.fd < 0) {
-        char *heap_raw = NULL;
-        int status = api->get_string(api->handle, service, property, &heap_raw);
-        if (!deadline_ok(deadline_ms)) {
-            if (status == 0 && heap_raw) api->free_string(heap_raw);
-            return false;
-        }
-        if (status != 0 || heap_raw == NULL) return false;
-        size_t len = strnlen(heap_raw, max_len + 1);
-        bool ok = normalize_lipc_string(heap_raw, len, trim, max_len, out, out_len);
-        api->free_string(heap_raw);
-        return ok;
+    char *heap_raw = NULL;
+    int status = api->get_string(api->handle, service, property, &heap_raw);
+    if (!deadline_ok(deadline_ms)) {
+        if (status == 0 && heap_raw) api->free_string(heap_raw);
+        return false;
     }
-#endif
-    return kindle_dbus_lipc_get_string(&api->dbus, service, property, trim,
-                                       deadline_ms, out, max_len + 1, out_len) &&
-           deadline_ok(deadline_ms);
+    if (status != 0 || heap_raw == NULL) return false;
+    size_t len = strnlen(heap_raw, max_len + 1);
+    bool ok = normalize_lipc_string(heap_raw, len, trim, max_len, out, out_len);
+    api->free_string(heap_raw);
+    return ok;
 }
 
 struct lipc_batch_item {
@@ -601,8 +593,6 @@ struct lipc_batch_item {
     size_t val_len;
 };
 
-/* Pipeline up to 4 read-only LIPC queries in one D-Bus socket write via
- * shared `kindle_dbus_lipc_query_batch`. */
 static bool lipc_query_batch(struct lipc_api *api, struct lipc_batch_item *items,
                              size_t count, uint64_t deadline_ms) {
     if (count == 0 || count > 4) return false;
@@ -611,39 +601,14 @@ static bool lipc_query_batch(struct lipc_api *api, struct lipc_batch_item *items
         items[i].val[0] = '\0';
         items[i].val_len = 0;
     }
-#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
-    if (api->dbus.fd < 0) {
-        for (size_t i = 0; i < count; ++i) {
-            uint64_t dl = items[i].item_deadline_ms ? items[i].item_deadline_ms : deadline_ms;
-            items[i].ok = lipc_query_string(api, items[i].service, items[i].property, dl,
-                                            items[i].trim, items[i].max_len,
-                                            items[i].val, &items[i].val_len);
-            if (!items[i].ok && !items[i].optional) return false;
-        }
-        return true;
-    }
-#endif
-    if (!deadline_ok(deadline_ms)) return false;
-    struct kindle_lipc_query queries[4];
-    memset(queries, 0, sizeof(queries));
     for (size_t i = 0; i < count; ++i) {
-        if (items[i].max_len > MAX_NATIVE_VALUE_BYTES) return false;
-        queries[i].service = items[i].service;
-        queries[i].property = items[i].property;
-        queries[i].trim = items[i].trim;
-        queries[i].optional = items[i].optional;
-        queries[i].max_len = items[i].max_len;
-        queries[i].item_deadline_ms = items[i].item_deadline_ms;
+        uint64_t dl = items[i].item_deadline_ms ? items[i].item_deadline_ms : deadline_ms;
+        items[i].ok = lipc_query_string(api, items[i].service, items[i].property, dl,
+                                        items[i].trim, items[i].max_len,
+                                        items[i].val, &items[i].val_len);
+        if (!items[i].ok && !items[i].optional) return false;
     }
-    bool ok = kindle_dbus_lipc_query_batch(&api->dbus, queries, count, deadline_ms);
-    for (size_t i = 0; i < count; ++i) {
-        if (queries[i].ok && queries[i].value_len <= MAX_NATIVE_VALUE_BYTES) {
-            memcpy(items[i].val, queries[i].value, queries[i].value_len + 1);
-            items[i].val_len = queries[i].value_len;
-            items[i].ok = true;
-        }
-    }
-    return ok;
+    return true;
 }
 
 static bool stock_sleep_modules(const char *value, size_t len) {
@@ -707,6 +672,7 @@ static const char *lipc_read_direction(struct lipc_api *api, const char *profile
         return NULL;
     return parse_direction_str(val, len, profile);
 }
+#endif
 
 /* ---- Read-only framebuffer observation ---- */
 
@@ -834,78 +800,9 @@ static bool format_layout_token(const struct fb_observation *fb, char *buf, size
     return used > 0 && used <= 2048;
 }
 
-/* ---- Read-only portrait sensor discovery (evdev + sysfs shortlist) ---- */
+/* ---- Test-only portrait sensor hook (production delegates to kindle_startup_snapshot) ---- */
 
-static unsigned long evdev_ior(unsigned number, size_t bytes) {
-    return (2UL << 30) | ((unsigned long)bytes << 16) | ((unsigned long)'E' << 8) | number;
-}
-
-static bool known_portrait_sensor_name(const char *name, size_t len) {
-    return kindle_evdev_name_equals_ci(name, len, "bma4xy_feature") ||
-           kindle_evdev_name_contains_ci(name, len, "kx132");
-}
-
-static bool read_small_file(const char *path, char *buf, size_t max_bytes, size_t *out_len) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    size_t total = 0;
-    for (;;) {
-        ssize_t got = read(fd, buf + total, max_bytes - total);
-        if (got < 0 && errno == EINTR) continue;
-        if (got < 0) { close(fd); return false; }
-        if (got == 0) break;
-        total += (size_t)got;
-        if (total == max_bytes) {
-            char extra;
-            ssize_t more;
-            do { more = read(fd, &extra, 1); } while (more < 0 && errno == EINTR);
-            close(fd);
-            if (more != 0) return false;
-            *out_len = total;
-            return true;
-        }
-    }
-    close(fd);
-    *out_len = total;
-    return true;
-}
-
-/* Returns 1 if recognized sensor, 0 if not a sensor, -1 on I/O error. */
-static int inspect_evdev_sensor(int fd, char name_out[KINDLE_EVDEV_NAME_BYTES], size_t *name_len_out) {
-    struct stat st;
-    if (fstat(fd, &st) != 0) return -1;
-    if (!S_ISCHR(st.st_mode)) return 0;
-
-    unsigned long ev_bits[1] = {0};
-    if (ioctl(fd, evdev_ior(0x20, sizeof(ev_bits)), ev_bits) < 0) return -1;
-    if (!kindle_evdev_has_bit(ev_bits, 1, EV_ABS_CODE)) return 0;
-
-    unsigned long abs_bits[ABS_WORDS] = {0};
-    if (ioctl(fd, evdev_ior(0x20 + EV_ABS_CODE, sizeof(abs_bits)), abs_bits) < 0) return -1;
-    if (!kindle_evdev_pressure_only_axes(abs_bits, ABS_WORDS)) return 0;
-
-    if (kindle_evdev_has_bit(ev_bits, 1, EV_KEY_CODE)) {
-        unsigned long key_bits[KEY_WORDS] = {0};
-        if (ioctl(fd, evdev_ior(0x20 + EV_KEY_CODE, sizeof(key_bits)), key_bits) < 0) return -1;
-        if (kindle_evdev_has_digitizer_keys(key_bits, KEY_WORDS)) return 0;
-    }
-
-    char name[KINDLE_EVDEV_NAME_BYTES];
-    memset(name, 0, sizeof(name));
-    if (ioctl(fd, evdev_ior(0x06, sizeof(name)), name) < 0) return -1;
-    name[KINDLE_EVDEV_NAME_BYTES - 1] = '\0';
-    size_t len = strlen(name);
-    if (!known_portrait_sensor_name(name, len)) return 0;
-    memcpy(name_out, name, len + 1);
-    *name_len_out = len;
-    return 1;
-}
-
-static bool query_sensor_pressure(int fd) {
-    int32_t info[6] = {0};
-    return ioctl(fd, evdev_ior(0x40 + ABS_PRESSURE_CODE, sizeof(info)), info) == 0;
-}
-
+#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
 struct sensor_probe_state {
     pthread_mutex_t mu;
     pthread_cond_t cv;
@@ -926,70 +823,7 @@ static void sensor_probe_publish(struct sensor_probe_state *state, bool ok, bool
     pthread_mutex_unlock(&state->mu);
 }
 
-static bool parse_sysfs_bitmap(const char *buf, size_t len, unsigned long *out, size_t out_words) {
-    memset(out, 0, out_words * sizeof(*out));
-    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' ')) len--;
-    if (len == 0) return false;
-    unsigned long parsed[64];
-    size_t count = 0, pos = 0;
-    const size_t max_hex_digits = sizeof(unsigned long) * 2U;
-    while (pos < len) {
-        if (count >= sizeof(parsed) / sizeof(*parsed)) return false;
-        size_t start = pos;
-        unsigned long word = 0;
-        while (pos < len && buf[pos] != ' ') {
-            unsigned char c = (unsigned char)buf[pos];
-            unsigned long digit;
-            if (c >= '0' && c <= '9') digit = (unsigned long)(c - '0');
-            else if (c >= 'a' && c <= 'f') digit = (unsigned long)(c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') digit = (unsigned long)(c - 'A' + 10);
-            else return false;
-            if (pos - start >= max_hex_digits) return false;
-            word = (word << 4) | digit;
-            pos++;
-        }
-        if (pos == start) return false;
-        parsed[count++] = word;
-        if (pos < len) {
-            if (buf[pos] != ' ') return false;
-            pos++;
-        }
-    }
-    for (size_t i = 0; i < count; ++i) {
-        size_t lsb_index = count - 1 - i;
-        if (lsb_index < out_words) out[lsb_index] = parsed[i];
-        else if (parsed[i] != 0) return false;
-    }
-    return true;
-}
-
-/* Verify capabilities of one name-matched candidate purely via kernel sysfs so
- * we avoid opening/closing evdev (which blocks ~85 ms in Linux 4.9 RCU release).
- * Returns 1 if verified portrait sensor, 0 if not matching, -1 if sysfs unreadable. */
-static int verify_sensor_via_sysfs_caps(unsigned idx) {
-    char path[128], buf[512];
-    size_t len = 0;
-    unsigned long ev_bits[1], abs_bits[ABS_WORDS], key_bits[KEY_WORDS];
-    snprintf(path, sizeof(path), "/sys/class/input/event%u/device/capabilities/ev", idx);
-    if (!read_small_file(path, buf, sizeof(buf), &len) || !parse_sysfs_bitmap(buf, len, ev_bits, 1))
-        return -1;
-    snprintf(path, sizeof(path), "/sys/class/input/event%u/device/capabilities/abs", idx);
-    if (!read_small_file(path, buf, sizeof(buf), &len) || !parse_sysfs_bitmap(buf, len, abs_bits, ABS_WORDS))
-        return -1;
-    snprintf(path, sizeof(path), "/sys/class/input/event%u/device/capabilities/key", idx);
-    if (!read_small_file(path, buf, sizeof(buf), &len) || !parse_sysfs_bitmap(buf, len, key_bits, KEY_WORDS))
-        return -1;
-    if (!kindle_evdev_has_bit(ev_bits, 1, EV_ABS_CODE)) return 0;
-    if (!kindle_evdev_pressure_only_axes(abs_bits, ABS_WORDS)) return 0;
-    if (kindle_evdev_has_bit(ev_bits, 1, EV_KEY_CODE) &&
-        kindle_evdev_has_digitizer_keys(key_bits, KEY_WORDS))
-        return 0;
-    return 1;
-}
-
-/* Returns true on success (setting *automatic), false on I/O or ambiguity error. */
-static bool observe_native_portrait_sensor(bool *automatic, struct sensor_probe_state *notify) {
-#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
+static bool observe_test_portrait_sensor(bool *automatic, struct sensor_probe_state *notify) {
     const char *lib_path = getenv("AIDOKU_TEST_LIPC_LIBRARY");
     if (lib_path && *lib_path) {
         void *h = dlopen(lib_path, RTLD_NOW | RTLD_LOCAL);
@@ -1003,133 +837,10 @@ static bool observe_native_portrait_sensor(bool *automatic, struct sensor_probe_
             }
         }
     }
-#endif
-    struct kindle_evdev_snapshot snap;
-    if (kindle_evdev_capture_snapshot(NULL, &snap)) {
-        /* Fast read-only sysfs path: only read capabilities for name-matched
-         * candidates (1 device on Scribe, 0 on PW6), avoiding evdev close RCU wait. */
-        bool sysfs_ok = true;
-        size_t sysfs_matches = 0;
-        for (size_t i = 0; i < snap.count; ++i) {
-            const struct kindle_evdev_entry *e = &snap.entries[i];
-            if (!known_portrait_sensor_name(e->name, e->name_len)) continue;
-            int v = verify_sensor_via_sysfs_caps(e->index);
-            if (v < 0) { sysfs_ok = false; break; }
-            if (v == 1) sysfs_matches++;
-        }
-        if (sysfs_ok) {
-            if (sysfs_matches > 1) return false;
-            struct kindle_evdev_snapshot recheck;
-            if (kindle_evdev_capture_snapshot(NULL, &recheck) &&
-                kindle_evdev_snapshots_equal(&snap, &recheck)) {
-                *automatic = (sysfs_matches == 1);
-                sensor_probe_publish(notify, true, *automatic);
-                return true;
-            }
-        }
-
-        int found_fd = -1;
-        bool current = true;
-        for (size_t i = 0; i < snap.count; ++i) {
-            const struct kindle_evdev_entry *e = &snap.entries[i];
-            if (!known_portrait_sensor_name(e->name, e->name_len)) continue;
-            char dev_path[64];
-            snprintf(dev_path, sizeof(dev_path), "/dev/input/event%u", e->index);
-            int fd = open(dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-            if (fd < 0) {
-                current = false;
-                break;
-            }
-            struct stat st;
-            if (fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||
-                (uint64_t)st.st_dev != e->fs_dev || (uint64_t)st.st_ino != e->inode ||
-                st.st_rdev != e->rdev) {
-                close(fd);
-                current = false;
-                break;
-            }
-            char name[KINDLE_EVDEV_NAME_BYTES];
-            size_t name_len = 0;
-            int inspected = inspect_evdev_sensor(fd, name, &name_len);
-            if (inspected != 1 || name_len != e->name_len ||
-                memcmp(name, e->name, name_len) != 0) {
-                close(fd);
-                current = false;
-                break;
-            }
-            if (found_fd >= 0) {
-                close(fd);
-                close(found_fd);
-                return false; /* Multiple recognized sensors are ambiguous. */
-            }
-            found_fd = fd;
-        }
-        if (current && found_fd >= 0) {
-            struct kindle_evdev_snapshot recheck;
-            if (kindle_evdev_capture_snapshot(NULL, &recheck) &&
-                kindle_evdev_snapshots_equal(&snap, &recheck)) {
-                bool ok = query_sensor_pressure(found_fd);
-                if (ok) {
-                    *automatic = true;
-                    /* Publish readiness before closing the read-only evdev fd so
-                     * Linux 4.9 evdev_release() synchronize_rcu() overlaps the
-                     * remaining LIPC queries and calibration publication. */
-                    sensor_probe_publish(notify, true, true);
-                    close(found_fd);
-                    return true;
-                }
-                close(found_fd);
-                return false;
-            }
-        }
-        if (found_fd >= 0) close(found_fd);
-    }
-
-    /* Authoritative fallback scan across event0..event31. */
-    int found_fd = -1;
-    for (unsigned idx = 0; idx <= MAX_EVENT_INDEX; ++idx) {
-        char dev_path[64];
-        snprintf(dev_path, sizeof(dev_path), "/dev/input/event%u", idx);
-        int fd = open(dev_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-        if (fd < 0) {
-            if (errno == ENOENT) continue;
-            if (found_fd >= 0) close(found_fd);
-            return false;
-        }
-        char name[KINDLE_EVDEV_NAME_BYTES];
-        size_t name_len = 0;
-        int inspected = inspect_evdev_sensor(fd, name, &name_len);
-        if (inspected < 0) {
-            close(fd);
-            if (found_fd >= 0) close(found_fd);
-            return false;
-        }
-        if (inspected == 1) {
-            if (found_fd >= 0) {
-                close(fd);
-                close(found_fd);
-                return false;
-            }
-            found_fd = fd;
-        } else {
-            close(fd);
-        }
-    }
-    if (found_fd >= 0) {
-        bool ok = query_sensor_pressure(found_fd);
-        if (ok) {
-            *automatic = true;
-            sensor_probe_publish(notify, true, true);
-            close(found_fd);
-            return true;
-        }
-        close(found_fd);
-        return false;
-    }
-    *automatic = false;
-    sensor_probe_publish(notify, true, false);
-    return true;
+    sensor_probe_publish(notify, false, false);
+    return false;
 }
+#endif
 
 /* ---- JSON formatting & atomic exclusive calibration publication ---- */
 
@@ -1279,12 +990,31 @@ static bool publish_done(int dir_fd, const char *done) {
     return renameat(dir_fd, "native-read-done.pending", dir_fd, "native-read-done") == 0;
 }
 
+#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
 static void *sensor_probe_worker(void *arg) {
     struct sensor_probe_state *state = (struct sensor_probe_state *)arg;
     bool automatic = false;
-    bool ok = observe_native_portrait_sensor(&automatic, state);
+    bool ok = observe_test_portrait_sensor(&automatic, state);
     sensor_probe_publish(state, ok, ok ? automatic : false);
     return NULL;
+}
+#endif
+
+static bool parse_snapshot_direction(const char *portrait, char dir_out[8]) {
+    if (!portrait || !*portrait) return false;
+    const char *colon = strchr(portrait, ':');
+    if (!colon) return false;
+    size_t len = (size_t)(colon - portrait);
+    if (len == 1 && (portrait[0] == 'U' || portrait[0] == 'D')) {
+        dir_out[0] = portrait[0];
+        dir_out[1] = '\0';
+        return true;
+    }
+    if (len == 5 && memcmp(portrait, "FIXED", 5) == 0) {
+        memcpy(dir_out, "FIXED", 6);
+        return true;
+    }
+    return false;
 }
 
 static bool run_calibration(const struct lease_context *ctx, const char *profile,
@@ -1298,9 +1028,9 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
     if (started == UINT64_MAX) return false;
     uint64_t deadline = started + TRANSACTION_TIMEOUT_MS;
 
-    /* Overlap the read-only evdev sensor scan and its Linux 4.9 evdev_release
-     * synchronize_rcu() close wait across the entire LIPC session and record
-     * publication. This runs only after launcher permission and lease checks succeed. */
+#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
+    const char *test_sock = getenv("AIDOKU_TEST_DBUS_SOCKET");
+    bool use_mock_dlopen = (!test_sock || !*test_sock);
     struct sensor_probe_state sensor_state = {
         .mu = PTHREAD_MUTEX_INITIALIZER,
         .cv = PTHREAD_COND_INITIALIZER,
@@ -1310,133 +1040,180 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
     };
     pthread_t sensor_thread;
     bool sensor_async =
+        use_mock_dlopen &&
         (pthread_create(&sensor_thread, NULL, sensor_probe_worker, &sensor_state) == 0);
+#endif
 
     struct lipc_api api;
     if (!lipc_open_session(&api, deadline)) {
+#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
         if (sensor_async) (void)pthread_join(sensor_thread, NULL);
         pthread_cond_destroy(&sensor_state.cv);
         pthread_mutex_destroy(&sensor_state.mu);
+#endif
         return false;
     }
 
     bool sleep_supported = false;
+    char mode_buf[16] = {0};
+    char dir_buf[8] = {0};
     const char *mode = NULL;
     const char *direction = NULL;
     struct fb_observation fb_before, fb_after;
-    bool automatic = false;
     bool observed_ok = false;
 
-    do {
-        /* Pipeline initial sleep-capability + active-state + epdcMode queries
-         * into one D-Bus socket round-trip before framebuffer sampling. */
-        struct lipc_batch_item pre[3];
-        size_t pre_count = 0;
-        int idx_sleep = -1;
-        if (observe_sleep) {
-            uint64_t cap_now = monotonic_ms();
-            uint64_t cap_deadline = (cap_now != UINT64_MAX && cap_now + CAPABILITY_TIMEOUT_MS < deadline)
-                                        ? cap_now + CAPABILITY_TIMEOUT_MS
-                                        : deadline;
-            idx_sleep = (int)pre_count;
+    if (api.dbus.fd >= 0) {
+        /* Production and direct D-Bus test path: delegate LIPC batching, strict
+         * blanket cover-sleep check, sysfs/evdev portrait sensor verification,
+         * and double-checked accelerometer/epdcMode/powerd state to shared
+         * `kindle_startup_snapshot_run()`, bracketed by Aidoku's 35-word kernel
+         * framebuffer layout observation and lease verification. */
+        do {
+            if (!probe_native_framebuffer(&fb_before)) break;
+            struct kindle_startup_snapshot_opts ss_opts;
+            memset(&ss_opts, 0, sizeof(ss_opts));
+            ss_opts.profile = profile;
+            ss_opts.with_cover_sleep = observe_sleep;
+            ss_opts.with_native_theme = true;
+            ss_opts.skip_wm_scan = true;
+            ss_opts.strict_blanket_modules = true;
+            ss_opts.verify_epdc_stable = true;
+            ss_opts.fb_rotate_override = -1;
+#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
+            ss_opts.fb_rotate_override = (int)fb_before.rotation;
+            bool test_auto = false;
+            if (!observe_test_portrait_sensor(&test_auto, NULL)) break;
+            ss_opts.sensor_override = test_auto ? 2 : 1;
+#endif
+            struct kindle_startup_snapshot_result snap;
+            if (!kindle_startup_snapshot_run(&api.dbus, &ss_opts, deadline, &snap)) break;
+            if (!deadline_ok(deadline)) break;
+            if (snap.power_active != 1 || !snap.epdc[0] || !snap.portrait[0]) break;
+            if (!parse_snapshot_direction(snap.portrait, dir_buf)) break;
+            if (!probe_native_framebuffer(&fb_after) ||
+                !fb_observation_equal(&fb_before, &fb_after) ||
+                fb_after.rotation != snap.fb_rotate) {
+                break;
+            }
+            sleep_supported = (snap.cover_sleep == 1);
+            memcpy(mode_buf, snap.epdc, sizeof(mode_buf));
+            mode = mode_buf;
+            direction = dir_buf;
+            observed_ok = true;
+        } while (0);
+    }
+#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
+    else {
+        bool automatic = false;
+        do {
+            struct lipc_batch_item pre[3];
+            size_t pre_count = 0;
+            int idx_sleep = -1;
+            if (observe_sleep) {
+                uint64_t cap_now = monotonic_ms();
+                uint64_t cap_deadline = (cap_now != UINT64_MAX && cap_now + CAPABILITY_TIMEOUT_MS < deadline)
+                                            ? cap_now + CAPABILITY_TIMEOUT_MS
+                                            : deadline;
+                idx_sleep = (int)pre_count;
+                pre[pre_count++] = (struct lipc_batch_item){
+                    .service = "com.lab126.blanket",
+                    .property = "load",
+                    .trim = false,
+                    .optional = true,
+                    .max_len = MAX_NATIVE_VALUE_BYTES - 1,
+                    .item_deadline_ms = cap_deadline,
+                };
+            }
+            int idx_active = (int)pre_count;
             pre[pre_count++] = (struct lipc_batch_item){
-                .service = "com.lab126.blanket",
-                .property = "load",
-                .trim = false,
-                .optional = true,
-                .max_len = MAX_NATIVE_VALUE_BYTES - 1,
-                .item_deadline_ms = cap_deadline,
-            };
-        }
-        int idx_active = (int)pre_count;
-        pre[pre_count++] = (struct lipc_batch_item){
-            .service = "com.lab126.powerd",
-            .property = "state",
-            .trim = true,
-            .optional = false,
-            .max_len = MAX_NATIVE_VALUE_BYTES,
-        };
-        int idx_mode = (int)pre_count;
-        pre[pre_count++] = (struct lipc_batch_item){
-            .service = "com.lab126.winmgr",
-            .property = "epdcMode",
-            .trim = true,
-            .optional = false,
-            .max_len = MAX_NATIVE_VALUE_BYTES,
-        };
-        if (!lipc_query_batch(&api, pre, pre_count, deadline)) break;
-        if (idx_sleep >= 0 && pre[idx_sleep].ok) {
-            sleep_supported = stock_sleep_modules(pre[idx_sleep].val, pre[idx_sleep].val_len);
-        }
-        if (!pre[idx_active].ok || !parse_active_str(pre[idx_active].val, pre[idx_active].val_len))
-            break;
-        if (!pre[idx_mode].ok) break;
-        mode = parse_mode_str(pre[idx_mode].val, pre[idx_mode].val_len);
-        if (!mode) break;
-
-        if (!probe_native_framebuffer(&fb_before)) break;
-        if (sensor_async) {
-            pthread_mutex_lock(&sensor_state.mu);
-            while (!sensor_state.ready)
-                pthread_cond_wait(&sensor_state.cv, &sensor_state.mu);
-            bool sensor_ok = sensor_state.ok;
-            automatic = sensor_state.automatic;
-            pthread_mutex_unlock(&sensor_state.mu);
-            if (!sensor_ok) break;
-        } else {
-            if (!observe_native_portrait_sensor(&automatic, NULL)) break;
-        }
-        if (automatic) {
-            direction = lipc_read_direction(&api, profile, deadline);
-            if (!direction) break;
-        } else {
-            direction = "FIXED";
-        }
-        if (!probe_native_framebuffer(&fb_after) || !fb_observation_equal(&fb_before, &fb_after))
-            break;
-
-        /* Pipeline post-framebuffer re-verification queries in one round-trip. */
-        struct lipc_batch_item post[3];
-        size_t post_count = 0;
-        int idx_rdir = -1;
-        if (automatic) {
-            idx_rdir = (int)post_count;
-            post[post_count++] = (struct lipc_batch_item){
-                .service = "com.lab126.winmgr",
-                .property = "accelerometer",
+                .service = "com.lab126.powerd",
+                .property = "state",
                 .trim = true,
                 .optional = false,
                 .max_len = MAX_NATIVE_VALUE_BYTES,
             };
-        }
-        int idx_rmode = (int)post_count;
-        post[post_count++] = (struct lipc_batch_item){
-            .service = "com.lab126.winmgr",
-            .property = "epdcMode",
-            .trim = true,
-            .optional = false,
-            .max_len = MAX_NATIVE_VALUE_BYTES,
-        };
-        int idx_ractive = (int)post_count;
-        post[post_count++] = (struct lipc_batch_item){
-            .service = "com.lab126.powerd",
-            .property = "state",
-            .trim = true,
-            .optional = false,
-            .max_len = MAX_NATIVE_VALUE_BYTES,
-        };
-        if (!lipc_query_batch(&api, post, post_count, deadline)) break;
-        if (idx_rdir >= 0) {
-            const char *repeated_dir =
-                parse_direction_str(post[idx_rdir].val, post[idx_rdir].val_len, profile);
-            if (!repeated_dir || strcmp(repeated_dir, direction) != 0) break;
-        }
-        const char *repeated_mode =
-            parse_mode_str(post[idx_rmode].val, post[idx_rmode].val_len);
-        if (!repeated_mode || strcmp(repeated_mode, mode) != 0) break;
-        if (!parse_active_str(post[idx_ractive].val, post[idx_ractive].val_len)) break;
-        observed_ok = true;
-    } while (0);
+            int idx_mode = (int)pre_count;
+            pre[pre_count++] = (struct lipc_batch_item){
+                .service = "com.lab126.winmgr",
+                .property = "epdcMode",
+                .trim = true,
+                .optional = false,
+                .max_len = MAX_NATIVE_VALUE_BYTES,
+            };
+            if (!lipc_query_batch(&api, pre, pre_count, deadline)) break;
+            if (idx_sleep >= 0 && pre[idx_sleep].ok) {
+                sleep_supported = stock_sleep_modules(pre[idx_sleep].val, pre[idx_sleep].val_len);
+            }
+            if (!pre[idx_active].ok || !parse_active_str(pre[idx_active].val, pre[idx_active].val_len))
+                break;
+            if (!pre[idx_mode].ok) break;
+            mode = parse_mode_str(pre[idx_mode].val, pre[idx_mode].val_len);
+            if (!mode) break;
+
+            if (!probe_native_framebuffer(&fb_before)) break;
+            if (sensor_async) {
+                pthread_mutex_lock(&sensor_state.mu);
+                while (!sensor_state.ready)
+                    pthread_cond_wait(&sensor_state.cv, &sensor_state.mu);
+                bool sensor_ok = sensor_state.ok;
+                automatic = sensor_state.automatic;
+                pthread_mutex_unlock(&sensor_state.mu);
+                if (!sensor_ok) break;
+            } else {
+                if (!observe_test_portrait_sensor(&automatic, NULL)) break;
+            }
+            if (automatic) {
+                direction = lipc_read_direction(&api, profile, deadline);
+                if (!direction) break;
+            } else {
+                direction = "FIXED";
+            }
+            if (!probe_native_framebuffer(&fb_after) || !fb_observation_equal(&fb_before, &fb_after))
+                break;
+
+            struct lipc_batch_item post[3];
+            size_t post_count = 0;
+            int idx_rdir = -1;
+            if (automatic) {
+                idx_rdir = (int)post_count;
+                post[post_count++] = (struct lipc_batch_item){
+                    .service = "com.lab126.winmgr",
+                    .property = "accelerometer",
+                    .trim = true,
+                    .optional = false,
+                    .max_len = MAX_NATIVE_VALUE_BYTES,
+                };
+            }
+            int idx_rmode = (int)post_count;
+            post[post_count++] = (struct lipc_batch_item){
+                .service = "com.lab126.winmgr",
+                .property = "epdcMode",
+                .trim = true,
+                .optional = false,
+                .max_len = MAX_NATIVE_VALUE_BYTES,
+            };
+            int idx_ractive = (int)post_count;
+            post[post_count++] = (struct lipc_batch_item){
+                .service = "com.lab126.powerd",
+                .property = "state",
+                .trim = true,
+                .optional = false,
+                .max_len = MAX_NATIVE_VALUE_BYTES,
+            };
+            if (!lipc_query_batch(&api, post, post_count, deadline)) break;
+            if (idx_rdir >= 0) {
+                const char *repeated_dir =
+                    parse_direction_str(post[idx_rdir].val, post[idx_rdir].val_len, profile);
+                if (!repeated_dir || strcmp(repeated_dir, direction) != 0) break;
+            }
+            const char *repeated_mode =
+                parse_mode_str(post[idx_rmode].val, post[idx_rmode].val_len);
+            if (!repeated_mode || strcmp(repeated_mode, mode) != 0) break;
+            if (!parse_active_str(post[idx_ractive].val, post[idx_ractive].val_len)) break;
+            observed_ok = true;
+        } while (0);
+    }
+#endif
 
     lipc_close_session(&api);
     bool published = false;
@@ -1449,9 +1226,11 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
             published = true;
         }
     }
+#ifdef AIDOKU_STARTUP_PORTRAIT_TEST
     if (sensor_async) (void)pthread_join(sensor_thread, NULL);
     pthread_cond_destroy(&sensor_state.cv);
     pthread_mutex_destroy(&sensor_state.mu);
+#endif
     if (!published) return false;
 
     if (observe_sleep) {
