@@ -2846,24 +2846,16 @@ impl App {
             .context("Pairing service did not start")?;
         let code =
             qrcode::QrCode::new(format!("{}?token={}", server.url(), server.token()).as_bytes())?;
-        let module = 6u32;
-        let side = (code.width() as u32 + 8) * module;
-        let mut image = GrayImage::from_pixel(side, side, image::Luma([255]));
-        for y in 0..code.width() {
-            for x in 0..code.width() {
-                if code[(x, y)] == qrcode::Color::Dark {
-                    for dy in 0..module {
-                        for dx in 0..module {
-                            image.put_pixel(
-                                (x as u32 + 4) * module + dx,
-                                (y as u32 + 4) * module + dy,
-                                image::Luma([0]),
-                            );
-                        }
-                    }
-                }
-            }
-        }
+        let width = code.width();
+        let code_ref = &code;
+        let modules: Vec<bool> = (0..width)
+            .flat_map(|y| (0..width).map(move |x| code_ref[(x, y)] == qrcode::Color::Dark))
+            .collect();
+        let (pixels, side) =
+            kindle_imaging::render_qr_matrix_gray8(&modules, width as u32, 6, 4)
+                .map_err(|err| anyhow::anyhow!("Render pairing QR bitmap: {err}"))?;
+        let image = GrayImage::from_raw(side, side, pixels)
+            .context("Construct pairing QR GrayImage")?;
         if let Some(ui) = self.ui.upgrade() {
             let state = ui.global::<State>();
             state.set_pairing_code(gray_image(image));

@@ -1,6 +1,6 @@
 import { State, Commands } from "state.slint";
 import { Theme } from "theme.slint";
-import { StatusBar, Navigation, BodyText } from "widgets.slint";
+import { StatusBar, Navigation } from "widgets.slint";
 import { LibraryPage } from "library.slint";
 import { DetailPage } from "detail.slint";
 import { SourcesPage, CatalogPage } from "sources.slint";
@@ -12,6 +12,7 @@ import { Panels } from "panels.slint";
 import { StartupActivity } from "startup.slint";
 import { SleepScreen, SleepScreenModel } from "sleep-screen.slint";
 import { KindleTheme } from "@kindle-ui/base/index.slint";
+import { KindleToast } from "@kindle-ui/shell/index.slint";
 
 export { State, Commands, BookItem, ChapterItem, SourceItem, HistoryItem, SearchGroup, SettingItem, DownloadItem, FilterOption, SourcePreferenceGroup } from "state.slint";
 export { Theme } from "theme.slint";
@@ -58,18 +59,13 @@ export component AppWindow inherits Window {
     }
     if !State.booting && root.has-navigation: Navigation { y: root.height - Theme.tab-bar-height; width: root.width; }
     if !State.booting && State.modal != "": Panels { width: root.width; height: root.height; }
-    if !State.booting && State.message != "" && State.modal == "": Rectangle {
+    if !State.booting && State.message != "" && State.modal == "": KindleToast {
         x: (root.width - self.width) / 2;
         y: State.route == "reader" ? (State.large-screen ? 100px : 84px) : root.height - (State.large-screen ? 152px : State.route == "detail" ? 110px : 128px) - self.height;
-        width: min(root.width - Theme.margin * 2, notice-text.preferred-width + (State.large-screen ? 56px : 48px));
-        height: State.large-screen ? 59px : 50.5px;
-        background: Theme.paper;
-        border-width: Theme.popup-border;
-        border-color: Theme.ink;
-        border-radius: Theme.control-radius;
+        width: min(root.width - Theme.margin * 2, self.preferred-width);
+        message: State.message;
         accessible-role: text;
         accessible-label: State.message;
-        notice-text := BodyText { x: State.large-screen ? 28px : 24px; width: parent.width - self.x * 2; height: parent.height; text: State.message; color: Theme.ink; font-size: Theme.body; font-weight: 400; horizontal-alignment: center; overflow: elide; }
     }
     if State.booting: StartupActivity { width: root.width; height: root.height; }
     if SleepScreenModel.active: SleepScreen { width: root.width; height: root.height; }
