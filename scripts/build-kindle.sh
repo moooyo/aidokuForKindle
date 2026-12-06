@@ -10,7 +10,38 @@ REPO_ROOT=$(CDPATH= cd "$SCRIPT_DIR/.." && pwd)
 TARGET=$KINDLE_RUST_TARGET
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$REPO_ROOT/target}
 CARGO_BUILD_JOBS=$(kindle_cargo_build_jobs)
+CARGO_PROFILE=${KINDLE_CARGO_PROFILE:-release}
 STAGING_ROOT=$REPO_ROOT/dist/kindle
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --release-fast)
+            CARGO_PROFILE=release-fast
+            shift
+            ;;
+        --profile)
+            [ $# -ge 2 ] || { printf 'Usage: %s [--release-fast | --profile release|release-fast]\n' "$0" >&2; exit 64; }
+            CARGO_PROFILE=$2
+            shift 2
+            ;;
+        *)
+            printf 'Usage: %s [--release-fast | --profile release|release-fast]\n' "$0" >&2
+            exit 64
+            ;;
+    esac
+done
+case "$CARGO_PROFILE" in
+    release) ;;
+    release-fast)
+        ulimit -n 65536 2>/dev/null || true
+        printf 'note: building with Cargo profile %s (fast ThinLTO iteration; use release for cold-start benchmarks and official bundles)\n' "$CARGO_PROFILE" >&2
+        ;;
+    *)
+        printf 'error: unsupported Cargo profile: %s (expected release or release-fast)\n' "$CARGO_PROFILE" >&2
+        exit 64
+        ;;
+esac
+PROFILE_DIR=$CARGO_TARGET_DIR/$TARGET/$CARGO_PROFILE
 
 if [ -n "${ZIG_BIN_DIR:-}" ]; then
     [ -x "$ZIG_BIN_DIR/zig" ] || { printf '%s\n' 'ZIG_BIN_DIR must contain an executable zig.' >&2; exit 1; }
@@ -27,7 +58,7 @@ python3 "$REPO_ROOT/third_party/kindle-dev-kit/linker/generate_linker_script.py"
     --profile "$SCRIPT_DIR/kindle-linker-profile.json" \
     --output "$TEXT_ORDER_SCRIPT"
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-Wl,-T,$TEXT_ORDER_SCRIPT" \
-    cargo zigbuild --locked --release --no-default-features --features kindle --target "$TARGET"
+    cargo zigbuild --locked --profile "$CARGO_PROFILE" --no-default-features --features kindle --target "$TARGET"
 NATIVE_QUERY_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-native-query
 sh "$SCRIPT_DIR/build-native-query.sh" "$NATIVE_QUERY_HELPER"
 STARTUP_PORTRAIT_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-startup-portrait
@@ -45,7 +76,7 @@ mkdir -p "$STAGING_ROOT/aidoku/app" "$STAGING_ROOT/aidoku/assets" \
     "$STAGING_ROOT/aidoku/licenses/pinyin" "$STAGING_ROOT/aidoku/licenses/sources" \
     "$STAGING_ROOT/aidoku/licenses/icons" "$STAGING_ROOT/aidoku/licenses/demo" \
     "$STAGING_ROOT/extensions/aidoku" "$STAGING_ROOT/documents" "$STAGING_ROOT/aidoku/native-catalog"
-kindle_stage_binary "$CARGO_TARGET_DIR/$TARGET/release/aidoku" "$STAGING_ROOT/aidoku/app/aidoku"
+kindle_stage_binary "$PROFILE_DIR/aidoku" "$STAGING_ROOT/aidoku/app/aidoku"
 kindle_stage_binary "$NATIVE_QUERY_HELPER" "$STAGING_ROOT/aidoku/app/aidoku-native-query"
 kindle_stage_binary "$STARTUP_PORTRAIT_HELPER" "$STAGING_ROOT/aidoku/app/aidoku-startup-portrait"
 kindle_stage_binary "$NATIVE_LAUNCHER_HELPER" "$STAGING_ROOT/aidoku/app/aidoku-launcher"
