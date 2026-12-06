@@ -1,5 +1,5 @@
-//! Offline Pinyin input backed by `kindle-ime` with Aidoku's `.rodata.cold_deferred`
-//! bundled dictionary (`assets/pinyin/dictionary.tsv`, Apache-2.0).
+//! Offline Pinyin input backed by `kindle-ime` with the shared `.rodata.cold_deferred`
+//! bundled dictionary (`third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv`, Apache-2.0).
 
 use std::sync::OnceLock;
 
@@ -9,7 +9,7 @@ fn bundled_dictionary() -> &'static kindle_ime::Dictionary {
     static DICTIONARY: OnceLock<kindle_ime::Dictionary> = OnceLock::new();
     DICTIONARY.get_or_init(|| {
         let text = std::str::from_utf8(kindle_fonts::cold_deferred_bytes!(
-            "../assets/pinyin/dictionary.tsv"
+            "../third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv"
         ))
         .expect("Bundled Pinyin dictionary must be valid UTF-8");
         kindle_ime::Dictionary::from_tsv(text)

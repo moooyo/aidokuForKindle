@@ -1,9 +1,11 @@
 # Offline Pinyin Dictionary
 
-`dictionary.tsv` contains 65,105 normalized character readings and phrases from
-the Android Open Source Project PinyinIME dictionary. It is shared with the
-sibling WeRead Kindle implementation so that this application uses the same
-offline input approach instead of a short application-specific candidate table.
+`third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv` contains 65,105
+normalized character readings and phrases from the Android Open Source Project
+PinyinIME dictionary. It is shared across the Kindle applications via
+`third_party/kindle-dev-kit` so that this application uses the same offline
+input approach instead of a short application-specific candidate table. This
+directory retains the local notice and documentation bundled into packages.
 
 The data contains 17,037 single-character readings and 48,068 phrase readings.
 The decoder supports exact matches, prefix completion, bounded word segmentation,
@@ -31,12 +33,13 @@ frequency rank. Lower ranks indicate more frequent source entries. Umlaut-u is
 normalized to `v`. The transformation retains all source CJK entries, deduplicates
 identical spelling/phrase pairs, and sorts by spelling, rank, and phrase.
 
-`generate_dictionary.py` reproduces the data from the exact source revision:
+`third_party/kindle-dev-kit/assets/pinyin/generate_dictionary.py` reproduces the
+data from the exact source revision:
 
 ```sh
-python3 assets/pinyin/generate_dictionary.py \
+python3 third_party/kindle-dev-kit/assets/pinyin/generate_dictionary.py \
   /path/to/PinyinIME/jni/data/rawdict_utf16_65105_freq.txt \
-  assets/pinyin/dictionary.tsv
+  third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv
 ```
 
 Run reproduction and decoder tests only in the designated remote verification

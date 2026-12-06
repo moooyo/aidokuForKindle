@@ -63,7 +63,7 @@ def collect_pinyin_frequency_ranks() -> dict[int, int]:
     Lower scores correspond to higher character frequency.
     """
     ranks: dict[int, int] = {}
-    dictionary = ROOT / "assets/pinyin/dictionary.tsv"
+    dictionary = ROOT / "third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv"
     for line in dictionary.read_text(encoding="utf-8").splitlines():
         parts = line.split("\t")
         if len(parts) == 3 and len(parts[1]) == 1:

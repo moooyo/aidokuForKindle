@@ -21,7 +21,7 @@ evidence. The WeRead executable or service is not a dependency.
 | Network providers and interpreted sources | `src/sources/` |
 | Shared transfer admission and request coalescing | `src/sources/transfer.rs`, `src/sources/fetch.rs` |
 | Persistent download worker | `src/downloads.rs` |
-| Offline keyboard and Pinyin candidates | `src/input.rs`, `assets/pinyin/` |
+| Offline keyboard and Pinyin candidates | `src/input.rs`, `third_party/kindle-dev-kit/assets/pinyin/`, `assets/pinyin/` |
 | Local-network configuration/upload service | `src/pairing.rs` |
 | Device geometry, refresh, lighting | `src/platform.rs`, `vendor/slint-backend-kindle/` |
 | Kindle lifecycle and distribution | `packaging/`, `scripts/build-kindle.sh` |

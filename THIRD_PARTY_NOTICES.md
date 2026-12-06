@@ -53,8 +53,10 @@ source-package authors retain their own licenses.
 - License: Apache License 2.0; the complete upstream notice and license are in
   `assets/pinyin/LICENSE-AOSP.txt`.
 - Source data: `jni/data/rawdict_utf16_65105_freq.txt`.
-- Transformation: lowercase toneless Pinyin/phrase/frequency-rank TSV, described
-  in `assets/pinyin/README.md` and reproduced by `generate_dictionary.py`.
+- Transformation: lowercase toneless Pinyin/phrase/frequency-rank TSV provided
+  canonically by `third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv` and
+  reproduced by `third_party/kindle-dev-kit/assets/pinyin/generate_dictionary.py`;
+  `assets/pinyin/` retains `LICENSE-AOSP.txt` and `README.md` for packaging.
 
 The 65,105-entry dictionary and the offline candidate-engine approach are shared
 with the sibling WeRead project. Android's decoder, JNI implementation, and
