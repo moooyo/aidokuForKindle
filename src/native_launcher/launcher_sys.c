@@ -31,127 +31,24 @@ bool read_all_bounded(int fd, char *buf, size_t cap, size_t *out_len) { return k
 bool mkdir_p(const char *path, mode_t mode) { return kindle_mkdir_p(path, mode); }
 bool join_path(char out[PATH_MAX], const char *base, const char *leaf) { return kindle_join_path(out, base, leaf); }
 
-/* Prefer Kindle's underlying kernel VFAT mount (/mnt/base-us) for read-only
- * startup probes under /mnt/us so cold launches avoid waking the user-space
- * fsp FUSE daemon before portrait/app startup. Never used for writes. */
 bool resolve_readonly_us_path(const char *path, char out[PATH_MAX]) {
-    if (strncmp(path, "/mnt/us/", 8) == 0) {
-        static int base_us_ok = -1;
-        if (base_us_ok < 0) {
-            struct stat bs;
-            base_us_ok = (lstat("/mnt/base-us", &bs) == 0 && S_ISDIR(bs.st_mode)) ? 1 : 0;
-        }
-        if (base_us_ok == 1) {
-            int n = snprintf(out, PATH_MAX, "/mnt/base-us/%s", path + 8);
-            if (n > 0 && (size_t)n < PATH_MAX) return true;
-        }
-    }
-    size_t len = strlen(path);
-    if (len >= PATH_MAX) return false;
-    memcpy(out, path, len + 1);
-    return true;
+    return kindle_resolve_readonly_us_path(path, out);
 }
 
 bool find_in_path(const char *cmd, char out[PATH_MAX]) {
-    if (!cmd || !*cmd) return false;
-    if (strchr(cmd, '/')) {
-        if (access(cmd, X_OK) == 0) {
-            if (out) snprintf(out, PATH_MAX, "%s", cmd);
-            return true;
-        }
-        return false;
-    }
-    const char *path_env = getenv("PATH");
-    if (!path_env || !*path_env) path_env = "/usr/sbin:/usr/bin:/sbin:/bin";
-    const char *cur = path_env;
-    while (*cur) {
-        const char *sep = strchr(cur, ':');
-        size_t dlen = sep ? (size_t)(sep - cur) : strlen(cur);
-        char candidate[PATH_MAX];
-        int n = (dlen == 0)
-            ? snprintf(candidate, sizeof(candidate), "./%s", cmd)
-            : snprintf(candidate, sizeof(candidate), "%.*s/%s", (int)dlen, cur, cmd);
-        if (n > 0 && (size_t)n < sizeof(candidate)) {
-            struct stat st;
-            if (stat(candidate, &st) == 0 && S_ISREG(st.st_mode) && access(candidate, X_OK) == 0) {
-                if (out) memcpy(out, candidate, (size_t)n + 1);
-                return true;
-            }
-        }
-        if (!sep) break;
-        cur = sep + 1;
-    }
-    return false;
+    return kindle_find_in_path(cmd, out);
 }
 
 void launcher_diag_mark(const struct launcher_state *st, const char *phase) {
     if (!st->diag_enabled) return;
-    int fd = open("/proc/uptime", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;
     char buf[128];
-    size_t len = 0;
-    bool ok = read_all_bounded(fd, buf, sizeof(buf) - 1, &len);
-    close(fd);
-    if (!ok || len == 0) return;
-    buf[len] = '\0';
-    char *sp = strchr(buf, ' ');
-    if (sp) *sp = '\0';
+    if (!kindle_read_uptime_str(buf, sizeof(buf))) return;
     fprintf(stderr, "aidoku: launcher-diag v1 %s %s\n", phase, buf);
     fflush(stderr);
 }
 
 bool read_proc_stat(pid_t pid, struct proc_stat_info *out) {
-    if (pid <= 1) return false;
-    char path[64];
-    snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    char buf[4096];
-    size_t len = 0;
-    bool ok = read_all_bounded(fd, buf, sizeof(buf) - 1, &len);
-    close(fd);
-    if (!ok || len == 0) return false;
-    buf[len] = '\0';
-
-    char prefix[32];
-    int plen = snprintf(prefix, sizeof(prefix), "%ld (", (long)pid);
-    if (plen <= 0 || (size_t)plen > len || memcmp(buf, prefix, (size_t)plen) != 0) return false;
-
-    const char *split = NULL;
-    for (size_t i = len; i >= 2; --i) {
-        if (buf[i - 2] == ')' && buf[i - 1] == ' ') {
-            split = buf + i;
-            break;
-        }
-    }
-    if (!split) return false;
-
-    const char *tok[20];
-    size_t tlen[20];
-    size_t count = 0;
-    const char *p = split;
-    while (*p && count < 20) {
-        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-        if (!*p) break;
-        const char *start = p;
-        while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
-        tok[count] = start;
-        tlen[count] = (size_t)(p - start);
-        count++;
-    }
-    if (count < 20 || tlen[0] < 1) return false;
-    uint64_t ppid = 0, pgrp = 0, sid = 0, birth = 0;
-    if (!parse_u64_strict(tok[1], tlen[1], &ppid) ||
-        !parse_u64_strict(tok[2], tlen[2], &pgrp) ||
-        !parse_u64_strict(tok[3], tlen[3], &sid) ||
-        !parse_u64_strict(tok[19], tlen[19], &birth))
-        return false;
-    out->state = tok[0][0];
-    out->ppid = (pid_t)ppid;
-    out->pgrp = (pid_t)pgrp;
-    out->session = (pid_t)sid;
-    out->birth = birth;
-    return true;
+    return kindle_read_proc_info(pid, out);
 }
 
 bool owned_pid(pid_t pid, pid_t expected_parent) {
@@ -650,17 +547,7 @@ void start_hot_pages_prefetch(struct launcher_state *st) {
 }
 
 void reap_hot_pages_prefetch(struct launcher_state *st, bool force_kill) {
-    if (st->prefetch_pid <= 1) return;
-    int status = 0;
-    if (!force_kill) {
-        pid_t r = waitpid(st->prefetch_pid, &status, WNOHANG);
-        if (r == st->prefetch_pid || (r < 0 && errno == ECHILD))
-            st->prefetch_pid = 0;
-        return;
-    }
-    (void)kill(st->prefetch_pid, SIGKILL);
-    while (waitpid(st->prefetch_pid, &status, 0) < 0 && errno == EINTR) {}
-    st->prefetch_pid = 0;
+    kindle_sup_prefetch_reap(&st->prefetch_pid, force_kill);
 }
 
 /* ---- Startup portrait option check ---- */
@@ -831,7 +718,17 @@ void stop_native_read(struct launcher_state *st) {
     unlink_lock_record(st, "native-read-go");
 }
 
-static void scan_awesome_pids(struct launcher_state *st);
+static void preprobe_awesome_pids(struct launcher_state *st) {
+    st->preprobed_wm_valid = false;
+#ifdef AIDOKU_NATIVE_LAUNCHER_TEST
+    (void)st;
+    return;
+#else
+    if (kindle_wm_scan_proc("awesome", &st->preprobed_wm)) {
+        st->preprobed_wm_valid = true;
+    }
+#endif
+}
 
 bool native_read_command(struct launcher_state *st, char *const argv[], bool portrait_native_mode) {
     if (st->native_read_seq > 0) {
@@ -898,7 +795,7 @@ bool native_read_command(struct launcher_state *st, char *const argv[], bool por
             if (!scanned_wm) {
                 /* Overlap read-only /proc scan for awesome and imports dir check
                  * with portrait calibration so neither sits on the serial pre-app path. */
-                if (portrait_native_mode) scan_awesome_pids(st);
+                if (portrait_native_mode) preprobe_awesome_pids(st);
                 char imports_dir[PATH_MAX];
                 struct stat ids;
                 if (join_path(imports_dir, st->data_dir, "imports") &&
@@ -937,151 +834,21 @@ bool native_read_matches_str(const struct launcher_state *st, const char *expect
 /* ---- Display pre-probes, takeover, and release ---- */
 
 static int run_capture_cmd(char *const argv[], char *buf, size_t cap, int timeout_ms) {
-    int pfd[2];
-    if (pipe2(pfd, O_CLOEXEC) != 0) return -1;
-    pid_t pid = fork();
-    if (pid < 0) {
-        close(pfd[0]);
-        close(pfd[1]);
-        return -1;
-    }
-    if (pid == 0) {
-        dup2(pfd[1], STDOUT_FILENO);
-        int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) {
-            dup2(devnull, STDERR_FILENO);
-            if (devnull > 2) close(devnull);
-        }
-        close(pfd[0]);
-        close(pfd[1]);
-        execvp(argv[0], argv);
-        _exit(127);
-    }
-    close(pfd[1]);
-
-    size_t used = 0;
-    uint64_t deadline = monotonic_ms() + (uint64_t)timeout_ms;
-    while (used + 1 < cap) {
-        uint64_t now = monotonic_ms();
-        if (now >= deadline) break;
-        struct pollfd p = {.fd = pfd[0], .events = POLLIN};
-        int r = poll(&p, 1, (int)(deadline - now));
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) break;
-        ssize_t n = read(pfd[0], buf + used, cap - 1 - used);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        used += (size_t)n;
-    }
-    buf[used] = '\0';
-    close(pfd[0]);
-
-    int status = 0;
-    int fast = 20;
-    while (waitpid(pid, &status, WNOHANG) == 0) {
-        if (monotonic_ms() >= deadline) {
-            (void)kill(pid, SIGKILL);
-            (void)waitpid(pid, &status, 0);
-            return -1;
-        }
-        if (fast > 0) {
-            sleep_us(200);
-            fast--;
-        } else {
-            sleep_ms(5);
-        }
-    }
-    return (WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
-}
-
-static bool has_upstart_statusbar_tools(void) {
-    return find_in_path("status", NULL) && find_in_path("stop", NULL) && find_in_path("start", NULL);
+    char bin[PATH_MAX];
+    if (!find_in_path(argv[0], bin)) return -1;
+    int code = -1;
+    if (!kindle_run_cmd_capture(bin, argv, buf, cap, (unsigned)timeout_ms, &code)) return -1;
+    return code;
 }
 
 void start_display_preprobes(struct launcher_state *st) {
-    if (st->statusbar_probe_pid <= 0 && has_upstart_statusbar_tools()) {
-        int pfd[2];
-        if (pipe2(pfd, O_CLOEXEC) == 0) {
-            pid_t pid = fork();
-            if (pid == 0) {
-                dup2(pfd[1], STDOUT_FILENO);
-                int devnull = open("/dev/null", O_WRONLY);
-                if (devnull >= 0) {
-                    dup2(devnull, STDERR_FILENO);
-                    if (devnull > 2) close(devnull);
-                }
-                close(pfd[0]);
-                close(pfd[1]);
-                char *args[] = {"status", "statusbar", NULL};
-                execvp("status", args);
-                _exit(127);
-            }
-            close(pfd[1]);
-            if (pid > 0) {
-                st->statusbar_probe_pid = pid;
-                st->statusbar_probe_fd = pfd[0];
-            } else {
-                close(pfd[0]);
-            }
-        }
+    if (st->sb_probe.pid <= 0) {
+        (void)kindle_display_statusbar_probe_start(&st->sb_probe);
     }
 }
 
 void stop_display_preprobes(struct launcher_state *st) {
-    if (st->statusbar_probe_pid > 0) {
-        (void)kill(st->statusbar_probe_pid, SIGTERM);
-        int status = 0;
-        (void)waitpid(st->statusbar_probe_pid, &status, 0);
-        st->statusbar_probe_pid = 0;
-    }
-    if (st->statusbar_probe_fd >= 0) {
-        close(st->statusbar_probe_fd);
-        st->statusbar_probe_fd = -1;
-    }
-}
-
-static void try_pause_wm_pid(struct launcher_state *st, pid_t pid) {
-    if (st->paused_wm_count >= MAX_PAUSED_WM) return;
-    for (size_t i = 0; i < st->paused_wm_count; ++i)
-        if (st->paused_wm[i].pid == pid) return;
-    struct proc_stat_info info;
-    if (!read_proc_stat(pid, &info)) return;
-    if (info.state == 'T' || info.state == 't' ||
-        info.state == 'Z' || info.state == 'X' || info.state == 'x')
-        return;
-    if (kill(pid, SIGSTOP) == 0) {
-        st->paused_wm[st->paused_wm_count].pid = pid;
-        st->paused_wm[st->paused_wm_count].birth = info.birth;
-        st->paused_wm_count++;
-    }
-}
-
-static void scan_awesome_pids(struct launcher_state *st) {
-    st->preprobed_wm_count = 0;
-    st->preprobed_wm_valid = false;
-#ifdef AIDOKU_NATIVE_LAUNCHER_TEST
-    return;
-#endif
-    DIR *proc = opendir("/proc");
-    if (!proc) return;
-    struct dirent *ent;
-    while ((ent = readdir(proc)) != NULL && st->preprobed_wm_count < MAX_PAUSED_WM) {
-        if (ent->d_name[0] < '1' || ent->d_name[0] > '9') continue;
-        pid_t pid = 0;
-        if (!parse_pid_strict(ent->d_name, &pid)) continue;
-        char comm_path[64];
-        snprintf(comm_path, sizeof(comm_path), "/proc/%ld/comm", (long)pid);
-        int fd = open(comm_path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) continue;
-        char buf[32];
-        ssize_t n = read(fd, buf, sizeof(buf) - 1);
-        close(fd);
-        if (n == 8 && memcmp(buf, "awesome\n", 8) == 0) {
-            st->preprobed_wm[st->preprobed_wm_count++] = pid;
-        }
-    }
-    closedir(proc);
-    st->preprobed_wm_valid = true;
+    kindle_display_statusbar_probe_abort(&st->sb_probe);
 }
 
 static void pause_awesome_processes(struct launcher_state *st) {
@@ -1090,79 +857,48 @@ static void pause_awesome_processes(struct launcher_state *st) {
         char out[512] = {0};
         char *args[] = {"pidof", "awesome", NULL};
         if (run_capture_cmd(args, out, sizeof(out), 2000) == 0) {
+            pid_t pids[MAX_PAUSED_WM];
+            size_t n = 0;
             char *p = out;
-            while (*p) {
+            while (*p && n < MAX_PAUSED_WM) {
                 while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
                 if (!*p) break;
                 char *start = p;
                 while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
                 if (*p) *p++ = '\0';
                 pid_t pid = 0;
-                if (parse_pid_strict(start, &pid)) try_pause_wm_pid(st, pid);
+                if (parse_pid_strict(start, &pid)) pids[n++] = pid;
             }
+            (void)kindle_display_pause_wm_pids(&st->disp, pids, n, false);
         }
         return;
     }
 #endif
-    if (!st->preprobed_wm_valid) scan_awesome_pids(st);
-    for (size_t i = 0; i < st->preprobed_wm_count; ++i) {
-        pid_t pid = st->preprobed_wm[i];
-        char comm_path[64];
-        snprintf(comm_path, sizeof(comm_path), "/proc/%ld/comm", (long)pid);
-        int fd = open(comm_path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) continue;
-        char buf[32];
-        ssize_t n = read(fd, buf, sizeof(buf) - 1);
-        close(fd);
-        if (n == 8 && memcmp(buf, "awesome\n", 8) == 0) try_pause_wm_pid(st, pid);
+    if (st->preprobed_wm_valid) {
+        (void)kindle_display_pause_wm_pids(&st->disp, st->preprobed_wm.pids,
+                                           st->preprobed_wm.count, false);
+        st->preprobed_wm_valid = false;
+        st->preprobed_wm.count = 0;
+    } else {
+        (void)kindle_display_pause_wm_comm(&st->disp, "awesome", false);
     }
-    st->preprobed_wm_valid = false;
-    st->preprobed_wm_count = 0;
 }
 
 void take_display(struct launcher_state *st) {
-    if (st->display_owned) return;
-    st->display_owned = true;
-    st->paused_wm_count = 0;
-    st->statusbar_stopped = false;
-    st->statusbar_quiesced = false;
+    if (st->disp.display_owned) return;
+    st->disp.display_owned = true;
+    kindle_wm_list_init(&st->disp.wm_list);
+    st->disp.statusbar_stopped = false;
+    st->disp.statusbar_quiesced = false;
+    st->disp.statusbar_restore_required = false;
     st->stock_repaint_pending = true;
 
-    if (st->statusbar_probe_pid <= 0) start_display_preprobes(st);
+    if (st->sb_probe.pid <= 0) start_display_preprobes(st);
 
     /* Freeze awesome before stopping statusbar so stock X11 damage cannot paint. */
     pause_awesome_processes(st);
 
-    if (st->statusbar_probe_pid > 0) {
-        char out[256] = {0};
-        size_t used = 0;
-        if (st->statusbar_probe_fd >= 0) {
-            (void)read_all_bounded(st->statusbar_probe_fd, out, sizeof(out) - 1, &used);
-            out[used] = '\0';
-            close(st->statusbar_probe_fd);
-            st->statusbar_probe_fd = -1;
-        }
-        int status = 0;
-        while (waitpid(st->statusbar_probe_pid, &status, 0) < 0 && errno == EINTR) {}
-        st->statusbar_probe_pid = 0;
-
-        if (strstr(out, "start/running") != NULL) {
-            char stop_out[256] = {0};
-            char *stop_args[] = {"stop", "statusbar", NULL};
-            if (run_capture_cmd(stop_args, stop_out, sizeof(stop_out), 2000) == 0) {
-                st->statusbar_stopped = true;
-                if (strstr(stop_out, "stop/waiting") != NULL) {
-                    st->statusbar_quiesced = true;
-                } else {
-                    char check_out[256] = {0};
-                    char *st_args[] = {"status", "statusbar", NULL};
-                    if (run_capture_cmd(st_args, check_out, sizeof(check_out), 2000) == 0 &&
-                        strstr(check_out, "stop/waiting") != NULL)
-                        st->statusbar_quiesced = true;
-                }
-            }
-        }
-    }
+    (void)kindle_display_statusbar_quiesce(&st->disp, &st->sb_probe, 2000, false, true);
 }
 
 void stop_redraw(struct launcher_state *st) {
@@ -1174,46 +910,23 @@ void stop_redraw(struct launcher_state *st) {
 }
 
 static void redraw_stock(struct launcher_state *st) {
-    pid_t pid = fork();
-    if (pid < 0) return;
-    if (pid == 0) {
-        int devnull = open("/dev/null", O_WRONLY);
-        if (devnull >= 0) {
-            dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
-            if (devnull > 2) close(devnull);
-        }
-        char *args[] = {"xrefresh", "-display", ":0", "-none", NULL};
-        execvp("xrefresh", args);
-        _exit(127);
-    }
-    st->redraw_pid = pid;
-    uint64_t deadline = monotonic_ms() + 2000ULL;
-    while (owned_pid(pid, st->root_pid) && monotonic_ms() < deadline) sleep_ms(20);
-    stop_redraw(st);
+    (void)st;
+    char *args[] = {"xrefresh", "-display", ":0", "-none", NULL};
+    (void)kindle_display_xrefresh(args, 2000);
 }
 
 void release_display(struct launcher_state *st, bool redraw) {
-    if (st->display_owned) {
-        for (size_t i = 0; i < st->paused_wm_count; ++i) {
-            uint64_t birth = 0;
-            if (read_proc_birth(st->paused_wm[i].pid, &birth) &&
-                birth == st->paused_wm[i].birth)
-                (void)kill(st->paused_wm[i].pid, SIGCONT);
-        }
-        st->paused_wm_count = 0;
-        if (st->statusbar_stopped) {
-            char dummy[128];
-            char *args[] = {"start", "statusbar", NULL};
-            (void)run_capture_cmd(args, dummy, sizeof(dummy), 2000);
-        }
-        st->statusbar_stopped = false;
-        st->statusbar_quiesced = false;
-        st->display_owned = false;
+    if (st->disp.display_owned) {
+        (void)kindle_display_resume_wm(&st->disp);
+        (void)kindle_display_statusbar_restore(&st->disp, 2000);
+        st->disp.statusbar_stopped = false;
+        st->disp.statusbar_quiesced = false;
+        st->disp.statusbar_restore_required = false;
+        st->disp.display_owned = false;
     }
     if (redraw && st->stock_repaint_pending) {
         st->stock_repaint_pending = false;
-        if (find_in_path("xrefresh", NULL)) redraw_stock(st);
+        redraw_stock(st);
     }
 }
 
@@ -1275,28 +988,17 @@ static bool sleep_cover_context_is_current(const struct launcher_state *st) {
 }
 
 bool cover_sleep_can_own_display(const struct launcher_state *st) {
-    if (!st->cover_sleep_supported || !st->display_owned ||
-        !st->statusbar_stopped || !st->statusbar_quiesced || st->paused_wm_count == 0)
-        return false;
-    const char *passwd_path = "/var/local/system/userpasswdenabled";
+    if (!st->disp.statusbar_stopped) return false;
+    const char *passwd_path = KINDLE_DEFAULT_PASSCODE_MARKER;
 #ifdef AIDOKU_NATIVE_LAUNCHER_TEST
     const char *test_pw = getenv("AIDOKU_TEST_PASSWD_MARKER");
     if (test_pw && *test_pw) passwd_path = test_pw;
 #endif
-    struct stat pw;
-    if (lstat(passwd_path, &pw) == 0) return false;
+    if (!kindle_cover_sleep_can_own_display(st->cover_sleep_supported, &st->disp, passwd_path))
+        return false;
     char out[256] = {0};
     char *args[] = {"status", "statusbar", NULL};
-    if (run_capture_cmd(args, out, sizeof(out), 2000) != 0 || strstr(out, "stop/waiting") == NULL)
-        return false;
-    for (size_t i = 0; i < st->paused_wm_count; ++i) {
-        struct proc_stat_info info;
-        if (!read_proc_stat(st->paused_wm[i].pid, &info) ||
-            info.birth != st->paused_wm[i].birth ||
-            (info.state != 'T' && info.state != 't'))
-            return false;
-    }
-    return true;
+    return run_capture_cmd(args, out, sizeof(out), 2000) == 0 && strstr(out, "stop/waiting") != NULL;
 }
 
 static bool verify_private_record_exact(const struct launcher_state *st, const char *leaf,

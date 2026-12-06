@@ -3,6 +3,11 @@
 #define AIDOKU_NATIVE_LAUNCHER_H
 
 #define _GNU_SOURCE
+#include "../../third_party/kindle-dev-kit/c/launcher/kindle_cover_sleep.h"
+#include "../../third_party/kindle-dev-kit/c/launcher/kindle_display_ctl.h"
+#include "../../third_party/kindle-dev-kit/c/launcher/kindle_launcher.h"
+#include "../../third_party/kindle-dev-kit/c/launcher/kindle_supervisor.h"
+
 #include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -10,22 +15,11 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#define MAX_PAUSED_WM 32
+#define MAX_PAUSED_WM KINDLE_LAUNCHER_MAX_PAUSED_WM
 #define MAX_NATIVE_READ_BYTES 129
 #define VAR_LOCAL_MIN_FREE_BYTES (200ULL * 1024ULL * 1024ULL)
 
-struct proc_stat_info {
-    char state;
-    pid_t ppid;
-    pid_t pgrp;
-    pid_t session;
-    uint64_t birth;
-};
-
-struct wm_record {
-    pid_t pid;
-    uint64_t birth;
-};
+#define proc_stat_info kindle_proc_info
 
 struct launcher_state {
     char home_dir[PATH_MAX];
@@ -54,8 +48,7 @@ struct launcher_state {
     pid_t wake_pid;
     pid_t redraw_pid;
     pid_t prefetch_pid;
-    pid_t statusbar_probe_pid;
-    int statusbar_probe_fd;
+    struct kindle_statusbar_probe sb_probe;
 
     pid_t native_read_pid;
     uint64_t native_read_birth;
@@ -76,14 +69,9 @@ struct launcher_state {
     bool wake_pending;
     unsigned native_resume_attempts;
 
-    bool display_owned;
-    pid_t preprobed_wm[MAX_PAUSED_WM];
-    size_t preprobed_wm_count;
+    struct kindle_display_ctl disp;
+    struct kindle_wm_scan_result preprobed_wm;
     bool preprobed_wm_valid;
-    struct wm_record paused_wm[MAX_PAUSED_WM];
-    size_t paused_wm_count;
-    bool statusbar_stopped;
-    bool statusbar_quiesced;
     bool stock_repaint_pending;
     bool exit_redraw;
 

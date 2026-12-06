@@ -415,7 +415,7 @@ static void start_application(struct launcher_state *st, bool resume) {
         set_phase(st, "starting", false);
     }
 
-    if (st->display_owned) release_display(st, false);
+    if (st->disp.display_owned) release_display(st, false);
     if (st->app_generation == 1) wait_for_observer(st);
 
     start_display_preprobes(st);
@@ -648,7 +648,7 @@ static void resume_application(struct launcher_state *st) {
     if (!st->sleep_pending || !st->wake_pending) return;
     stop_ack(st);
     stop_wake(st);
-    if (st->sleep_cover_active && st->display_owned) {
+    if (st->sleep_cover_active && st->disp.display_owned) {
         if (!cover_sleep_can_own_display(st) || !sleep_cover_records_match(st, false)) {
             clear_sleep_cover_records(st);
             release_display(st, false);
@@ -912,24 +912,7 @@ static void tick_timers(struct launcher_state *st) {
 }
 
 static bool generate_nonce(char out[33]) {
-    int fd = open("/proc/sys/kernel/random/uuid", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    char raw[64];
-    size_t len = 0;
-    bool rok = read_all_bounded(fd, raw, sizeof(raw) - 1, &len);
-    close(fd);
-    if (!rok) return false;
-    size_t pos = 0;
-    for (size_t i = 0; i < len && pos < 32; ++i) {
-        char c = raw[i];
-        if (c == '-' || c == '\n' || c == '\r') continue;
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
-            return false;
-        out[pos++] = c;
-    }
-    if (pos != 32) return false;
-    out[32] = '\0';
-    return true;
+    return kindle_generate_nonce_hex32(out);
 }
 
 static bool load_device_profile(struct launcher_state *st);
@@ -1069,7 +1052,8 @@ int main(int argc, char **argv) {
     st.event_fd = -1;
     st.sig_pipe[0] = -1;
     st.sig_pipe[1] = -1;
-    st.statusbar_probe_fd = -1;
+    kindle_display_ctl_init(&st.disp);
+    kindle_statusbar_probe_init(&st.sb_probe);
     st.exit_redraw = true;
     st.root_pid = getpid();
 

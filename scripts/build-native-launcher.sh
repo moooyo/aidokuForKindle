@@ -9,6 +9,10 @@ mkdir -p "$(dirname "$out")"
     -std=c11 -O2 -Wall -Wextra -Werror -fstack-protector-strong -static -s \
     "$dir/../src/native_launcher/launcher.c" \
     "$dir/../src/native_launcher/launcher_sys.c" \
+    "$dir/../third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.c" \
     "$dir/../third_party/kindle-dev-kit/c/hot_pages/kindle_hot_pages.c" \
     "$dir/../third_party/kindle-dev-kit/c/launcher/kindle_launcher.c" \
+    "$dir/../third_party/kindle-dev-kit/c/launcher/kindle_display_ctl.c" \
+    "$dir/../third_party/kindle-dev-kit/c/launcher/kindle_cover_sleep.c" \
+    "$dir/../third_party/kindle-dev-kit/c/launcher/kindle_supervisor.c" \
     -o "$out"
