@@ -556,7 +556,7 @@ bool startup_portrait_native_enabled(const struct launcher_state *st) {
     char helper[PATH_MAX];
     if (snprintf(helper, sizeof(helper), "%s/aidoku-startup-portrait", st->app_dir) >= (int)sizeof(helper))
         return false;
-    if (access(helper, X_OK) != 0) return false;
+    if (!kindle_hp_is_fuse_executable(helper)) return false;
 
     const char *env = getenv("AIDOKU_STARTUP_PORTRAIT");
     if (env && *env) return strcmp(env, "native") == 0;
@@ -1105,7 +1105,7 @@ static bool catalog_helper_is_current(const struct launcher_state *st) {
     return lstat(catalog_root, &s1) == 0 && !S_ISLNK(s1.st_mode) &&
            lstat(dir_path, &s2) == 0 && !S_ISLNK(s2.st_mode) &&
            lstat(st->catalog_helper, &s3) == 0 && !S_ISLNK(s3.st_mode) && S_ISREG(s3.st_mode) &&
-           access(st->catalog_helper, X_OK) == 0;
+           kindle_hp_is_fuse_executable(st->catalog_helper);
 }
 
 void finish_catalog_notification(struct launcher_state *st) {

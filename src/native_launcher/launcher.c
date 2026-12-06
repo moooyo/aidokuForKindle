@@ -1103,7 +1103,7 @@ int main(int argc, char **argv) {
     unsetenv("AIDOKU_LAUNCHER_REEXEC");
 
     char aidoku_bin[PATH_MAX];
-    if (!join_path(aidoku_bin, st.app_dir, "aidoku") || access(aidoku_bin, X_OK) != 0)
+    if (!join_path(aidoku_bin, st.app_dir, "aidoku") || !kindle_hp_is_fuse_executable(aidoku_bin))
         fail_early(&st, "The ARM application executable is missing.");
 
     struct stat fb_st;
