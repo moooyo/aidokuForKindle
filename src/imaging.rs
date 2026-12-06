@@ -971,6 +971,9 @@ fn decode_grayscale(bytes: &[u8]) -> Result<GrayImage> {
     if let Some(decoded) = turbo_jpeg::try_decode_grayscale(bytes, false)? {
         return Ok(decoded);
     }
+    if let Some(decoded) = try_decode_webp_grayscale(bytes, false)? {
+        return Ok(decoded);
+    }
     Ok(grayscale::into_grayscale(decode_bounded_image(bytes)?))
 }
 
@@ -981,7 +984,48 @@ fn decode_reader_grayscale(bytes: &[u8]) -> Result<GrayImage> {
     if let Some(decoded) = try_decode_reader_png_grayscale(bytes)? {
         return Ok(decoded);
     }
+    if let Some(decoded) = try_decode_webp_grayscale(bytes, true)? {
+        return Ok(decoded);
+    }
     grayscale::into_reader_grayscale(decode_bounded_image(bytes)?)
+}
+
+/// Fast direct Y-plane WebP-to-grayscale decoder via `kindle-imaging/webp-luma`.
+/// Skips VP8 chroma IDCT, intra prediction, loop filtering, and YUV->RGB conversion
+/// while enforcing Aidoku's bounded source dimension and pixel limits.
+fn try_decode_webp_grayscale(bytes: &[u8], cancellable: bool) -> Result<Option<GrayImage>> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return Ok(None);
+    }
+    if cancellable {
+        check_decode_cancelled()?;
+    }
+    let Some((width, height, pixels)) = kindle_imaging::decode_webp_direct_luma(
+        bytes,
+        MAX_SOURCE_WIDTH as usize,
+        MAX_SOURCE_HEIGHT as usize,
+        MAX_PAGE_PIXELS as usize,
+    )
+    .map_err(|error| anyhow::anyhow!("Decode bounded WebP image: {error}"))?
+    else {
+        return Ok(None);
+    };
+    if cancellable {
+        check_decode_cancelled()?;
+    }
+    ensure!(width > 0 && height > 0, "The page has no image pixels");
+    ensure!(
+        width <= MAX_SOURCE_WIDTH && height <= MAX_SOURCE_HEIGHT,
+        "The source dimensions exceed the decoder limit; split the page first"
+    );
+    if u64::from(width) * u64::from(height) > MAX_PAGE_PIXELS {
+        bail!("The source page exceeds 16 megapixels; split the page first");
+    }
+    #[cfg(test)]
+    record_bitmap_decode();
+    GrayImage::from_raw(width, height, pixels)
+        .context("Construct grayscale buffer from direct-luma WebP output")
+        .map(Some)
 }
 
 /// Fast direct PNG-to-reader-grayscale decoder for standard non-interlaced static
