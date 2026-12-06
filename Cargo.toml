@@ -53,6 +53,9 @@ zip = { version = "4", default-features = false, features = ["deflate"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 slint-backend-kindle = { path = "third_party/kindle-dev-kit/crates/slint-backend-kindle", optional = true }
 
+[target.'cfg(all(target_os = "linux", target_arch = "arm"))'.dependencies]
+kindle-imaging = { path = "third_party/kindle-dev-kit/crates/kindle-imaging", features = ["c-neon-extern"] }
+
 [build-dependencies]
 cc = "1"
 flate2 = "1"
@@ -114,6 +117,21 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.kindle-imaging]
+opt-level = 3
+
+[profile.release.package.kindle-hw]
+opt-level = 3
+
+[profile.release.package.i-slint-core]
+opt-level = 2
+
+[profile.release.package.gif]
+opt-level = 3
+
+[profile.release.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.release.package.serde_json]
 opt-level = 3
 
 [profile.release.package.png]
