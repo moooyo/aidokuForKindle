@@ -77,7 +77,8 @@ family, and license records. `assets/fonts/README.md`, `manifest.json`, and
 preparation input was the already licensed sibling WeRead subset. Noto is a
 trademark of Google Inc.; the project does not claim ownership of font names.
 
-The unchanged `StartupSansSC.otf` bootstrap face retains its original
+The unchanged `third_party/kindle-dev-kit/assets/fonts/StartupSansSC.otf`
+bootstrap face retains its original
 `BiliComics Startup` family and Adobe copyright. It was adopted from sibling
 BiliComics revision `0e2b816b13aef5b0fe5cad87be4e85c0d75e088d` under the same
 OFL terms; `assets/fonts/bootstrap-provenance.json` records the original Noto

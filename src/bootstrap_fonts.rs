@@ -34,7 +34,8 @@ static STARTUP_NUMBERS_SEMIBOLD_BYTES: &[u8] =
     startup_hot_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-SemiBold.ttf"));
 static STARTUP_NUMBERS_BOLD_BYTES: &[u8] =
     startup_hot_bytes!(concat!(env!("OUT_DIR"), "/fonts/StartupLiterata-Bold.ttf"));
-static STARTUP_BOOTSTRAP_BYTES: &[u8] = startup_hot_bytes!("../assets/fonts/StartupSansSC.otf");
+static STARTUP_BOOTSTRAP_BYTES: &[u8] =
+    startup_hot_bytes!("../third_party/kindle-dev-kit/assets/fonts/StartupSansSC.otf");
 /// `(family, weight, library_first_frame, bytes)`.
 /// Faces with `library_first_frame == false` (`NotoSansSC` 500, `NotoSerifSC` 400
 /// and 900; ~17 MB uncompressed OTF) are unused on the initial Library shelf
