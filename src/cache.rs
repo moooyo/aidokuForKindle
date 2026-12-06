@@ -2471,16 +2471,7 @@ fn process_is_dead(_pid: u32) -> bool {
 
 #[cfg(unix)]
 fn available_bytes(path: &Path) -> Result<u64> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-    let path =
-        CString::new(path.as_os_str().as_bytes()).context("Encode the cache filesystem path")?;
-    let mut status = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // statvfs writes the complete structure only when it returns zero.
-    if unsafe { libc::statvfs(path.as_ptr(), status.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error()).context("Read cache filesystem capacity");
-    }
-    let status = unsafe { status.assume_init() };
-    Ok((status.f_bavail as u64).saturating_mul(status.f_frsize as u64))
+    kindle_hw::filesystem_free_bytes_checked(path).context("Read cache filesystem capacity")
 }
 
 #[cfg(windows)]

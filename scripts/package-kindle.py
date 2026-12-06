@@ -13,6 +13,7 @@ import sys
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "third_party/kindle-dev-kit/tools"))
+import arm_elf_check  # noqa: E402
 import byte_verified_zip  # noqa: E402
 
 
@@ -64,19 +65,9 @@ def main() -> None:
     arguments = parser.parse_args()
     provenance = source_metadata(arguments.source_manifest)
     staging = arguments.staging.resolve(strict=True)
-    executable = staging / "aidoku/app/aidoku"
-    header = b""
-    if executable.is_file():
-        with executable.open("rb") as handle:
-            header = handle.read(20)
-    if len(header) != 20 or header[:6] != b"\x7fELF\x01\x01" or int.from_bytes(header[18:20], "little") != 40:
+    if not arm_elf_check.is_arm32_le_elf(staging / "aidoku/app/aidoku"):
         parser.error("The staging directory must contain a 32-bit little-endian ARM ELF")
-    query = staging / "aidoku/app/aidoku-native-query"
-    query_header = b""
-    if query.is_file():
-        with query.open("rb") as handle:
-            query_header = handle.read(20)
-    if len(query_header) != 20 or query_header[:6] != b"\x7fELF\x01\x01" or int.from_bytes(query_header[18:20], "little") != 40:
+    if not arm_elf_check.is_arm32_le_elf(staging / "aidoku/app/aidoku-native-query"):
         parser.error("The staging directory must contain the native query helper")
     output = arguments.output.resolve()
     if output.is_relative_to(staging):
