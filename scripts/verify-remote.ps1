@@ -39,13 +39,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Source transfer failed.' }
 
 $AidokuRemoteCommands = @(
     'set -eu',
-    'if [ -f /root/.cargo/env ]; then . /root/.cargo/env; fi',
+    'if [ -f /opt/kindle-toolchain/env.sh ]; then . /opt/kindle-toolchain/env.sh; elif [ -f /root/.cargo/env ]; then . /root/.cargo/env; fi',
     "export CARGO_TARGET_DIR='$RemoteTargetDirectory' CARGO_BUILD_JOBS=$CargoBuildJobs",
     "cd '$RemoteDirectory'",
     'cargo fmt --all -- --check',
     'cargo test --locked --all-targets',
     'cargo test --locked --lib --features kindle platform::',
     'cargo test --manifest-path third_party/kindle-dev-kit/crates/slint-backend-kindle/Cargo.toml --lib',
+    'python3 -m unittest scripts/tests/test_repo_invariants.py',
     'python3 packaging/tests/launcher_test.py',
     'cargo build --locked',
     'sh -n packaging/kindle/launch.sh',

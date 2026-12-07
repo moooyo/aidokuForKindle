@@ -28,8 +28,31 @@ from typing import Any
 from PIL import Image, ImageChops
 
 
+@dataclasses.dataclass(frozen=True)
+class EmulatorGuestPreset:
+    machine: str
+    guest_ssh: Path
+    visible_frame: tuple[int, int]
+    start_arg: str
+
+
+EMULATOR_GUEST_PRESETS: dict[str, EmulatorGuestPreset] = {
+    "scribe": EmulatorGuestPreset(
+        machine="aidoku-scribe1-5201",
+        guest_ssh=Path("/root/aidoku-emulator/guest-ssh-scribe1"),
+        visible_frame=(1860, 2480),
+        start_arg="scribe",
+    ),
+    "pw6": EmulatorGuestPreset(
+        machine="aidoku-pw6-5201",
+        guest_ssh=Path("/root/aidoku-emulator/guest-ssh"),
+        visible_frame=(1272, 1696),
+        start_arg="pw6",
+    ),
+}
+
 STARTUP_CASE = "startup-library"
-STARTUP_GEOMETRY = {"scribe": (1860, 2480), "pw6": (1272, 1696)}
+STARTUP_GEOMETRY = {profile: preset.visible_frame for profile, preset in EMULATOR_GUEST_PRESETS.items()}
 STARTUP_BOOKS = ("Firmware fixture one", "Firmware fixture two")
 SNAPSHOT_EVENTS = ["startup_toolbar_probe_started", "startup_toolbar_probe_ready", "startup_toolbar_snapshot_used"]
 LIBRARY_SUBMISSION = re.compile(
@@ -630,8 +653,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--emulator-root", type=Path, default=Path("/root/aidoku-emulator/eink-emulator"))
-    parser.add_argument("--guest-ssh", type=Path, default=Path("/root/aidoku-emulator/guest-ssh"))
-    parser.add_argument("--machine", default="aidoku-pw6-5201")
+    parser.add_argument("--guest-ssh", type=Path, default=None)
+    parser.add_argument("--machine", default=None)
     parser.add_argument("--firmware", default="5.20.1")
     parser.add_argument("--profile", default="pw6", choices=("pw5", "pw6", "scribe", "scribe2", "scribe3", "scribe3-nofrontlight"))
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/native"))
@@ -643,6 +666,11 @@ def main() -> int:
     parser.add_argument("--include-pagination", action="store_true", help="Add hardware list drags; requires the unified input-observer ARM build")
     parser.add_argument("--tap-map", type=Path, help="Optional logical-coordinate overrides keyed by touch name")
     arguments = parser.parse_args()
+    preset = EMULATOR_GUEST_PRESETS.get(arguments.profile, EMULATOR_GUEST_PRESETS["pw6"])
+    if arguments.guest_ssh is None:
+        arguments.guest_ssh = preset.guest_ssh
+    if arguments.machine is None:
+        arguments.machine = preset.machine
     if os.name != "posix":
         parser.error("Run this verifier on the designated remote Linux worker through ssh test-env")
     if not 1200 <= arguments.duration_ms <= 180000:
