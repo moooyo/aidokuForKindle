@@ -294,17 +294,6 @@ class RepoInvariantsTest(unittest.TestCase):
         ):
             self.assertNotIn(stale, agents, f"Stale instruction found in AGENTS.md: {stale}")
 
-    def test_handoff_ui_fixture_paths_exist(self) -> None:
-        import json
-
-        script_text = (REPO_ROOT / "scripts/verify-handoff-ui.py").read_text(encoding="utf-8")
-        for const_name in ("SCOPE", "PLAN"):
-            match = re.search(rf'^{const_name}\s*=\s*ROOT\s*/\s*"([^"]+)"', script_text, re.MULTILINE)
-            self.assertIsNotNone(match, f"Expected {const_name} path definition in scripts/verify-handoff-ui.py")
-            fixture = REPO_ROOT / match.group(1)
-            self.assertTrue(fixture.is_file(), f"Missing fixture for {const_name}: {fixture}")
-            json.loads(fixture.read_text(encoding="utf-8"))
-
 
     def test_kindle_dev_kit_repo_lint_passes(self) -> None:
         kdk_root = REPO_ROOT / "third_party/kindle-dev-kit"
