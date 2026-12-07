@@ -69,7 +69,7 @@ fn active_reading_defers_optional_cover_work_and_keeps_its_ready_preview() -> Re
         assert!(!app.sleep_screen.full_resolution);
         let deadline = app.sleep_screen.reader_idle_until.unwrap();
         assert!(deadline > Instant::now());
-        let cancelled = cancellation.check().unwrap_err();
+        let cancelled = anyhow::Error::from(cancellation.check().unwrap_err());
         app.finish_sleep_cover_job(99, Some(&cancelled));
         assert!(app.sleep_screen.job.is_none());
         assert_eq!(app.sleep_screen.reader_idle_until, Some(deadline));

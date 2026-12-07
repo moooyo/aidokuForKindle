@@ -1,51 +1,21 @@
 #!/usr/bin/env python3
-"""Package a prebuilt production ARM application for KPM on the Linux worker."""
+"""Package a prebuilt production ARM Aidoku application for KPM on the Linux worker.
+
+Delegates deterministic `.kpkg` creation, ELF verification, and release-profile
+guards to `third_party/kindle-dev-kit/tools/package_kpm.py`.
+"""
 
 from __future__ import annotations
 
 import argparse
-import gzip
-import hashlib
-import io
-import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import platform
-import re
 import sys
-import tarfile
-import tomllib
-
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY / "third_party/kindle-dev-kit/tools"))
-import arm_elf_check  # noqa: E402
-
-
-def sha256(content: bytes) -> str:
-    return hashlib.sha256(content).hexdigest()
-
-
-def read_file(path: Path) -> bytes:
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"A package input must be a regular file: {path}")
-    return path.read_bytes()
-
-
-def shell_file(path: Path) -> bytes:
-    content = read_file(path).replace(b"\r\n", b"\n")
-    if not content.startswith(b"#!/bin/sh\n") or b"\r" in content:
-        raise ValueError(f"A shell input must have a portable shebang and LF lines: {path}")
-    return content
-
-
-def package_version(root: Path, explicit: str | None) -> list[int]:
-    value = explicit or os.environ.get("CARGO_PKG_VERSION")
-    if value is None:
-        value = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8-sig"))["package"]["version"]
-    if not isinstance(value, str) or re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", value) is None:
-        raise ValueError("KPM requires an explicit three-part numeric version")
-    return [int(part) for part in value.split(".")]
+import package_kpm  # noqa: E402
 
 
 def production_inputs(root: Path, application: Path) -> dict[str, Path]:
@@ -94,36 +64,6 @@ def production_inputs(root: Path, application: Path) -> dict[str, Path]:
     return inputs
 
 
-def checked_relative(name: str) -> None:
-    path = PurePosixPath(name)
-    if (path.is_absolute() or not name or "\\" in name
-            or any(part in ("", ".", "..", "data") for part in name.split("/"))
-            or re.fullmatch(r"[A-Za-z0-9_./-]+", name) is None
-            or not (name.startswith("aidoku/") or name == "documents/Aidoku.sh")):
-        raise ValueError(f"A payload path is outside the production allowlist: {name}")
-
-
-def write_archive(output: Path, members: dict[str, tuple[bytes, int]]) -> None:
-    directories = set()
-    for name in members:
-        directories.update(str(parent) for parent in PurePosixPath(name).parents if str(parent) != ".")
-    with output.open("xb") as destination:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=destination, mtime=0) as compressed:
-            with tarfile.open(fileobj=compressed, mode="w", format=tarfile.GNU_FORMAT) as archive:
-                for name in sorted(directories):
-                    entry = tarfile.TarInfo(name + "/")
-                    entry.type = tarfile.DIRTYPE
-                    entry.mode = 0o755
-                    entry.mtime = 0
-                    archive.addfile(entry)
-                for name, (content, mode) in sorted(members.items()):
-                    entry = tarfile.TarInfo(name)
-                    entry.mode = mode
-                    entry.size = len(content)
-                    entry.mtime = 0
-                    archive.addfile(entry, io.BytesIO(content))
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--application", type=Path, required=True, help="Use an already built production ARM ELF; never run Cargo")
@@ -138,64 +78,33 @@ def main() -> None:
     if os.name == "nt" or platform.system() != "Linux":
         parser.error("Run KPM packaging on the designated Linux worker through ssh test-env")
     root = arguments.source_root.resolve(strict=True)
-    output = arguments.output.resolve()
-    report_path = output.with_name(output.name + ".manifest.json")
-    if output.exists() or report_path.exists():
-        parser.error("Use a fresh output path to preserve earlier package evidence")
 
     try:
-        if os.environ.get("KINDLE_CARGO_PROFILE", "release") != "release":
-            raise ValueError("KPM packaging requires Cargo profile 'release', not 'release-fast'")
-        app_resolved = arguments.application.resolve(strict=True)
-        if any(part in ("release-fast", "kindle-fast") for part in app_resolved.parts):
-            raise ValueError(f"Refusing to package non-release binary into KPM: {app_resolved}")
-        for parent in app_resolved.parents[:4]:
-            marker = parent / ".kindle-build-profile"
-            if marker.exists():
-                marked = marker.read_text(encoding="utf-8", errors="replace").strip()
-                if marked != "release":
-                    raise ValueError(f"Refusing to package binary from non-release profile '{marked}'")
-        version = package_version(root, arguments.version)
+        package_kpm.assert_release_binary_path(arguments.application)
+        version = package_kpm.parse_version(root, arguments.version)
         inputs = production_inputs(root, arguments.application)
+        elf_checks: dict[str, bool] = {"aidoku/app/aidoku": False}
+        executables = {
+            "aidoku/app/aidoku",
+            "aidoku/app/aidoku-native-query",
+            "aidoku/app/aidoku-startup-portrait",
+            "aidoku/native-catalog/aidoku-library-dispatch",
+            "aidoku/native-catalog/aidoku-catalog-client",
+        }
         if arguments.native_query_helper is not None:
             inputs["aidoku/app/aidoku-native-query"] = arguments.native_query_helper
+            elf_checks["aidoku/app/aidoku-native-query"] = True
         if arguments.startup_portrait_helper is not None:
             inputs["aidoku/app/aidoku-startup-portrait"] = arguments.startup_portrait_helper
+            elf_checks["aidoku/app/aidoku-startup-portrait"] = True
         if arguments.native_catalog_dir is not None:
             for name in ("aidoku-library-dispatch", "aidoku-entry-hooks.so", "aidoku-catalog-client", "SHA256SUMS"):
                 inputs["aidoku/native-catalog/" + name] = arguments.native_catalog_dir / name
+            for name in ("aidoku-library-dispatch", "aidoku-entry-hooks.so", "aidoku-catalog-client"):
+                elf_checks["aidoku/native-catalog/" + name] = True
         if arguments.sample_cbz is not None:
             inputs["aidoku/samples/Aidoku-Sample.cbz"] = arguments.sample_cbz
-        payload: dict[str, tuple[bytes, int]] = {}
-        payload_hashes: dict[str, str] = {}
-        records = []
-        for name, path in sorted(inputs.items()):
-            checked_relative(name)
-            executable = name.endswith(".sh") or name in ("aidoku/app/aidoku", "aidoku/app/aidoku-native-query", "aidoku/app/aidoku-startup-portrait", "aidoku/native-catalog/aidoku-library-dispatch", "aidoku/native-catalog/aidoku-catalog-client")
-            content = shell_file(path) if name.endswith(".sh") else read_file(path)
-            mode = 0o755 if executable else 0o644
-            digest = sha256(content)
-            payload[name] = (content, mode)
-            payload_hashes[name] = digest
-            records.append({"path": name, "bytes": len(content), "mode": f"{mode:o}", "sha256": digest})
-        application = payload["aidoku/app/aidoku"][0]
-        arm_elf_check.assert_arm32_le_elf_bytes(application, "aidoku/app/aidoku")
-        if arguments.native_query_helper is not None:
-            query = payload["aidoku/app/aidoku-native-query"][0]
-            arm_elf_check.assert_arm32_le_elf_bytes(
-                query, "aidoku/app/aidoku-native-query", require_hard_float=True
-            )
-        if arguments.startup_portrait_helper is not None:
-            helper = payload["aidoku/app/aidoku-startup-portrait"][0]
-            arm_elf_check.assert_arm32_le_elf_bytes(
-                helper, "aidoku/app/aidoku-startup-portrait", require_hard_float=True
-            )
-        if arguments.native_catalog_dir is not None:
-            for name in ("aidoku-library-dispatch", "aidoku-entry-hooks.so", "aidoku-catalog-client"):
-                content = payload["aidoku/native-catalog/" + name][0]
-                arm_elf_check.assert_arm32_le_elf_bytes(
-                    content, f"aidoku/native-catalog/{name}", require_hard_float=True
-                )
+
         manifest = {
             "manifest_version": 2,
             "id": "aidoku",
@@ -206,39 +115,20 @@ def main() -> None:
             "dependencies": [],
             "supported_platforms": ["kindlehf"],
         }
-        payload_manifest = "".join(f"{item['sha256']}|{item['bytes']}|{item['mode']}|{item['path']}\n" for item in records).encode("ascii")
-        payload_manifest_sha256 = sha256(payload_manifest)
-        members = {f"payload/{name}": value for name, value in payload.items()}
-        member_hashes = {f"payload/{name}": digest for name, digest in payload_hashes.items()}
-        manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
-        members["manifest.json"] = (manifest_bytes, 0o644)
-        member_hashes["manifest.json"] = sha256(manifest_bytes)
-        members["payload.tsv"] = (payload_manifest, 0o644)
-        member_hashes["payload.tsv"] = payload_manifest_sha256
-        for name in ("install.sh", "launch.sh", "uninstall.sh"):
-            hook_bytes = shell_file(root / "packaging/kpm" / name)
-            members[name] = (hook_bytes, 0o755)
-            member_hashes[name] = sha256(hook_bytes)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        write_archive(output, members)
-        with output.open("rb") as handle:
-            archive_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
-        report_path.write_text(json.dumps({
-            "artifact": output.name,
-            "sha256": archive_sha256,
-            "application_sha256": payload_hashes["aidoku/app/aidoku"],
-            "payload_manifest_sha256": payload_manifest_sha256,
-            "manifest": manifest,
-            "payload": records,
-            "files": [
-                {"path": name, "bytes": len(content), "mode": f"{mode:o}", "sha256": member_hashes[name]}
-                for name, (content, mode) in sorted(members.items())
-            ],
-            "evidence": "Static KPM packaging of prebuilt inputs; device acceptance is recorded separately.",
-        }, indent=2) + "\n", encoding="utf-8")
+        package_kpm.build_kpm_package(
+            output=arguments.output,
+            manifest=manifest,
+            inputs=inputs,
+            hooks_dir=root / "packaging/kpm",
+            allowed_prefixes=("aidoku/",),
+            allowed_exact=("documents/Aidoku.sh",),
+            executable_paths=executables,
+            elf_checks=elf_checks,
+            application_payload_path="aidoku/app/aidoku",
+        )
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))
-    print(output)
+    print(arguments.output.resolve())
 
 
 if __name__ == "__main__":

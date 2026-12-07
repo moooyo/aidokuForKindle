@@ -104,7 +104,7 @@ pub(super) fn prepare(
         if stopped() {
             cancellation.cancel();
         }
-        cancellation.check()
+        cancellation.check().map_err(Into::into)
     };
     check()?;
     let _original_lease = cache.lease_path(original)?;
