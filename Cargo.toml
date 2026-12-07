@@ -20,6 +20,7 @@ startup-stage-diagnostics = []
 startup-draw-diagnostics = ["kindle", "startup-stage-diagnostics", "slint-backend-kindle/startup-draw-diagnostics"]
 
 [dependencies]
+aidoku-ui = { path = "ui/crate" }
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
@@ -59,7 +60,6 @@ flate2 = "1"
 kindle-fonts = { path = "third_party/kindle-dev-kit/crates/kindle-fonts" }
 resvg = { version = "0.47", default-features = false }
 serde_json = "1"
-slint-build = "=1.17.1"
 
 [dev-dependencies]
 kindle-ui-harness = { path = "third_party/kindle-dev-kit/crates/kindle-ui-harness" }
@@ -174,9 +174,14 @@ inherits = "release"
 lto = "thin"
 codegen-units = 1
 
+# Skip heavy LLVM optimization on the generated Slint UI glue crate during day-to-day
+# iteration while keeping hot software-rendering/imaging crates at `opt-level = 3`.
+[profile.release-fast.package.aidoku-ui]
+opt-level = 0
+
 [profile.dev]
 debug = 0
-incremental = false
+incremental = true
 
 [patch.crates-io]
 i-slint-renderer-software = { path = "third_party/kindle-dev-kit/vendor/i-slint-renderer-software" }

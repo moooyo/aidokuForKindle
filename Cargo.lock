@@ -50,6 +50,7 @@ dependencies = [
 name = "aidoku-kindle"
 version = "0.1.3"
 dependencies = [
+ "aidoku-ui",
  "anyhow",
  "base64 0.22.1",
  "cc",
@@ -79,13 +80,21 @@ dependencies = [
  "sha2",
  "slint",
  "slint-backend-kindle",
- "slint-build",
  "tempfile",
  "tokio",
  "url",
  "wasmi",
  "wat",
  "zip",
+]
+
+[[package]]
+name = "aidoku-ui"
+version = "0.1.3"
+dependencies = [
+ "serde_json",
+ "slint",
+ "slint-build",
 ]
 
 [[package]]

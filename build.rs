@@ -1,4 +1,4 @@
-use std::{collections::HashMap, env, fs, io::Read, path::PathBuf};
+use std::{env, fs, io::Read, path::PathBuf};
 
 const BUNDLED_FONT_FILES: &[&str] = &[
     "NotoSansSC-Regular.otf",
@@ -441,9 +441,6 @@ fn main() {
         &fs::read("assets/i18n/zh-CN.json").expect("Read interface translations"),
     )
     .expect("Parse interface translations");
-    let mut translations = String::from(
-        "export global Strings {\n    in-out property <string> locale-code: \"zh-CN\";\n",
-    );
     let mut setters = String::from(
         "pub fn apply_ui_labels(ui: &crate::ui::AppWindow) -> bool {\n\
          use slint::ComponentHandle;\n\
@@ -452,38 +449,15 @@ fn main() {
          if labels.get_locale_code().as_str() == code { return false; }\n",
     );
     for (key, value) in labels {
-        let value = serde_json::to_string(value.as_str().expect("Translation must be text"))
-            .expect("Escape interface translation");
-        translations.push_str(&format!(
-            "    in-out property <string> {}: {};\n",
-            key.replace('_', "-"),
-            value
-        ));
+        let _ = value.as_str().expect("Translation must be text");
         setters.push_str(&format!(
             "    labels.set_{key}(translate({key:?}).into());\n"
         ));
     }
-    translations.push_str("}\n");
     setters.push_str("    labels.set_locale_code(code.into());\n    true\n}\n");
-    kindle_fonts::build_support::write_if_changed(
-        &output.join("strings.slint"),
-        translations.as_bytes(),
-    )
-    .expect("Write generated translations");
     kindle_fonts::build_support::write_if_changed(
         &output.join("translation_setters.rs"),
         setters.as_bytes(),
     )
     .expect("Write generated translation setters");
-    let ui_kit = PathBuf::from("third_party/kindle-dev-kit/ui");
-    kindle_fonts::build_support::emit_kindle_ui_rerun(&ui_kit)
-        .expect("Emit @kindle-ui rerun directives");
-    slint_build::compile_with_config(
-        "ui/app.slint",
-        slint_build::CompilerConfiguration::new()
-            .with_include_paths(vec![output])
-            .with_library_paths(HashMap::from([("kindle-ui".into(), ui_kit)]))
-            .with_style("fluent".into()),
-    )
-    .expect("Compile the application interface");
 }

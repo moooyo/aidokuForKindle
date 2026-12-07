@@ -27,9 +27,7 @@ pub mod startup_style;
 pub mod store;
 pub mod tracking;
 
-pub mod ui {
-    slint::include_modules!();
-}
+pub use aidoku_ui as ui;
 
 pub fn tr(key: &str) -> String {
     localization::translate(key)
