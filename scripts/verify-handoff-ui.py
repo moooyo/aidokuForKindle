@@ -41,8 +41,8 @@ from PIL import Image, ImageChops, ImageDraw
 
 
 ROOT = Path(__file__).resolve().parent.parent
-SCOPE = ROOT / "docs/review/phase3-reference-scope.json"
-PLAN = ROOT / "docs/review/phase3-handoff-capture-plan.json"
+SCOPE = ROOT / "scripts/fixtures/phase3-reference-scope.json"
+PLAN = ROOT / "scripts/fixtures/phase3-handoff-capture-plan.json"
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".cargo/config.toml")
 SOURCE_DIRECTORIES = ("src", "ui", "assets", "vendor", "examples")
 SETTINGS = (
