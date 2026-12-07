@@ -39,11 +39,10 @@ source-package authors retain their own licenses.
 ## libjpeg-turbo (8-bit JPEG Decoder + ARMv7 NEON SIMD)
 
 - Upstream: [libjpeg-turbo/libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo).
-- Release: `3.1.0`.
-- Licenses: Independent JPEG Group (IJG) License (`vendor/libjpeg-turbo-3.1.0/README.ijg`),
-  Modified 3-Clause BSD License (`vendor/libjpeg-turbo-3.1.0/LICENSE.md`), and zlib License
+- Release: `3.1.0` (provided via `third_party/kindle-dev-kit/crates/kindle-imaging`).
+- Licenses: Independent JPEG Group (IJG) License (`third_party/kindle-dev-kit/vendor/libjpeg-turbo-3.1.0/README.ijg`),
+  Modified 3-Clause BSD License (`third_party/kindle-dev-kit/vendor/libjpeg-turbo-3.1.0/LICENSE.md`), and zlib License
   for the ARM NEON SIMD intrinsics (subsumed by IJG in the libjpeg API library).
-- Provenance: `vendor/libjpeg-turbo-3.1.0/AIDOKU_PROVENANCE.md`.
 
 ## Offline Pinyin data
 

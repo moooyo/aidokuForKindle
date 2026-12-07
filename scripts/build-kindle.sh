@@ -109,8 +109,8 @@ kindle_stage_notices third_party/kindle-dev-kit "$STAGING_ROOT/aidoku/licenses/k
 for notice in README.md LICENSE-MIT LICENSE-APACHE; do
     install -m 644 "vendor/image-triangle-reference-0.25.10/$notice" "$STAGING_ROOT/aidoku/licenses/image-triangle/$notice"
 done
-for notice in LICENSE.md README.ijg AIDOKU_PROVENANCE.md; do
-    install -m 644 "vendor/libjpeg-turbo-3.1.0/$notice" "$STAGING_ROOT/aidoku/licenses/libjpeg-turbo/$notice"
+for notice in LICENSE.md README.ijg; do
+    install -m 644 "third_party/kindle-dev-kit/vendor/libjpeg-turbo-3.1.0/$notice" "$STAGING_ROOT/aidoku/licenses/libjpeg-turbo/$notice"
 done
 # Fonts, dictionary data, and icons are embedded in the ELF. Retain their full
 # license/provenance records without staging another copy of those payloads.

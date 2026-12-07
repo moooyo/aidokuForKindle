@@ -199,13 +199,13 @@ static void finish_catalog_notification(struct catalog_hook_state *cs) {
     }
 }
 
-static void on_app_exit_hook(struct kindle_supervisor_ctx *ctx, int exit_code, void *user_data) {
+static enum kindle_sup_exit_action on_app_exit_hook(struct kindle_supervisor_ctx *ctx,
+                                                    int exit_code,
+                                                    void *user_data) {
+    (void)ctx;
     (void)exit_code;
-    if (ctx && ctx->pdir.fd >= 0) {
-        (void)unlinkat(ctx->pdir.fd, "lifecycle-state.json", 0);
-        (void)unlinkat(ctx->pdir.fd, "lifecycle-state.json.pending", 0);
-    }
     finish_catalog_notification((struct catalog_hook_state *)user_data);
+    return KINDLE_SUP_EXIT_STOP;
 }
 
 static void fail_early(struct catalog_hook_state *cs, const char *msg) {
@@ -267,6 +267,12 @@ static int run_supervisor_worker(const char *home_dir,
     cfg.park_with_sigstop = true;
     cfg.cold_restart_on_sleep_timeout = true;
     cfg.wait_display_ready = false;
+    static const char *const k_extra_cleanup_records[] = {
+        "lifecycle-state.json",
+        "lifecycle-state.json.pending",
+        NULL,
+    };
+    cfg.extra_cleanup_records = k_extra_cleanup_records;
     cfg.user_data = catalog;
     cfg.on_app_exit = on_app_exit_hook;
 

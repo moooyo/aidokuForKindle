@@ -1,51 +1,9 @@
-//! Fast 8-bit JPEG-to-grayscale decoding backed by vendored libjpeg-turbo 3.1.0
-//! with ARMv7 NEON SIMD on Kindle and strip-streaming RGB-to-luma conversion.
+//! Fast 8-bit JPEG-to-grayscale decoding backed by `kindle-imaging/turbo-jpeg`
+//! (libjpeg-turbo 3.1.0 with ARMv7 NEON SIMD on Kindle) and a shared
+//! `PixelBufferPool`.
 
-use std::ffi::c_void;
-
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, bail};
 use image::GrayImage;
-
-const STATUS_OK: libc::c_int = 0;
-const STATUS_UNSUPPORTED: libc::c_int = 1;
-const STATUS_LIMIT: libc::c_int = 2;
-const STATUS_CANCELLED: libc::c_int = 3;
-
-unsafe extern "C" {
-    fn aidoku_turbo_jpeg_decode_gray(
-        src: *const u8,
-        src_len: usize,
-        max_w: u32,
-        max_h: u32,
-        max_pixels: u64,
-        reader_luma: libc::c_int,
-        alloc_cb: unsafe extern "C" fn(*mut c_void, u32, u32) -> *mut u8,
-        alloc_ctx: *mut c_void,
-        cancel_cb: unsafe extern "C" fn(*mut c_void) -> libc::c_int,
-        cancel_ctx: *mut c_void,
-    ) -> libc::c_int;
-}
-
-struct GrayBuffer {
-    width: u32,
-    height: u32,
-    pixels: Vec<u8>,
-}
-
-unsafe extern "C" fn alloc_gray(ctx: *mut c_void, width: u32, height: u32) -> *mut u8 {
-    let buffer = unsafe { &mut *(ctx as *mut GrayBuffer) };
-    let Some(length) = (width as usize).checked_mul(height as usize) else {
-        return std::ptr::null_mut();
-    };
-    buffer.width = width;
-    buffer.height = height;
-    buffer.pixels = vec![0_u8; length];
-    buffer.pixels.as_mut_ptr()
-}
-
-unsafe extern "C" fn is_cancelled(_ctx: *mut c_void) -> libc::c_int {
-    libc::c_int::from(super::check_decode_cancelled().is_err())
-}
 
 fn neon_ready() -> bool {
     #[cfg(all(feature = "kindle", target_os = "linux", target_arch = "arm"))]
@@ -59,60 +17,35 @@ fn neon_ready() -> bool {
 }
 
 /// Attempt to decode an 8-bit JPEG directly to a `GrayImage` using
-/// libjpeg-turbo. Returns `Ok(None)` for non-JPEG inputs or unsupported JPEG
-/// encodings (e.g. CMYK, 12-bit, lossless, or malformed streams) so the
-/// existing `image` decoder handles fallback and error reporting uniformly.
+/// `kindle_imaging::decode_turbo_jpeg_gray_with_cancel`. Returns `Ok(None)` for
+/// non-JPEG inputs or unsupported/malformed JPEG encodings so the existing
+/// `image` decoder handles fallback and error reporting uniformly.
 pub(super) fn try_decode_grayscale(bytes: &[u8], reader_luma: bool) -> Result<Option<GrayImage>> {
     if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 || !neon_ready() {
         return Ok(None);
     }
     super::check_decode_cancelled()?;
-    ensure!(
-        bytes.len() as u64 <= super::MAX_PAGE_BYTES,
-        "The compressed page is empty or exceeds 32 MiB"
-    );
-
-    let mut buffer = GrayBuffer {
-        width: 0,
-        height: 0,
-        pixels: Vec::new(),
-    };
-    // SAFETY: `bytes` is valid for `bytes.len()` bytes, `alloc_gray` writes
-    // exclusively into `buffer`, and `neon_ready()` verifies HWCAP_NEON on
-    // ARMv7 before calling the NEON-enabled decoder.
-    let status = unsafe {
-        aidoku_turbo_jpeg_decode_gray(
-            bytes.as_ptr(),
-            bytes.len(),
-            super::MAX_SOURCE_WIDTH,
-            super::MAX_SOURCE_HEIGHT,
-            super::MAX_PAGE_PIXELS,
-            libc::c_int::from(reader_luma),
-            alloc_gray,
-            (&mut buffer as *mut GrayBuffer).cast(),
-            is_cancelled,
-            std::ptr::null_mut(),
-        )
-    };
-
-    match status {
-        STATUS_OK => {
+    match kindle_imaging::decode_turbo_jpeg_gray_with_cancel(
+        bytes,
+        super::page_admission_limits(),
+        reader_luma,
+        Some(&super::DECODE_BUFFER_POOL),
+        || super::check_decode_cancelled().is_err(),
+    ) {
+        Ok((width, height, pixels)) => {
             super::check_decode_cancelled()?;
             #[cfg(test)]
             super::record_bitmap_decode();
-            Ok(GrayImage::from_raw(
-                buffer.width,
-                buffer.height,
-                buffer.pixels,
-            ))
+            Ok(GrayImage::from_raw(width, height, pixels))
         }
-        STATUS_CANCELLED => {
+        Err(kindle_imaging::TurboJpegError::Cancelled) => {
             super::check_decode_cancelled()?;
             Ok(None)
         }
-        STATUS_LIMIT => bail!("The source dimensions or pixel count exceed the decoder limit"),
-        STATUS_UNSUPPORTED => Ok(None),
-        _ => Ok(None),
+        Err(kindle_imaging::TurboJpegError::LimitExceeded(msg)) => bail!("{msg}"),
+        Err(
+            kindle_imaging::TurboJpegError::Unsupported | kindle_imaging::TurboJpegError::Invalid(_),
+        ) => Ok(None),
     }
 }
 

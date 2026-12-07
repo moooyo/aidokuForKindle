@@ -161,13 +161,6 @@ impl Kernels {
         self.rgb8_with_kernel(source, self.reader_rgb8_luma)
     }
 
-    pub(super) fn reader_rgb8_luma_row(self, dst: &mut [u8], src: &[u8]) {
-        assert!(src.len() >= dst.len() * 3);
-        // SAFETY: `src` has three bytes per output byte, does not alias `dst`,
-        // and `available` verified NEON.
-        unsafe { (self.reader_rgb8_luma)(dst.as_mut_ptr(), src.as_ptr(), dst.len()) };
-    }
-
     fn rgb8_with_kernel(
         self,
         source: RgbImage,

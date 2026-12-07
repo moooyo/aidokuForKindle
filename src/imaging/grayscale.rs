@@ -60,18 +60,6 @@ fn reader_rgb8_pixels(src: &[u8], length: usize) -> Result<Vec<u8>> {
     )
 }
 
-pub(super) fn reader_rgb8_row(dst: &mut [u8], src: &[u8]) {
-    kindle_imaging::rgb8_row_to_gray(dst, src);
-}
-
-pub(super) fn reader_luma_a8_row(dst: &mut [u8], src: &[u8]) {
-    kindle_imaging::luma_a8_row_to_gray(dst, src);
-}
-
-pub(super) fn reader_rgba8_row(dst: &mut [u8], src: &[u8]) {
-    kindle_imaging::rgba8_row_to_gray(dst, src);
-}
-
 fn reader_gray_pixels(pixels: impl Iterator<Item = [u8; 4]>, length: usize) -> Result<Vec<u8>> {
     let mut output = Vec::with_capacity(length);
     for (index, pixel) in pixels.enumerate() {

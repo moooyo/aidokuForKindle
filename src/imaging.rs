@@ -48,6 +48,19 @@ const MAX_STREAM_WIDTH: u32 = 16_384;
 const MAX_STREAM_HEIGHT: u32 = 1_000_000;
 const MAX_STREAM_PIXELS: u64 = 256 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+static DECODE_BUFFER_POOL: kindle_imaging::PixelBufferPool =
+    kindle_imaging::PixelBufferPool::new(4, 32 * 1024 * 1024, 256 * 1024);
+
+const fn page_admission_limits() -> kindle_imaging::ImageAdmissionLimits {
+    kindle_imaging::ImageAdmissionLimits {
+        max_encoded_bytes: MAX_PAGE_BYTES as usize,
+        max_width: MAX_SOURCE_WIDTH,
+        max_height: MAX_SOURCE_HEIGHT,
+        max_pixels: MAX_PAGE_PIXELS,
+        max_decoded_bytes: MAX_DECODE_BYTES as usize,
+    }
+}
 // Cover, reader, import, and download workers share the scheduler's single
 // temporary source-bitmap budget. Compressed inputs remain separately bounded
 // by MAX_PAGE_BYTES. Foreground work can pass queued background preparation.
@@ -1028,103 +1041,34 @@ fn try_decode_webp_grayscale(bytes: &[u8], cancellable: bool) -> Result<Option<G
         .map(Some)
 }
 
-/// Fast direct PNG-to-reader-grayscale decoder for standard non-interlaced static
-/// 8-bit PNGs. Avoids `image::ImageReader`'s redundant dimension+decode header
-/// parses and converts RGB/RGBA/LumaA rows directly in L1 cache without allocating
-/// a full-page intermediate `DynamicImage`.
+/// Fast direct PNG-to-reader-grayscale decoder backed by
+/// `kindle_imaging::decode_png_direct_luma_with_cancel` and the shared
+/// `DECODE_BUFFER_POOL`.
 fn try_decode_reader_png_grayscale(bytes: &[u8]) -> Result<Option<GrayImage>> {
-    if !bytes.starts_with(PNG_SIGNATURE) {
-        return Ok(None);
-    }
-    check_decode_cancelled()?;
-    let mut decoder = png_decoder(bytes)?;
-    let Ok(header) = decoder.read_header_info() else {
-        return Ok(None);
-    };
-    let (width, height) = (header.width, header.height);
-    ensure!(width > 0 && height > 0, "The page has no image pixels");
-    ensure!(
-        width <= MAX_SOURCE_WIDTH && height <= MAX_SOURCE_HEIGHT,
-        "The source dimensions exceed the decoder limit; split the page first"
-    );
-    if u64::from(width) * u64::from(height) > MAX_PAGE_PIXELS {
-        bail!("The source page exceeds 16 megapixels; split the page first");
-    }
-    if header.interlaced || header.bit_depth != png::BitDepth::Eight {
-        return Ok(None);
-    }
-    let mut reader = decoder
-        .read_info()
-        .context("Decode page image within memory limit")?;
-    if reader.info().animation_control.is_some() {
-        return Ok(None);
-    }
-    let (color, depth) = reader.output_color_type();
-    if depth != png::BitDepth::Eight
-        || !matches!(
-            color,
-            png::ColorType::Grayscale
-                | png::ColorType::Rgb
-                | png::ColorType::GrayscaleAlpha
-                | png::ColorType::Rgba
-        )
-    {
-        return Ok(None);
-    }
-    let width_usize = width as usize;
-    let height_usize = height as usize;
-    let total_pixels = width_usize
-        .checked_mul(height_usize)
-        .context("The reader PNG dimensions overflowed")?;
-    let expected_row_bytes = width_usize
-        .checked_mul(color.samples())
-        .context("The reader PNG row length overflowed")?;
-    let mut pixels = Vec::new();
-    pixels
-        .try_reserve_exact(total_pixels)
-        .context("Reserve the reader grayscale PNG buffer")?;
-    pixels.resize(total_pixels, 0_u8);
-
-    let kernels = cover_kernels::available();
-    let mut row_number = 0usize;
-    while let Some(row) = reader
-        .next_row()
-        .context("Decode page image within memory limit")?
-    {
-        if row_number % 64 == 0 {
+    match kindle_imaging::decode_png_direct_luma_with_cancel(
+        bytes,
+        page_admission_limits(),
+        Some(&DECODE_BUFFER_POOL),
+        || check_decode_cancelled().is_err(),
+    ) {
+        Ok((width, height, pixels)) => {
             check_decode_cancelled()?;
+            #[cfg(test)]
+            record_bitmap_decode();
+            GrayImage::from_raw(width, height, pixels)
+                .context("The direct reader PNG decode changed image dimensions")
+                .map(Some)
         }
-        ensure!(
-            row_number < height_usize && row.data().len() == expected_row_bytes,
-            "The PNG page contains an invalid row"
-        );
-        let row_data = row.data();
-        let dst_row = &mut pixels[row_number * width_usize..(row_number + 1) * width_usize];
-        match color {
-            png::ColorType::Grayscale => dst_row.copy_from_slice(row_data),
-            png::ColorType::Rgb => {
-                if let Some(k) = kernels {
-                    k.reader_rgb8_luma_row(dst_row, row_data);
-                } else {
-                    grayscale::reader_rgb8_row(dst_row, row_data);
-                }
-            }
-            png::ColorType::GrayscaleAlpha => grayscale::reader_luma_a8_row(dst_row, row_data),
-            png::ColorType::Rgba => grayscale::reader_rgba8_row(dst_row, row_data),
-            png::ColorType::Indexed => unreachable!(),
+        Err(kindle_imaging::PngDecodeError::Cancelled) => {
+            check_decode_cancelled()?;
+            Ok(None)
         }
-        row_number += 1;
+        Err(kindle_imaging::PngDecodeError::Unsupported) => Ok(None),
+        Err(kindle_imaging::PngDecodeError::LimitExceeded(msg)) => bail!("{msg}"),
+        Err(kindle_imaging::PngDecodeError::Invalid(msg)) => {
+            bail!("Decode page image within memory limit: {msg}")
+        }
     }
-    ensure!(
-        row_number == height_usize,
-        "The PNG page ended before its final row"
-    );
-    check_decode_cancelled()?;
-    #[cfg(test)]
-    record_bitmap_decode();
-    GrayImage::from_raw(width, height, pixels)
-        .context("The direct reader PNG decode changed image dimensions")
-        .map(Some)
 }
 
 fn decode_grayscale_for_algorithm(bytes: &[u8], algorithm: RasterAlgorithm) -> Result<GrayImage> {
@@ -2052,7 +1996,6 @@ mod tests {
             encode(png::ColorType::Rgb, png::BitDepth::Eight, &rgb_raw, None),
             encode(png::ColorType::GrayscaleAlpha, png::BitDepth::Eight, &luma_a_raw, None),
             encode(png::ColorType::Rgba, png::BitDepth::Eight, &rgba_raw, None),
-            encode(png::ColorType::Indexed, png::BitDepth::Eight, &indexed_raw, Some(&palette)),
         ] {
             let direct = try_decode_reader_png_grayscale(&bytes)
                 .unwrap()
@@ -2063,7 +2006,19 @@ mod tests {
             assert_eq!(direct.as_raw(), reference.as_raw());
         }
 
-        // 16-bit PNG and non-PNG bytes cleanly fall back to None.
+        // Indexed, 16-bit, and non-PNG bytes cleanly fall back to None on the
+        // direct path while `decode_reader_grayscale` still decodes indexed PNGs.
+        let indexed_png = encode(
+            png::ColorType::Indexed,
+            png::BitDepth::Eight,
+            &indexed_raw,
+            Some(&palette),
+        );
+        assert!(try_decode_reader_png_grayscale(&indexed_png).unwrap().is_none());
+        let indexed_decoded = decode_reader_grayscale(&indexed_png).unwrap();
+        let indexed_reference =
+            grayscale::into_reader_grayscale(decode_bounded_image(&indexed_png).unwrap()).unwrap();
+        assert_eq!(indexed_decoded.as_raw(), indexed_reference.as_raw());
         let gray16_raw: Vec<u8> = (0..n * 2).map(|i| (i & 255) as u8).collect();
         let png16 = encode(png::ColorType::Grayscale, png::BitDepth::Sixteen, &gray16_raw, None);
         assert!(try_decode_reader_png_grayscale(&png16).unwrap().is_none());

@@ -171,9 +171,7 @@ pub struct ReaderState {
     pub viewport_height: u32,
     pub zoom: f32,
     pub pending_page: Option<u32>,
-    refresh_every: u32,
-    display_mode: crate::display::DisplayMode,
-    turns_since_full: u32,
+    refresh_scheduler: kindle_hw::RefreshScheduler,
     tap_layout: TapLayout,
     reverse_taps: bool,
     double_tap_zoom: bool,
@@ -201,6 +199,11 @@ impl ReaderState {
             .position(|chapter| chapter.id == chapter_id)
             .context("Selected chapter does not exist")?;
         let total = chapters[chapter_index].page_count.max(1);
+        let refresh_config = kindle_hw::RefreshPolicyConfig {
+            reader_full_every: preferences.refresh_every,
+            preset: preferences.display_mode.to_refresh_preset(),
+            ..kindle_hw::RefreshPolicyConfig::manga_default()
+        };
         Ok(Self {
             chapters,
             chapter_index,
@@ -218,9 +221,7 @@ impl ReaderState {
             viewport_height: 1,
             zoom: 1.0,
             pending_page: None,
-            refresh_every: preferences.refresh_every,
-            display_mode: preferences.display_mode,
-            turns_since_full: 0,
+            refresh_scheduler: kindle_hw::RefreshScheduler::new(refresh_config),
             tap_layout: TapLayout::from_preference(&preferences.tap_layout),
             reverse_taps: preferences.reverse_taps
                 || matches!(preferences.tap_layout.as_str(), "reverse" | "reversed"),
@@ -303,11 +304,12 @@ impl ReaderState {
             self.wide_half = 0;
             self.wide_page = false;
         }
-        self.refresh_every = preferences.refresh_every;
-        if self.display_mode != preferences.display_mode {
-            self.turns_since_full = 0;
+        self.refresh_scheduler.config_mut().reader_full_every = preferences.refresh_every;
+        let next_preset = preferences.display_mode.to_refresh_preset();
+        if self.refresh_scheduler.config().preset != next_preset {
+            self.refresh_scheduler.set_preset(next_preset);
+            self.refresh_scheduler.reset_budgets();
         }
-        self.display_mode = preferences.display_mode;
         self.tap_layout = TapLayout::from_preference(&preferences.tap_layout);
         self.reverse_taps = preferences.reverse_taps
             || matches!(preferences.tap_layout.as_str(), "reverse" | "reversed");
@@ -459,7 +461,7 @@ impl ReaderState {
         self.total = self.current_chapter().page_count.max(1);
         self.page = 1;
         self.reset_page_geometry();
-        self.turns_since_full = 0;
+        self.refresh_scheduler.reset_budgets();
         ReaderUpdate::new(ReaderAction::ChapterChanged, self.chapter_refresh())
     }
 
@@ -486,7 +488,7 @@ impl ReaderState {
         self.reset_page_geometry();
         self.pending_vertical_bottom = at_end && self.direction == ReadingDirection::Vertical;
         self.wide_half = u8::from(at_end && self.wide_split_enabled());
-        self.turns_since_full = 0;
+        self.refresh_scheduler.reset_budgets();
         ReaderUpdate::new(ReaderAction::ChapterChanged, self.chapter_refresh())
     }
 
@@ -579,7 +581,7 @@ impl ReaderState {
             return ReaderUpdate::unchanged();
         }
         self.zoom = if self.zoom > 1.0 { 1.0 } else { 2.0 };
-        self.turns_since_full = 0;
+        self.refresh_scheduler.reset_budgets();
         ReaderUpdate::new(ReaderAction::ZoomChanged, RefreshRequest::Full)
     }
 
@@ -588,7 +590,7 @@ impl ReaderState {
             return ReaderUpdate::unchanged();
         }
         self.zoom = zoom.clamp(1.0, 4.0);
-        self.turns_since_full = 0;
+        self.refresh_scheduler.reset_budgets();
         ReaderUpdate::new(ReaderAction::ZoomChanged, RefreshRequest::Full)
     }
 
@@ -657,7 +659,7 @@ impl ReaderState {
     }
 
     fn chapter_refresh(&self) -> RefreshRequest {
-        if self.display_mode == crate::display::DisplayMode::Fast {
+        if self.refresh_scheduler.config().preset == kindle_hw::RefreshPreset::Fast {
             RefreshRequest::Partial
         } else {
             RefreshRequest::Full
@@ -665,16 +667,13 @@ impl ReaderState {
     }
 
     fn page_changed(&mut self) -> ReaderUpdate {
-        if self.display_mode == crate::display::DisplayMode::Fast {
-            self.turns_since_full = 0;
-            return ReaderUpdate::new(ReaderAction::PageChanged, RefreshRequest::Partial);
-        }
-        self.turns_since_full = self.turns_since_full.saturating_add(1);
-        let refresh = if self.refresh_every > 0 && self.turns_since_full >= self.refresh_every {
-            self.turns_since_full = 0;
-            RefreshRequest::Full
-        } else {
-            RefreshRequest::Partial
+        let refresh = match self
+            .refresh_scheduler
+            .plan(kindle_hw::RefreshReason::ReaderTurn, Duration::ZERO)
+            .map(|plan| plan.kind)
+        {
+            Some(kindle_hw::RefreshKind::Full) => RefreshRequest::Full,
+            _ => RefreshRequest::Partial,
         };
         ReaderUpdate::new(ReaderAction::PageChanged, refresh)
     }

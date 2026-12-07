@@ -256,14 +256,13 @@ pub struct Platform {
     display_rotation_degrees: Cell<u16>,
     configured_logical_size: Cell<Option<(u32, u32)>>,
     preferences: RefCell<Preferences>,
-    partial_count: Cell<u32>,
+    refresh_scheduler: RefCell<kindle_hw::RefreshScheduler>,
     last_refresh: Cell<RefreshKind>,
     refresh_count: Cell<u64>,
     status_cache: RefCell<Option<(Option<Instant>, DeviceStatus)>>,
     startup_toolbar: RefCell<StartupToolbar>,
     startup_render_pending: Cell<bool>,
-    applied_lighting: Cell<Option<(u8, u8)>>,
-    deferred_startup_lighting: Cell<Option<(u8, u8)>>,
+    light_state: Cell<kindle_hw::frontlight::LightState>,
     reader_hardware_y4_requested: Cell<bool>,
     reader_display: Cell<Option<crate::display::DisplayMode>>,
     reader_content_only: Cell<bool>,
@@ -301,14 +300,15 @@ impl Platform {
             display_rotation_degrees: Cell::new(0),
             configured_logical_size: Cell::new(None),
             preferences: RefCell::new(Preferences::default()),
-            partial_count: Cell::new(0),
+            refresh_scheduler: RefCell::new(kindle_hw::RefreshScheduler::new(
+                kindle_hw::RefreshPolicyConfig::manga_default(),
+            )),
             last_refresh: Cell::new(RefreshKind::Ui),
             refresh_count: Cell::new(0),
             status_cache: RefCell::new(None),
             startup_toolbar: RefCell::new(StartupToolbar::default()),
             startup_render_pending: Cell::new(false),
-            applied_lighting: Cell::new(None),
-            deferred_startup_lighting: Cell::new(None),
+            light_state: Cell::new(kindle_hw::frontlight::LightState::default()),
             reader_hardware_y4_requested: Cell::new(false),
             reader_display: Cell::new(None),
             reader_content_only: Cell::new(false),
@@ -620,7 +620,9 @@ impl Platform {
 
     pub fn pause_service_workers(&self) {
         self.sleep_requested.set(true);
-        self.deferred_startup_lighting.set(None);
+        let mut light = self.light_state.get();
+        light.deferred_startup = None;
+        self.light_state.set(light);
         self.startup_toolbar.borrow_mut().retire();
         if let Some(worker) = self.device_policies.borrow().as_ref() {
             worker.pause();
@@ -1096,12 +1098,6 @@ impl Platform {
         } else {
             requested
         };
-        let requested =
-            if requested == RefreshKind::Partial && display == Some(DisplayMode::HighQuality) {
-                RefreshKind::Full
-            } else {
-                requested
-            };
         let animation = if matches!(requested, RefreshKind::Partial | RefreshKind::Full) {
             self.reader_animation_left.take()
         } else {
@@ -1109,29 +1105,43 @@ impl Platform {
         };
         #[cfg(not(all(feature = "kindle", target_os = "linux")))]
         let _ = animation;
-        let every = if display == Some(DisplayMode::Fast) {
-            0
-        } else {
-            self.preferences.borrow().refresh_every
+
+        let mut scheduler = self.refresh_scheduler.borrow_mut();
+        {
+            let cfg = scheduler.config_mut();
+            cfg.reader_full_every = self.preferences.borrow().refresh_every;
+            cfg.preset = display.map_or(
+                kindle_hw::RefreshPreset::Normal,
+                DisplayMode::to_refresh_preset,
+            );
+            cfg.reader_partial_waveform = if display.is_some() {
+                kindle_hw::RefreshWaveform::Reagl
+            } else {
+                kindle_hw::RefreshWaveform::Auto
+            };
+        }
+        let kind = match requested {
+            RefreshKind::Full => {
+                let _ = scheduler.plan(kindle_hw::RefreshReason::ReaderGeometry, Duration::ZERO);
+                RefreshKind::Full
+            }
+            RefreshKind::Partial => match scheduler
+                .plan(kindle_hw::RefreshReason::ReaderTurn, Duration::ZERO)
+                .map(|plan| plan.kind)
+            {
+                Some(kindle_hw::RefreshKind::Full) => RefreshKind::Full,
+                _ => RefreshKind::Partial,
+            },
+            other => other,
         };
-        let (kind, count) = next_refresh(requested, self.partial_count.get(), every);
-        self.partial_count.set(count);
+        #[cfg(all(feature = "kindle", target_os = "linux"))]
+        let policy = *scheduler.config();
+        drop(scheduler);
+
         self.last_refresh.set(kind);
         self.refresh_count.set(self.refresh_count.get() + 1);
         #[cfg(all(feature = "kindle", target_os = "linux"))]
         if let Some(backend) = self.backend.borrow().as_ref() {
-            let policy = kindle_hw::RefreshPolicyConfig {
-                preset: display.map_or(
-                    kindle_hw::RefreshPreset::Normal,
-                    DisplayMode::to_refresh_preset,
-                ),
-                reader_partial_waveform: if display.is_some() {
-                    kindle_hw::RefreshWaveform::Reagl
-                } else {
-                    kindle_hw::RefreshWaveform::Auto
-                },
-                ..kindle_hw::RefreshPolicyConfig::manga_default()
-            };
             let swipe = animation.map(|left| {
                 if left {
                     kindle_hw::SwipeDirection::Left
@@ -1160,9 +1170,9 @@ impl Platform {
 
     pub fn apply_preferences(&self, preferences: &Preferences) -> Result<()> {
         *self.preferences.borrow_mut() = preferences.clone();
-        self.invalidate_status(
-            self.kindle && self.applied_lighting.get().is_none() && !self.sleep_requested.get(),
-        );
+        let mut light = self.light_state.get();
+        let has_applied = light.applied_brightness.is_some() && light.applied_warmth.is_some();
+        self.invalidate_status(self.kindle && !has_applied && !self.sleep_requested.get());
         #[cfg(all(feature = "kindle", target_os = "linux"))]
         if let Some(worker) = self.activity.borrow().as_ref() {
             worker.set_keep_download_awake(preferences.keep_awake);
@@ -1181,42 +1191,46 @@ impl Platform {
         }
         let brightness = kindle_hw::clamp_level(preferences.brightness);
         let warmth = kindle_hw::clamp_level(preferences.warmth);
-        let previous = self.applied_lighting.get();
-        if self.startup_render_pending.get() && previous.is_none() {
+        if self.startup_render_pending.get() && !has_applied {
             // Apply initial frontlight/warmth right after the first Library
             // frame submits so the LIPC helper subprocess does not stall draw.
-            self.deferred_startup_lighting
-                .set(Some((brightness, warmth)));
+            light.stage_startup_lighting(brightness, warmth);
+            self.light_state.set(light);
             return Ok(());
         }
-        self.deferred_startup_lighting.set(None);
+        light.deferred_startup = None;
         set_lighting(
-            (self.profile.has_frontlight() && previous.map(|value| value.0) != Some(brightness))
+            (self.profile.has_frontlight() && light.applied_brightness != Some(brightness))
                 .then_some(brightness),
-            (self.profile.has_warmth() && previous.map(|value| value.1) != Some(warmth))
-                .then_some(warmth),
+            (self.profile.has_warmth() && light.applied_warmth != Some(warmth)).then_some(warmth),
         )?;
-        self.applied_lighting.set(Some((brightness, warmth)));
+        light.record_applied(kindle_hw::frontlight::LightKind::Brightness, brightness);
+        light.record_applied(kindle_hw::frontlight::LightKind::Warmth, warmth);
+        self.light_state.set(light);
         Ok(())
     }
 
     /// Apply any startup lighting deferred across the first Library submission.
     pub fn flush_deferred_startup_lighting(&self) {
-        let Some((brightness, warmth)) = self.deferred_startup_lighting.take() else {
+        let mut light = self.light_state.get();
+        let Some((brightness, warmth)) = light.deferred_startup.take() else {
             return;
         };
+        self.light_state.set(light);
         if !self.kindle || self.sleep_requested.get() {
             return;
         }
-        let previous = self.applied_lighting.get();
-        let next_brightness =
-            (self.profile.has_frontlight() && previous.map(|value| value.0) != Some(brightness))
-                .then_some(brightness);
+        let next_brightness = (self.profile.has_frontlight()
+            && light.applied_brightness != Some(brightness))
+        .then_some(brightness);
         let next_warmth =
-            (self.profile.has_warmth() && previous.map(|value| value.1) != Some(warmth))
-                .then_some(warmth);
+            (self.profile.has_warmth() && light.applied_warmth != Some(warmth)).then_some(warmth);
         match set_lighting(next_brightness, next_warmth) {
-            Ok(()) => self.applied_lighting.set(Some((brightness, warmth))),
+            Ok(()) => {
+                light.record_applied(kindle_hw::frontlight::LightKind::Brightness, brightness);
+                light.record_applied(kindle_hw::frontlight::LightKind::Warmth, warmth);
+                self.light_state.set(light);
+            }
             Err(error) => eprintln!("aidoku: deferred startup lighting failed: {error:#}"),
         }
     }
@@ -1578,17 +1592,6 @@ fn rotation_is_landscape(degrees: u16) -> Result<bool> {
         0 | 180 => Ok(false),
         90 | 270 => Ok(true),
         _ => bail!("Unsupported display rotation {degrees}; expected 0, 90, 180, or 270 degrees"),
-    }
-}
-
-fn next_refresh(requested: RefreshKind, count: u32, every: u32) -> (RefreshKind, u32) {
-    match requested {
-        RefreshKind::Full => (RefreshKind::Full, 0),
-        RefreshKind::Partial if every > 0 && count.saturating_add(1) >= every => {
-            (RefreshKind::Full, 0)
-        }
-        RefreshKind::Partial => (RefreshKind::Partial, count.saturating_add(1)),
-        other => (other, count),
     }
 }
 
@@ -2190,10 +2193,12 @@ mod tests {
                 ..Preferences::default()
             })
             .unwrap();
-        assert!(platform.deferred_startup_lighting.get().is_none());
-        platform.deferred_startup_lighting.set(Some((12, 8)));
+        assert!(platform.light_state.get().deferred_startup.is_none());
+        let mut light = platform.light_state.get();
+        light.stage_startup_lighting(12, 8);
+        platform.light_state.set(light);
         platform.begin_suspend().unwrap();
-        assert!(platform.deferred_startup_lighting.get().is_none());
+        assert!(platform.light_state.get().deferred_startup.is_none());
     }
 
     #[cfg(all(feature = "kindle", target_os = "linux"))]
@@ -2241,35 +2246,43 @@ mod tests {
 
     #[test]
     fn refresh_counter_counts_pages_without_consuming_ui_changes() {
-        let mut count = 0;
+        let platform = Platform::new(DeviceProfile::Scribe, false).unwrap();
+        platform
+            .apply_preferences(&Preferences {
+                refresh_every: 6,
+                ..Preferences::default()
+            })
+            .unwrap();
         for index in 1..=12 {
-            let (kind, next) = next_refresh(RefreshKind::Partial, count, 6);
+            platform.refresh(RefreshKind::Partial);
             assert_eq!(
-                kind,
+                platform.last_refresh(),
                 if index % 6 == 0 {
                     RefreshKind::Full
                 } else {
                     RefreshKind::Partial
                 }
             );
-            assert_eq!(
-                next_refresh(RefreshKind::Ui, next, 6),
-                (RefreshKind::Ui, next)
-            );
-            count = next;
+            platform.refresh(RefreshKind::Ui);
+            assert_eq!(platform.last_refresh(), RefreshKind::Ui);
         }
     }
 
     #[test]
     fn chapter_only_refresh_never_adds_a_periodic_flash() {
-        assert_eq!(
-            next_refresh(RefreshKind::Partial, 400, 0),
-            (RefreshKind::Partial, 401)
-        );
-        assert_eq!(
-            next_refresh(RefreshKind::Full, 401, 0),
-            (RefreshKind::Full, 0)
-        );
+        let platform = Platform::new(DeviceProfile::Scribe, false).unwrap();
+        platform
+            .apply_preferences(&Preferences {
+                refresh_every: 0,
+                ..Preferences::default()
+            })
+            .unwrap();
+        for _ in 0..10 {
+            platform.refresh(RefreshKind::Partial);
+            assert_eq!(platform.last_refresh(), RefreshKind::Partial);
+        }
+        platform.refresh(RefreshKind::Full);
+        assert_eq!(platform.last_refresh(), RefreshKind::Full);
     }
 
     #[test]

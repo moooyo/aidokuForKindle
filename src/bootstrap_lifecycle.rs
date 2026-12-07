@@ -4,7 +4,7 @@
 use std::{
     cell::RefCell,
     fs, io,
-    path::{Path, PathBuf},
+    path::Path,
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -15,9 +15,8 @@ use anyhow::{Context, Result};
 use kindle_hw::{
     sleep_runtime::SleepPhase,
     supervisor_protocol::{
-        ENV_SUP_DIR, LifecycleTick, ManagedDisplayBridge, ManagedLifecycleConfig,
-        ManagedLifecycleController, ManagedSleepHooks, SignalBridge, SupervisorContext,
-        WakeSnapshotRecord,
+        LifecycleTick, ManagedDisplayBridge, ManagedLifecycleConfig, ManagedLifecycleController,
+        ManagedSleepHooks, SignalBridge, SupervisorContext, WakeSnapshotRecord,
     },
 };
 use serde_json::json;
@@ -25,7 +24,6 @@ use slint::ComponentHandle;
 
 static SIGNALS_INSTALLED: AtomicBool = AtomicBool::new(false);
 static LIFECYCLE_BUSY: AtomicBool = AtomicBool::new(false);
-static STARTUP_INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 fn phase_name(phase: SleepPhase) -> &'static str {
     match phase {
@@ -202,7 +200,6 @@ impl ManagedSleepHooks for AidokuSleepHooks<'_> {
 }
 
 pub struct Coordinator {
-    directory: Option<PathBuf>,
     controller: Option<ManagedLifecycleController>,
     pause_started: Option<Instant>,
     paused_total: Duration,
@@ -215,31 +212,29 @@ pub struct Coordinator {
 
 impl Coordinator {
     pub fn new(native: bool) -> Self {
-        let (directory, controller) = if native {
+        let controller = if native {
             match SupervisorContext::from_env() {
                 Ok(Some(ctx)) => {
                     if let Err(err) = ctx.publish_lifecycle_ready(true) {
                         eprintln!("aidoku: failed to publish lifecycle-ready: {err}");
                     }
-                    let dir = std::env::var_os(ENV_SUP_DIR).map(PathBuf::from);
                     let cfg = ManagedLifecycleConfig {
                         park_with_sigstop: true,
                         abort_outbound_tcp_on_sleep: true,
                         ..ManagedLifecycleConfig::default()
                     };
-                    (dir, Some(ManagedLifecycleController::new(ctx, cfg)))
+                    Some(ManagedLifecycleController::new(ctx, cfg))
                 }
-                Ok(None) => (None, None),
+                Ok(None) => None,
                 Err(err) => {
                     eprintln!("aidoku: supervisor context unavailable: {err}");
-                    (None, None)
+                    None
                 }
             }
         } else {
-            (None, None)
+            None
         };
         Self {
-            directory,
             controller,
             pause_started: None,
             paused_total: Duration::ZERO,
@@ -286,9 +281,6 @@ impl Coordinator {
         platform: &Platform,
     ) -> Result<()> {
         let signals = SignalBridge::take_pending();
-        if signals.any() {
-            STARTUP_INTERRUPTED.store(true, Ordering::Release);
-        }
         if signals.terminate {
             crate::STOP_REQUESTED.store(true, Ordering::Release);
             return Ok(());
@@ -396,15 +388,12 @@ impl Coordinator {
     }
 
     fn publish_state(&self, app: Option<&Rc<RefCell<App>>>, platform: &Platform) -> Result<()> {
-        let Some(directory) = &self.directory else {
+        let Some(ctrl) = self.controller.as_ref() else {
             return Ok(());
         };
-        let phase = self.current_phase();
-        let (nonce, generation) = self
-            .controller
-            .as_ref()
-            .map(|c| (c.context().nonce(), c.context().generation()))
-            .unwrap_or(("", 0));
+        let directory = ctrl.context().dir_path();
+        let phase = ctrl.phase();
+        let (nonce, generation) = (ctrl.context().nonce(), ctrl.context().generation());
         let state = json!({
             "pid": std::process::id(),
             "generation": generation,
@@ -434,12 +423,6 @@ fn write_atomic(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     fs::rename(pending, directory.join(name)).with_context(|| format!("Publish {name}"))
 }
 
-#[cfg(unix)]
-extern "C" fn sighup_handler(_: libc::c_int) {
-    STARTUP_INTERRUPTED.store(true, Ordering::Release);
-    crate::STOP_REQUESTED.store(true, Ordering::Release);
-}
-
 pub fn install_signal_wakeup(fd: Option<i32>) -> Result<()> {
     #[cfg(unix)]
     {
@@ -447,16 +430,6 @@ pub fn install_signal_wakeup(fd: Option<i32>) -> Result<()> {
             SignalBridge::set_wakeup_fd(fd);
         } else {
             SignalBridge::install(fd).context("Install unified SignalBridge handlers")?;
-            // SignalBridge covers SIGUSR1/SIGUSR2/SIGTERM/SIGINT; install SIGHUP separately.
-            unsafe {
-                let mut sa: libc::sigaction = std::mem::zeroed();
-                sa.sa_sigaction = sighup_handler as *const () as usize;
-                sa.sa_flags = libc::SA_RESTART;
-                libc::sigemptyset(&mut sa.sa_mask);
-                if libc::sigaction(libc::SIGHUP, &sa, std::ptr::null_mut()) != 0 {
-                    return Err(io::Error::last_os_error()).context("Install SIGHUP handler");
-                }
-            }
         }
     }
     #[cfg(not(unix))]
@@ -468,11 +441,15 @@ pub fn install_signal_wakeup(fd: Option<i32>) -> Result<()> {
 
 /// Startup feedback must stop before a pending native ownership transition.
 pub fn display_activity_allowed() -> bool {
-    !LIFECYCLE_BUSY.load(Ordering::Acquire) && !crate::STOP_REQUESTED.load(Ordering::Acquire)
+    let pending = SignalBridge::peek_pending();
+    !pending.suspend
+        && !pending.terminate
+        && !LIFECYCLE_BUSY.load(Ordering::Acquire)
+        && !crate::STOP_REQUESTED.load(Ordering::Acquire)
 }
 
 pub fn startup_speculation_allowed() -> bool {
-    !STARTUP_INTERRUPTED.load(Ordering::Acquire) && display_activity_allowed()
+    !SignalBridge::peek_pending().any() && display_activity_allowed()
 }
 
 pub fn clear_signal_wakeup() {
@@ -500,7 +477,6 @@ mod tests {
             ..ManagedLifecycleConfig::default()
         };
         Coordinator {
-            directory: Some(dir.to_owned()),
             controller: Some(ManagedLifecycleController::new(ctx, cfg)),
             pause_started: None,
             paused_total: Duration::ZERO,
