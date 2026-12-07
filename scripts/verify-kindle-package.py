@@ -12,9 +12,11 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import stat
-import struct
 import sys
 import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "third_party/kindle-dev-kit/tools"))
+import arm_elf_check  # noqa: E402
 
 
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", ".cargo/config.toml",
@@ -92,37 +94,28 @@ def expected_inputs(root: Path) -> dict[str, Path]:
 
 
 def elf_identity(content: bytes, *, static: bool = True) -> dict[str, object]:
-    if len(content) < 52 or content[:7] != b"\x7fELF\x01\x01\x01":
-        raise ValueError("The application is not ELF32 little-endian version 1")
-    fields = struct.unpack_from("<HHIIIIIHHHHHH", content, 16)
-    executable_type, machine = fields[:2]
-    program_offset, program_size, program_count = fields[4], fields[8], fields[9]
-    if executable_type not in ((2,) if static else (2, 3)) or machine != 40 or program_size < 32 or program_count < 1:
-        raise ValueError("The application is not a native ARM executable with program headers")
-    types = []
-    interpreters = []
-    for index in range(program_count):
-        offset = program_offset + index * program_size
-        if offset < 0 or offset + program_size > len(content):
-            raise ValueError("The ELF program header table exceeds the application")
-        program = struct.unpack_from("<IIIIIIII", content, offset)
-        types.append(program[0])
-        if program[0] == 3:
-            start, size = program[1], program[4]
-            if size > 512 or start + size > len(content):
-                raise ValueError("The ELF interpreter lies outside the executable")
-            interpreters.append(content[start:start + size])
-    if 1 not in types:
-        raise ValueError("The application has no PT_LOAD segment")
-    if static and (2 in types or 3 in types):
-        raise ValueError("The application has PT_DYNAMIC or PT_INTERP and is not static")
-    if not static and (2 not in types or interpreters != [b"/lib/ld-linux-armhf.so.3\0"]
-                       or fields[6] & 0x600 != 0x400):
+    info = arm_elf_check.assert_arm32_le_elf_bytes(
+        content,
+        "packaged ARM executable",
+        require_hard_float=not static,
+        require_static=static,
+        require_dynamic=not static,
+    )
+    assert info is not None
+    if info.e_type not in ((2,) if static else (2, 3)):
+        raise ValueError("The application has an unsupported ELF type")
+    if not static and info.interpreter != "/lib/ld-linux-armhf.so.3":
         raise ValueError("The native query helper must use the firmware ARM hard-float ABI")
-    return {"class": "ELF32", "endianness": "little", "machine": "ARM",
-            "type": "EXEC" if executable_type == 2 else "PIE", "static": static,
-            "program_header_count": program_count,
-            **({} if static else {"interpreter": "/lib/ld-linux-armhf.so.3", "float_abi": "hard"})}
+    program_count = int.from_bytes(content[44:46], "little")
+    return {
+        "class": "ELF32",
+        "endianness": "little",
+        "machine": "ARM",
+        "type": "EXEC" if info.e_type == 2 else "PIE",
+        "static": static,
+        "program_header_count": program_count,
+        **({} if static else {"interpreter": "/lib/ld-linux-armhf.so.3", "float_abi": "hard"}),
+    }
 
 
 def main() -> int:
