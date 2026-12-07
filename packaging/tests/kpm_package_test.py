@@ -171,9 +171,9 @@ class KpmPackageTests(unittest.TestCase):
             self.assertIn("payload/aidoku/LICENSE", files)
             self.assertIn("payload/aidoku/THIRD_PARTY_NOTICES.md", files)
             notices = {
-                "aidoku/licenses/image-triangle/README.md": "vendor/image-triangle-reference-0.25.10/README.md",
-                "aidoku/licenses/image-triangle/LICENSE-MIT": "vendor/image-triangle-reference-0.25.10/LICENSE-MIT",
-                "aidoku/licenses/image-triangle/LICENSE-APACHE": "vendor/image-triangle-reference-0.25.10/LICENSE-APACHE",
+                "aidoku/licenses/image-triangle/README.md": "third_party/kindle-dev-kit/vendor/image-triangle-reference-0.25.10/README.md",
+                "aidoku/licenses/image-triangle/LICENSE-MIT": "third_party/kindle-dev-kit/vendor/image-triangle-reference-0.25.10/LICENSE-MIT",
+                "aidoku/licenses/image-triangle/LICENSE-APACHE": "third_party/kindle-dev-kit/vendor/image-triangle-reference-0.25.10/LICENSE-APACHE",
                 "aidoku/licenses/fonts/bootstrap-provenance.json": "assets/fonts/bootstrap-provenance.json",
                 "aidoku/licenses/fonts/OFL.txt": "assets/fonts/OFL.txt",
             }

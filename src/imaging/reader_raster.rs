@@ -4,7 +4,7 @@
 //! `0e2b816b13aef5b0fe5cad87be4e85c0d75e088d`, `src/reader/triangle.rs`.
 //! The Bayer tables come from that commit's `src/reader.rs`. The Triangle
 //! specialization derives from image 0.25.10 under MIT OR Apache-2.0; both
-//! upstream licenses and provenance are in `vendor/image-triangle-reference-0.25.10/`.
+//! upstream licenses and provenance are in `third_party/kindle-dev-kit/vendor/image-triangle-reference-0.25.10/`.
 //! Keep the vertical-first f32 operation order and crop-local Bayer phase.
 
 use std::mem::size_of;

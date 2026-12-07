@@ -107,7 +107,7 @@ for notice in LICENSE-MIT LICENSE-APACHE UPSTREAM_REVISION PATCHES.md; do
 done
 kindle_stage_notices third_party/kindle-dev-kit "$STAGING_ROOT/aidoku/licenses/kindle-dev-kit"
 for notice in README.md LICENSE-MIT LICENSE-APACHE; do
-    install -m 644 "vendor/image-triangle-reference-0.25.10/$notice" "$STAGING_ROOT/aidoku/licenses/image-triangle/$notice"
+    install -m 644 "third_party/kindle-dev-kit/vendor/image-triangle-reference-0.25.10/$notice" "$STAGING_ROOT/aidoku/licenses/image-triangle/$notice"
 done
 for notice in LICENSE.md README.ijg; do
     install -m 644 "third_party/kindle-dev-kit/vendor/libjpeg-turbo-3.1.0/$notice" "$STAGING_ROOT/aidoku/licenses/libjpeg-turbo/$notice"

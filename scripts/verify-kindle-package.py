@@ -70,7 +70,7 @@ def expected_inputs(root: Path) -> dict[str, Path]:
     groups = {
         "backend": ("third_party/kindle-dev-kit/crates/slint-backend-kindle", ("LICENSE-MIT", "LICENSE-APACHE", "UPSTREAM_REVISION", "PATCHES.md")),
         "kindle-dev-kit": ("third_party/kindle-dev-kit", ("LICENSE", "THIRD_PARTY_NOTICES.md")),
-        "image-triangle": ("vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
+        "image-triangle": ("third_party/kindle-dev-kit/vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
         "libjpeg-turbo": ("third_party/kindle-dev-kit/vendor/libjpeg-turbo-3.1.0", ("LICENSE.md", "README.ijg")),
         "pinyin": ("assets/pinyin", ("README.md",)),
         "sources": ("src/sources", ("aidoku-rs.LICENSE", "README.md")),

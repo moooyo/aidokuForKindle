@@ -36,7 +36,7 @@ def production_inputs(root: Path, application: Path) -> dict[str, Path]:
     }
     groups = {
         "backend": ("third_party/kindle-dev-kit/crates/slint-backend-kindle", ("LICENSE-MIT", "LICENSE-APACHE", "UPSTREAM_REVISION", "PATCHES.md")),
-        "image-triangle": ("vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
+        "image-triangle": ("third_party/kindle-dev-kit/vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
         "pinyin": ("assets/pinyin", ("README.md",)),
         "sources": ("src/sources", ("aidoku-rs.LICENSE", "README.md")),
         "icons": ("assets/icons", ("README.md",)),
