@@ -4,8 +4,6 @@ mod bootstrap_metrics;
 mod bootstrap_presentation;
 mod bootstrap_startup;
 mod hot_pages;
-mod sleep_cover_protocol;
-mod sleep_cover_runtime;
 
 use std::{
     cell::{Cell, RefCell},
@@ -39,26 +37,6 @@ static FONT_INITIALIZATIONS: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Parser)]
 #[command(name = "aidoku", version, about = "Independent Kindle manga reader")]
 struct Arguments {
-    /// Internal exclusive startup portrait publication for the owning launcher.
-    #[arg(long, hide = true)]
-    capture_native_portrait: bool,
-
-    /// Include the optional sleep capability in the owned startup transaction.
-    #[arg(long, hide = true)]
-    capture_sleep_capability: bool,
-
-    /// Authorize fresh portrait metadata for the launcher's current sleep epoch.
-    #[arg(long, hide = true)]
-    authorize_native_portrait_resume: Option<u64>,
-
-    /// Internal bounded powerd observation used by the installed launcher.
-    #[arg(long, hide = true)]
-    native_power_state: bool,
-
-    /// Limit one launcher powerd query without entering the application runtime.
-    #[arg(long, hide = true, default_value_t = 700, value_parser = clap::value_parser!(u64).range(1..=700))]
-    native_power_state_timeout_ms: u64,
-
     /// Keep preparation after the initial completion barrier for controlled A/B runs.
     #[arg(long, hide = true)]
     startup_serial_preparation: bool,
@@ -142,11 +120,6 @@ impl Arguments {
 
     fn try_parse_fast(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
         let mut parsed = Self {
-            capture_native_portrait: false,
-            capture_sleep_capability: false,
-            authorize_native_portrait_resume: None,
-            native_power_state: false,
-            native_power_state_timeout_ms: 700,
             startup_serial_preparation: false,
             startup_eager_covers: false,
             print_startup_options: false,
@@ -307,54 +280,15 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn run(arguments: Arguments) -> Result<()> {
-    install_shutdown_signals()?;
-    if arguments.capture_sleep_capability && !arguments.capture_native_portrait {
-        bail!("The sleep capability requires startup portrait publication");
+fn run(mut arguments: Arguments) -> Result<()> {
+    if std::env::var(kindle_hw::supervisor_protocol::ENV_SUP_MODE)
+        .ok()
+        .and_then(|v| kindle_hw::supervisor_protocol::LaunchMode::parse(&v))
+        == Some(kindle_hw::supervisor_protocol::LaunchMode::Resume)
+    {
+        arguments.resume = true;
     }
-    if arguments.capture_native_portrait || arguments.authorize_native_portrait_resume.is_some() {
-        if !arguments.kindle
-            || arguments.native_power_state
-            || (arguments.capture_native_portrait
-                && arguments.authorize_native_portrait_resume.is_some())
-        {
-            bail!("A native portrait helper requires one exclusive Kindle publication action");
-        }
-        #[cfg(all(feature = "kindle", target_os = "linux"))]
-        {
-            if arguments.capture_native_portrait {
-                if arguments.capture_sleep_capability {
-                    let supported =
-                        aidoku_kindle::native_presentation::capture_startup_with_sleep_capability(
-                            arguments.device,
-                            || STOP_REQUESTED.load(Ordering::Acquire),
-                        )?;
-                    println!("PUBLISHED {}", u8::from(supported));
-                    return Ok(());
-                }
-                aidoku_kindle::native_presentation::capture_startup(arguments.device, || {
-                    STOP_REQUESTED.load(Ordering::Acquire)
-                })?;
-            } else {
-                aidoku_kindle::native_presentation::authorize_resume(
-                    arguments.authorize_native_portrait_resume.unwrap(),
-                    || STOP_REQUESTED.load(Ordering::Acquire),
-                )?;
-            }
-            println!("PUBLISHED");
-            return Ok(());
-        }
-        #[cfg(not(all(feature = "kindle", target_os = "linux")))]
-        bail!("Native portrait publication requires the Linux Kindle backend");
-    }
-    if arguments.native_power_state {
-        let state = aidoku_kindle::platform::query_native_power_state(
-            Duration::from_millis(arguments.native_power_state_timeout_ms),
-            || STOP_REQUESTED.load(Ordering::Acquire),
-        )?;
-        println!("{state}");
-        return Ok(());
-    }
+    bootstrap_lifecycle::install_signal_wakeup(None)?;
     let actions = load_actions(arguments.actions.as_deref())?;
     let deadline = automatic_deadline(&arguments, &actions)?;
     let data_dir = arguments
@@ -365,7 +299,6 @@ fn run(arguments: Arguments) -> Result<()> {
     fs::create_dir_all(&data_dir).context("Create the application data directory")?;
     let startup_options = read_startup_options(&data_dir, arguments.demo);
     startup_options.record_selection();
-    bootstrap_lifecycle::install_signal_wakeup(None)?;
     let platform = Rc::new(Platform::new(arguments.device, arguments.kindle)?);
     let prepare_library_toolbar = arguments.kindle
         && !arguments.demo
@@ -1318,29 +1251,6 @@ fn default_data_dir(kindle: bool) -> Result<PathBuf> {
     }
 }
 
-#[cfg(unix)]
-fn install_shutdown_signals() -> Result<()> {
-    extern "C" fn stop(_: libc::c_int) {
-        STOP_REQUESTED.store(true, Ordering::Relaxed);
-        bootstrap_lifecycle::signal_poke();
-    }
-    // SAFETY: this handler only stores a lock-free atomic flag. It performs no
-    // allocation, I/O, locking, or UI calls inside the signal context.
-    unsafe {
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            if libc::signal(signal, stop as *const () as libc::sighandler_t) == libc::SIG_ERR {
-                return Err(std::io::Error::last_os_error()).context("Install shutdown handlers");
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn install_shutdown_signals() -> Result<()> {
-    Ok(())
-}
-
 #[cfg(test)]
 mod cli_fast_path_tests {
     use super::*;
@@ -1376,10 +1286,6 @@ mod cli_fast_path_tests {
             assert_eq!(via_fast.offline, via_clap.offline);
             assert_eq!(via_fast.performance_trace, via_clap.performance_trace);
             assert_eq!(via_fast.screen, via_clap.screen);
-            assert_eq!(
-                via_fast.native_power_state_timeout_ms,
-                via_clap.native_power_state_timeout_ms
-            );
         }
     }
 

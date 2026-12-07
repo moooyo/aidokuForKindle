@@ -15,8 +15,10 @@ pub(crate) fn library_session() -> bool {
     cfg!(all(target_os = "linux", feature = "kindle"))
         && std::env::var_os("AIDOKU_MANAGED_LIBRARY").as_deref()
             == Some(std::ffi::OsStr::new("1"))
-        && std::env::var_os("AIDOKU_LAUNCHER_DIR").is_some_and(|p| Path::new(&p).is_absolute())
-        && std::env::var_os("AIDOKU_LAUNCH_NONCE").is_some_and(|n| !n.is_empty())
+        && std::env::var_os(kindle_hw::supervisor_protocol::ENV_SUP_DIR)
+            .is_some_and(|p| Path::new(&p).is_absolute())
+        && std::env::var_os(kindle_hw::supervisor_protocol::ENV_SUP_NONCE)
+            .is_some_and(|n| !n.is_empty())
 }
 
 pub(crate) fn prepare(options: &AppOptions) {

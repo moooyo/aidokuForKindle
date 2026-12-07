@@ -279,6 +279,8 @@ pub struct Platform {
     activity: RefCell<Option<activity::ActivityWorker>>,
     #[cfg(all(feature = "kindle", target_os = "linux"))]
     native_presentation: RefCell<Option<crate::native_presentation::NativePresentationContext>>,
+    #[cfg(all(feature = "kindle", target_os = "linux"))]
+    display_bridge: RefCell<Option<slint_backend_kindle::SlintDisplayBridge>>,
 }
 
 impl Platform {
@@ -322,6 +324,8 @@ impl Platform {
             activity: RefCell::new(None),
             #[cfg(all(feature = "kindle", target_os = "linux"))]
             native_presentation: RefCell::new(None),
+            #[cfg(all(feature = "kindle", target_os = "linux"))]
+            display_bridge: RefCell::new(None),
         })
     }
 
@@ -614,7 +618,7 @@ impl Platform {
         None
     }
 
-    pub fn begin_suspend(&self) -> Result<()> {
+    pub fn pause_service_workers(&self) {
         self.sleep_requested.set(true);
         self.deferred_startup_lighting.set(None);
         self.startup_toolbar.borrow_mut().retire();
@@ -622,10 +626,51 @@ impl Platform {
             worker.pause();
         }
         #[cfg(all(feature = "kindle", target_os = "linux"))]
+        if self.kindle
+            && let Some(worker) = self.activity.borrow().as_ref()
+        {
+            worker.pause();
+        }
+    }
+
+    pub fn resume_service_workers(&self) {
+        self.sleep_requested.set(false);
+        self.invalidate_status_cache();
+        if let Some(worker) = self.device_policies.borrow().as_ref() {
+            worker.resume();
+        }
+        #[cfg(all(feature = "kindle", target_os = "linux"))]
+        if self.kindle
+            && let Some(worker) = self.activity.borrow().as_ref()
+        {
+            worker.resume();
+        }
+    }
+
+    pub fn activity_paused_ready(&self) -> bool {
+        #[cfg(all(feature = "kindle", target_os = "linux"))]
         if self.kindle {
-            if let Some(worker) = self.activity.borrow().as_ref() {
-                worker.pause();
-            }
+            return self
+                .activity
+                .borrow()
+                .as_ref()
+                .is_none_or(|worker| worker.paused_ready());
+        }
+        true
+    }
+
+    #[cfg(all(feature = "kindle", target_os = "linux"))]
+    pub fn with_display_bridge<R>(
+        &self,
+        f: impl FnOnce(&mut slint_backend_kindle::SlintDisplayBridge) -> R,
+    ) -> Option<R> {
+        self.display_bridge.borrow_mut().as_mut().map(f)
+    }
+
+    pub fn begin_suspend(&self) -> Result<()> {
+        self.pause_service_workers();
+        #[cfg(all(feature = "kindle", target_os = "linux"))]
+        if self.kindle {
             self.backend
                 .borrow()
                 .as_ref()
@@ -710,16 +755,9 @@ impl Platform {
     }
 
     pub fn resume_after_sleep(&self) -> Result<()> {
-        self.sleep_requested.set(false);
-        self.invalidate_status_cache();
-        if let Some(worker) = self.device_policies.borrow().as_ref() {
-            worker.resume();
-        }
+        self.resume_service_workers();
         #[cfg(all(feature = "kindle", target_os = "linux"))]
         if self.kindle {
-            if let Some(worker) = self.activity.borrow().as_ref() {
-                worker.resume();
-            }
             self.backend
                 .borrow()
                 .as_ref()
@@ -727,39 +765,6 @@ impl Platform {
                 .lifecycle_handle()
                 .resume()?;
         }
-        Ok(())
-    }
-
-    /// Stage fresh portrait output before the retained native frame resumes.
-    pub fn stage_native_portrait_resume(&self, epoch: u64) -> Result<()> {
-        #[cfg(all(feature = "kindle", target_os = "linux"))]
-        if self.kindle {
-            let presentation = self.native_presentation.borrow();
-            let Some(context) = presentation.as_ref() else {
-                return Ok(());
-            };
-            let status = self.sleep_status();
-            if !status.render_paused || !status.input_released {
-                bail!("Native portrait resume requires paused display and input ownership");
-            }
-            let observed = context
-                .observe_resume(epoch)
-                .context("Match the current portrait permission to fresh native metadata")?;
-            if observed.automatic {
-                self.backend
-                    .borrow()
-                    .as_ref()
-                    .context("The native backend is not installed")?
-                    .lifecycle_handle()
-                    .set_native_framebuffer_portrait_calibration_with_sensor(
-                        observed.holding,
-                        observed.scanout,
-                        observed.framebuffer,
-                        observed.sensor,
-                    )?;
-            }
-        }
-        let _ = epoch;
         Ok(())
     }
 
@@ -838,10 +843,8 @@ impl Platform {
             #[cfg(all(feature = "kindle", target_os = "linux"))]
             {
                 let presentation =
-                    crate::native_presentation::NativePresentationContext::from_environment(
-                        self.profile,
-                    )
-                    .context("Require the protected pre-takeover portrait calibration")?;
+                    crate::native_presentation::NativePresentationContext::from_environment()
+                        .context("Read the supervisor pre-takeover portrait snapshot")?;
                 let observed = presentation
                     .as_ref()
                     .map(|context| context.observe_startup())
@@ -849,6 +852,9 @@ impl Platform {
                     .context("Match the startup portrait calibration before native I/O")?;
                 let backend = slint_backend_kindle::install_with_staged_font()
                     .context("Install the native Kindle display and input backend")?;
+                if let Some(inverted) = presentation.as_ref().and_then(|ctx| ctx.output_inverted()) {
+                    let _ = backend.lifecycle_handle().set_output_inverted(inverted);
+                }
                 if let Some(observed) = observed
                     && observed.automatic
                 {
@@ -906,7 +912,15 @@ impl Platform {
                         }
                     });
                 }
+                let baseline_calibration = presentation
+                    .as_ref()
+                    .and_then(|ctx| ctx.baseline_calibration());
+                let bridge = slint_backend_kindle::SlintDisplayBridge::new(
+                    backend.lifecycle_handle(),
+                    baseline_calibration,
+                );
                 self.native_presentation.replace(presentation);
+                *self.display_bridge.borrow_mut() = Some(bridge);
                 *self.backend.borrow_mut() = Some(backend);
                 // Backend installation mutates its default-font environment.
                 // Start native service workers only after that single-threaded step.
@@ -1338,29 +1352,9 @@ impl Platform {
 
     /// Publish an explicit UI exit before checkpointing or worker shutdown waits.
     pub fn announce_exit_intent(&self) -> Result<()> {
-        let (Some(directory), Some(nonce)) = (
-            std::env::var_os("AIDOKU_LAUNCHER_DIR"),
-            std::env::var_os("AIDOKU_LAUNCH_NONCE"),
-        ) else {
-            return Ok(());
-        };
-        let directory = std::path::PathBuf::from(directory);
-        let nonce = nonce.to_string_lossy();
-        let pid = std::process::id();
-        let epoch = std::fs::read_to_string(directory.join("sleep-request"))
-            .ok()
-            .and_then(|line| {
-                let values = line.split_whitespace().collect::<Vec<_>>();
-                (values.len() == 3
-                    && values[0].parse::<u32>().ok() == Some(pid)
-                    && values[1] == nonce)
-                    .then(|| values[2].parse::<u64>().ok())
-                    .flatten()
-            })
-            .unwrap_or(0);
-        let pending = directory.join("ordinary-exit.pending");
-        std::fs::write(&pending, format!("{pid} {nonce} {epoch}\n"))?;
-        std::fs::rename(pending, directory.join("ordinary-exit"))?;
+        if let Some(ctx) = kindle_hw::supervisor_protocol::SupervisorContext::from_env()? {
+            ctx.write_ordinary_exit()?;
+        }
         Ok(())
     }
 
