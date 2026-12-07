@@ -64,13 +64,7 @@ pub(super) struct PreparedCover {
 impl PreparedCover {
     fn new(gray: &GrayImage) -> Self {
         let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(gray.width(), gray.height());
-        for (destination, gray) in pixels
-            .make_mut_bytes()
-            .chunks_exact_mut(3)
-            .zip(gray.as_raw())
-        {
-            destination.fill(*gray);
-        }
+        kindle_imaging::gray8_to_rgb8_into(pixels.make_mut_bytes(), gray.as_raw());
         Self { pixels }
     }
 }
@@ -111,14 +105,13 @@ fn decode_cover(encoded: &[u8]) -> Result<GrayImage> {
     );
     let mut gray = GrayImage::new(width, height);
     for (destination, pixel) in gray.as_mut().iter_mut().zip(rgba.pixels()) {
-        let luma = (2126 * u32::from(pixel[0])
+        let luma = ((2126 * u32::from(pixel[0])
             + 7152 * u32::from(pixel[1])
             + 722 * u32::from(pixel[2])
             + 5000)
-            / 10000;
-        let alpha = u32::from(pixel[3]);
-        let opaque = (luma * alpha + 255 * (255 - alpha) + 127) / 255;
-        *destination = (((opaque + 8) / 17).min(15) * 17) as u8;
+            / 10000) as u8;
+        let opaque = kindle_imaging::composite_on_white(luma, pixel[3]);
+        *destination = (((u32::from(opaque) + 8) / 17).min(15) * 17) as u8;
     }
     imaging::check_decode_cancelled()?;
     Ok(gray)

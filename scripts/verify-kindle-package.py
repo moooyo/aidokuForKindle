@@ -23,7 +23,7 @@ SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "
                 "scripts/build-native-query.sh",
                 "scripts/build-native-catalog-entry.sh", "scripts/build-startup-portrait.sh",
                 "scripts/build-native-launcher.sh")
-SOURCE_DIRECTORIES = ("src", "ui", "assets", "vendor", "examples", "third_party/kindle-dev-kit")
+SOURCE_DIRECTORIES = ("src", "ui", "assets", "examples", "third_party/kindle-dev-kit")
 SOURCE_ALGORITHM = "sha256-of-canonical-sorted-relative-file-records-v1"
 
 

@@ -2,6 +2,7 @@ import { State, Commands, SettingItem } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
 import { BodyText, Caption, TitleText, Icon } from "widgets.slint";
+import { KindleDashedOutline } from "@kindle-ui/base/index.slint";
 
 export component PanelAction inherits Rectangle {
     in property <string> text;
@@ -115,47 +116,12 @@ export component ChoiceRow inherits Rectangle {
     }
 }
 
-export component DashedFrame inherits Rectangle {
+export component DashedFrame inherits KindleDashedOutline {
     in property <color> line-color: Theme.secondary;
     in property <bool> rounded-corners: false;
     x: 0px;
     y: 0px;
-    background: transparent;
-    clip: true;
-    for index in ceil(max(0px, root.width - 8px) / 6px): Rectangle {
-        x: 4px + index * 6px; y: 0px; width: min(3px, max(0px, root.width - self.x - 4px)); height: Theme.control-border;
-        background: root.line-color;
-    }
-    for index in ceil(max(0px, root.width - 8px) / 6px): Rectangle {
-        x: 4px + index * 6px; y: parent.height - Theme.control-border; width: min(3px, max(0px, root.width - self.x - 4px)); height: Theme.control-border;
-        background: root.line-color;
-    }
-    for index in ceil(max(0px, root.height - 8px) / 6px): Rectangle {
-        x: 0px; y: 4px + index * 6px; width: Theme.control-border; height: min(3px, max(0px, root.height - self.y - 4px));
-        background: root.line-color;
-    }
-    for index in ceil(max(0px, root.height - 8px) / 6px): Rectangle {
-        x: parent.width - Theme.control-border; y: 4px + index * 6px; width: Theme.control-border; height: min(3px, max(0px, root.height - self.y - 4px));
-        background: root.line-color;
-    }
-    if root.rounded-corners && root.width >= 8px && root.height >= 8px: Rectangle {
-        x: 0px; y: 0px; width: root.width; height: root.height;
-        background: transparent;
-        accessible-role: none;
-        // Match the current 4px radius and 1.5px border tokens.
-        for corner in 4: Path {
-            x: corner == 0 || corner == 3 ? 0px : root.width - Theme.control-radius;
-            y: corner < 2 ? 0px : root.height - Theme.control-radius;
-            width: Theme.control-radius; height: Theme.control-radius;
-            viewbox-width: 4; viewbox-height: 4;
-            fill: root.line-color;
-            stroke: transparent; stroke-width: 0px;
-            accessible-role: none;
-            commands: corner == 0 ? "M0 4A4 4 0 0 1 4 0L4 1.5A2.5 2.5 0 0 0 1.5 4z" :
-                corner == 1 ? "M0 0A4 4 0 0 1 4 4L2.5 4A2.5 2.5 0 0 0 0 1.5z" :
-                corner == 2 ? "M4 0A4 4 0 0 1 0 4L0 2.5A2.5 2.5 0 0 0 2.5 0z" :
-                "M4 4A4 4 0 0 1 0 0L1.5 0A2.5 2.5 0 0 0 4 2.5z";
-        }
-    }
+    stroke: Theme.control-border;
+    stroke-color: root.line-color;
 }
 

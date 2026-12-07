@@ -25,6 +25,9 @@ import sys
 import time
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "third_party/kindle-dev-kit/tools"))
+import arm_elf_check  # noqa: E402
+
 
 @dataclasses.dataclass(frozen=True)
 class EmulatorGuestPreset:
@@ -149,10 +152,7 @@ class Verifier:
         self.arguments = arguments
         self.repository = Path(__file__).resolve().parents[1]
         self.binary = arguments.binary.resolve(strict=True)
-        with self.binary.open("rb") as binary:
-            header = binary.read(20)
-        require(len(header) == 20 and header[:6] == b"\x7fELF\x01\x01", "A 32-bit little-endian ELF is required")
-        require(int.from_bytes(header[18:20], "little") == 40, "The executable is not ARM")
+        require(arm_elf_check.is_arm32_le_elf(self.binary), "A 32-bit little-endian ARM ELF is required")
         self.launcher = self.repository / "packaging/kindle/launch.sh"
         self.wrapper = self.repository / "packaging/tests/emulator-wrapper.sh"
         self.guest_ssh = arguments.guest_ssh.resolve(strict=True)

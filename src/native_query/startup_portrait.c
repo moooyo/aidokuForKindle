@@ -35,6 +35,7 @@
 #include <unistd.h>
 
 #include "../../third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.h"
+#include "../../third_party/kindle-dev-kit/c/native_query/kindle_native_query.h"
 #include "../../third_party/kindle-dev-kit/c/native_query/kindle_startup_snapshot.h"
 
 #ifndef RENAME_NOREPLACE
@@ -57,19 +58,10 @@ enum {
     MAX_MARKER_BYTES = 8192,
     MAX_STATUS_BYTES = 65536,
     MAX_NATIVE_VALUE_BYTES = 128,
-    MAX_EVENT_INDEX = 31,
-    EV_KEY_CODE = 1,
-    EV_ABS_CODE = 3,
-    ABS_PRESSURE_CODE = 0x18,
-    SENSOR_NAME_BYTES = 128,
     LAYOUT_WORDS = 35,
     TRANSACTION_TIMEOUT_MS = 1700,
     CAPABILITY_TIMEOUT_MS = 700,
 };
-
-#define WORD_BITS (sizeof(unsigned long) * 8U)
-#define ABS_WORDS (64U / WORD_BITS)
-#define KEY_WORDS (768U / WORD_BITS)
 
 static pid_t group_id;
 
@@ -99,14 +91,8 @@ static int arm_guard(pid_t parent) {
     return 0;
 }
 
-static uint64_t monotonic_ms(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return UINT64_MAX;
-    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
-}
-
 static bool deadline_ok(uint64_t deadline_ms) {
-    uint64_t now = monotonic_ms();
+    uint64_t now = kindle_dbus_monotonic_ms();
     return now != UINT64_MAX && now < deadline_ms;
 }
 
@@ -647,8 +633,10 @@ static bool parse_active_str(const char *val, size_t len) {
 }
 
 static const char *parse_mode_str(const char *val, size_t len) {
-    if (len == 2 && memcmp(val, "Y8", 2) == 0) return "Y8";
-    if (len == 5 && memcmp(val, "Y8INV", 5) == 0) return "Y8INV";
+    if (strlen(val) != len) return NULL;
+    int parsed = kindle_nq_parse_epdc_mode(val);
+    if (parsed == 0) return "Y8";
+    if (parsed == 1) return "Y8INV";
     return NULL;
 }
 
@@ -1024,7 +1012,7 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
     /* Startup calibration must precede application initialization and sleep. */
     if (initial.optionals[0].present || initial.optionals[2].present) return false;
 
-    uint64_t started = monotonic_ms();
+    uint64_t started = kindle_dbus_monotonic_ms();
     if (started == UINT64_MAX) return false;
     uint64_t deadline = started + TRANSACTION_TIMEOUT_MS;
 
@@ -1110,7 +1098,7 @@ static bool run_calibration(const struct lease_context *ctx, const char *profile
             size_t pre_count = 0;
             int idx_sleep = -1;
             if (observe_sleep) {
-                uint64_t cap_now = monotonic_ms();
+                uint64_t cap_now = kindle_dbus_monotonic_ms();
                 uint64_t cap_deadline = (cap_now != UINT64_MAX && cap_now + CAPABILITY_TIMEOUT_MS < deadline)
                                             ? cap_now + CAPABILITY_TIMEOUT_MS
                                             : deadline;

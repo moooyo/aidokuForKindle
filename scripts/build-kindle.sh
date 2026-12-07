@@ -30,22 +30,16 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+CARGO_PROFILE=$(kindle_cargo_profile "$CARGO_PROFILE") || exit 64
+kindle_guard_official_bundle "$CARGO_PROFILE"
 case "$CARGO_PROFILE" in
     release)
         STAGING_ROOT=$REPO_ROOT/dist/kindle
         ;;
     release-fast)
-        if [ "${KINDLE_OFFICIAL_BUNDLE:-0}" = "1" ]; then
-            printf '%s\n' 'error: official bundle cannot be built with profile release-fast' >&2
-            exit 64
-        fi
         ulimit -n 65536 2>/dev/null || true
         STAGING_ROOT=$REPO_ROOT/dist/kindle-fast
         printf 'note: building with Cargo profile %s (fast ThinLTO iteration; staging under %s without official ZIP packaging)\n' "$CARGO_PROFILE" "$STAGING_ROOT" >&2
-        ;;
-    *)
-        printf 'error: unsupported Cargo profile: %s (expected release or release-fast)\n' "$CARGO_PROFILE" >&2
-        exit 64
         ;;
 esac
 PROFILE_DIR=$CARGO_TARGET_DIR/$TARGET/$CARGO_PROFILE
@@ -75,6 +69,7 @@ sh "$SCRIPT_DIR/build-native-launcher.sh" "$NATIVE_LAUNCHER_HELPER"
 NATIVE_CATALOG_DIR=$CARGO_TARGET_DIR/native-catalog
 sh "$SCRIPT_DIR/build-native-catalog-entry.sh" "$NATIVE_CATALOG_DIR"
 
+kindle_prepare_stage_dir "$STAGING_ROOT" "$CARGO_PROFILE"
 mkdir -p "$STAGING_ROOT/aidoku/app" "$STAGING_ROOT/aidoku/assets" \
     "$STAGING_ROOT/aidoku/licenses/launcher" "$STAGING_ROOT/aidoku/licenses/backend" \
     "$STAGING_ROOT/aidoku/licenses/kindle-dev-kit" \
@@ -142,6 +137,6 @@ if [ "$CARGO_PROFILE" = "release" ]; then
     python3 scripts/package-kindle.py --staging "$STAGING_ROOT" --output dist/aidoku-kindle-development.zip --byte-verified
     printf '%s\n' "Staged ARM development bundle: $STAGING_ROOT"
 else
-    printf '%s\n' "$CARGO_PROFILE" > "$STAGING_ROOT/.kindle-build-profile"
+    kindle_write_build_profile_marker "$STAGING_ROOT" "$CARGO_PROFILE"
     printf '%s\n' "Staged ARM fast-iteration tree (non-release, not packaged): $STAGING_ROOT"
 fi

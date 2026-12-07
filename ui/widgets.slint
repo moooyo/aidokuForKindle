@@ -2,32 +2,34 @@ import { State, Commands, BookItem } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
 import { StartupIcons } from "startup-icons.slint";
-import { KindleToggleRow } from "@kindle-ui/base/index.slint";
+import {
+    KindleText,
+    KindleCaption,
+    KindleTitle,
+    KindleDashedRule,
+    KindleDashedOutline,
+    KindleActionButton,
+    KindleToggleRow,
+} from "@kindle-ui/base/index.slint";
 import { KindleBottomNav, KindleCoverCard, KindleEmptyState } from "@kindle-ui/shell/index.slint";
 
-export component BodyText inherits Text {
+export component BodyText inherits KindleText {
     font-family: Theme.sans;
     font-size: Theme.body;
     color: Theme.ink;
-    vertical-alignment: TextVerticalAlignment.center;
-    overflow: elide;
 }
 
-export component Caption inherits Text {
+export component Caption inherits KindleCaption {
     font-family: Theme.sans;
     font-size: Theme.caption;
     color: Theme.secondary;
-    vertical-alignment: TextVerticalAlignment.center;
-    overflow: elide;
 }
 
-export component TitleText inherits Text {
+export component TitleText inherits KindleTitle {
     font-family: Theme.serif;
     font-size: Theme.title;
     font-weight: 900;
     color: Theme.ink;
-    vertical-alignment: TextVerticalAlignment.center;
-    overflow: elide;
 }
 
 export component Icon inherits Image {
@@ -100,28 +102,21 @@ export component ActionButton inherits Rectangle {
     in property <bool> selected: false;
     in property <length> horizontal-padding: 14px;
     callback clicked();
-    property <bool> inverted: root.enabled && (root.primary || root.selected);
     min-width: Theme.touch;
-    preferred-width: max(Theme.touch, label.preferred-width + root.horizontal-padding * 2);
+    preferred-width: max(Theme.touch, inner.preferred-width + max(0px, root.horizontal-padding * 2 - (State.large-screen ? 32px : 24px)));
     height: Theme.touch;
-    border-radius: Theme.control-radius;
-    border-width: root.quiet || (root.enabled && (root.primary || root.selected)) ? 0px : Theme.control-border;
-    border-color: root.enabled ? Theme.ink : Theme.dotted;
-    background: root.inverted ? Theme.ink : Theme.paper;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-enabled: root.enabled;
-    label := BodyText { x: 0px; y: 0px;
+    background: transparent;
+    inner := KindleActionButton {
+        x: 0px;
+        y: 0px;
         width: parent.width;
         height: parent.height;
         text: root.text;
-        horizontal-alignment: TextHorizontalAlignment.center;
-        font-weight: 700;
-        color: !root.enabled ? Theme.disabled : root.inverted ? Theme.paper : Theme.ink;
-    }
-    touch := TouchArea { x: 0px; y: 0px;
+        primary: root.primary;
+        quiet: root.quiet;
         enabled: root.enabled;
-
+        selected: root.selected;
+        text-size: Theme.body;
         clicked => { root.clicked(); }
     }
 }
@@ -248,7 +243,15 @@ export component Tab inherits Rectangle {
 export component DottedRule inherits Rectangle {
     background: transparent;
     clip: true;
-    for i in ceil(root.width / 4px): Rectangle { x: i * 4px; y: (root.height - 1.5px) / 2; width: 1.5px; height: 1.5px; background: Theme.dotted; }
+    KindleDashedRule {
+        x: 0px;
+        y: (parent.height - 1.5px) / 2;
+        width: parent.width;
+        height: 1.5px;
+        dash: 1.5px;
+        step: 4px;
+        stroke-color: Theme.dotted;
+    }
 }
 
 export component GroupLabel inherits Caption {
@@ -326,25 +329,13 @@ export component FilterChip inherits Rectangle {
     accessible-label: root.text;
     accessible-checkable: true;
     accessible-checked: root.state != 0;
-    if root.state == -1: Rectangle { x: 0px; y: 0px;
-        background: transparent;
-        clip: true;
-        for index in ceil(max(0px, root.width - 8px) / 6px): Rectangle {
-            x: 4px + index * 6px; y: 0px; width: min(3px, max(0px, root.width - self.x - 4px)); height: Theme.control-border;
-            background: Theme.secondary;
-        }
-        for index in ceil(max(0px, root.width - 8px) / 6px): Rectangle {
-            x: 4px + index * 6px; y: parent.height - Theme.control-border; width: min(3px, max(0px, root.width - self.x - 4px)); height: Theme.control-border;
-            background: Theme.secondary;
-        }
-        for index in ceil(max(0px, root.height - 8px) / 6px): Rectangle {
-            x: 0px; y: 4px + index * 6px; width: Theme.control-border; height: min(3px, max(0px, root.height - self.y - 4px));
-            background: Theme.secondary;
-        }
-        for index in ceil(max(0px, root.height - 8px) / 6px): Rectangle {
-            x: parent.width - Theme.control-border; y: 4px + index * 6px; width: Theme.control-border; height: min(3px, max(0px, root.height - self.y - 4px));
-            background: Theme.secondary;
-        }
+    if root.state == -1: KindleDashedOutline {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        stroke: Theme.control-border;
+        stroke-color: Theme.secondary;
     }
     if root.state != 0: Icon { x: 12px; y: (parent.height - self.height) / 2; width: 16px; height: self.width; kind: root.state == 1 ? "check" : "close"; inverted: root.inverted; }
     label := BodyText { y: 0px; x: root.horizontal-padding + (root.state == 0 ? 0px : 16px); width: max(0px, parent.width - self.x - root.horizontal-padding); height: parent.height; text: root.text; font-size: root.text-size; color: root.inverted ? Theme.paper : root.state == -1 ? Theme.secondary : Theme.ink; font-weight: root.state == 1 ? 700 : 400; horizontal-alignment: TextHorizontalAlignment.center; }

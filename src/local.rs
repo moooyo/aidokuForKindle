@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use kindle_hw::archive_guard::{ArchiveBudget, ArchiveBudgetTracker, validate_archive_member_name};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{Book, Chapter, Page, compound_id};
@@ -16,6 +17,7 @@ const MAX_ENTRIES: usize = 20_000;
 const MAX_PAGE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+const MAX_ARCHIVE_NAME_BYTES: usize = 4096;
 
 #[derive(Debug, Clone)]
 pub struct ImportedBook {
@@ -282,13 +284,17 @@ fn import_archive(
 ) -> Result<(Vec<String>, Metadata)> {
     let mut archive = zip::ZipArchive::new(File::open(input).context("Open comic archive")?)
         .context("Read comic archive")?;
+    let mut budget = ArchiveBudgetTracker::new(ArchiveBudget {
+        max_entries: MAX_ENTRIES,
+        max_entry_bytes: MAX_ARCHIVE_BYTES,
+        max_total_bytes: MAX_ARCHIVE_BYTES,
+    });
     ensure!(
         archive.len() <= MAX_ENTRIES,
         "The comic archive contains too many entries"
     );
     let mut images = Vec::new();
     let mut metadata_index = None;
-    let mut total = 0u64;
     for index in 0..archive.len() {
         let entry = archive
             .by_index(index)
@@ -304,16 +310,12 @@ fn import_archive(
                 .is_some_and(|mode| mode & 0o170000 == 0o120000),
             "Symbolic links are not allowed in comic archives"
         );
+        budget
+            .admit_entry(if entry.is_dir() { 0 } else { entry.size() })
+            .context("The comic archive exceeds the import size limit")?;
         if entry.is_dir() {
             continue;
         }
-        total = total
-            .checked_add(entry.size())
-            .context("Comic archive size overflow")?;
-        ensure!(
-            total <= MAX_ARCHIVE_BYTES,
-            "The comic archive exceeds the import size limit"
-        );
         let page_path = Path::new(&name);
         if is_image(page_path) {
             ensure!(
@@ -344,7 +346,6 @@ fn import_archive(
         Metadata::default()
     };
     let mut names = Vec::with_capacity(images.len());
-    let mut actual_total = 0u64;
     for (page_index, (name, archive_index)) in images.into_iter().enumerate() {
         let bytes = read_bounded(
             archive
@@ -352,13 +353,9 @@ fn import_archive(
                 .context("Open archived comic page")?,
             MAX_PAGE_BYTES,
         )?;
-        actual_total = actual_total
-            .checked_add(bytes.len() as u64)
-            .context("Comic archive size overflow")?;
-        ensure!(
-            actual_total <= MAX_ARCHIVE_BYTES,
-            "The comic archive exceeds the import size limit"
-        );
+        budget
+            .record_read_bytes(bytes.len() as u64)
+            .context("The comic archive exceeds the import size limit")?;
         let extension = Path::new(&name)
             .extension()
             .and_then(|extension| extension.to_str())
@@ -421,12 +418,8 @@ fn is_image(path: &Path) -> bool {
 }
 
 fn safe_archive_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with(['/', '\\'])
-        && !name.contains('\0')
-        && name
-            .split(['/', '\\'])
-            .all(|part| part != ".." && !part.contains(':'))
+    let candidate = name.strip_suffix('/').unwrap_or(name);
+    validate_archive_member_name(candidate, MAX_ARCHIVE_NAME_BYTES).is_ok()
 }
 
 fn hex_digest(bytes: &[u8]) -> String {

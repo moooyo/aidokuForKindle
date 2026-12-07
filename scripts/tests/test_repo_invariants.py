@@ -139,9 +139,17 @@ class RepoInvariantsTest(unittest.TestCase):
                 f"package-kpm input missing for {archive_member}: {source_path}",
             )
 
-        for rel in ("scripts/build-kindle.sh", "scripts/package-kindle.py", "scripts/package-kpm.py"):
+        for rel in ("scripts/build-kindle.sh", "scripts/package-kindle.py"):
             content = (REPO_ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("release-fast", content, f"{rel} must explicitly guard against release-fast")
+
+        kpm_content = (REPO_ROOT / "scripts/package-kpm.py").read_text(encoding="utf-8")
+        self.assertTrue(
+            "release-fast" in kpm_content or "assert_release_binary_path" in kpm_content,
+            "scripts/package-kpm.py must guard against release-fast (directly or via package_kpm.assert_release_binary_path)",
+        )
+        shared_kpm = (REPO_ROOT / "third_party/kindle-dev-kit/tools/package_kpm.py").read_text(encoding="utf-8")
+        self.assertIn("release-fast", shared_kpm, "shared package_kpm.py must explicitly guard against release-fast")
 
         for rel in ("scripts/verify-kindle-package.py", "scripts/package-kpm.py"):
             content = (REPO_ROOT / rel).read_text(encoding="utf-8")

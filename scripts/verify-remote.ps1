@@ -29,7 +29,7 @@ if ($Machine -notmatch '^aidoku-[a-z0-9_-]+$') {
 & ssh -o BatchMode=yes -o ConnectTimeout=10 $RemoteHost "mkdir -p '$RemoteDirectory' '$RemoteTargetDirectory'"
 if ($LASTEXITCODE -ne 0) { throw 'The designated remote verification environment is unavailable.' }
 
-$AidokuSources = @('Cargo.toml', 'Cargo.lock', 'build.rs', '.cargo', 'src', 'ui', 'assets', 'vendor', 'examples', 'scripts', 'packaging', 'LICENSE', 'THIRD_PARTY_NOTICES.md')
+$AidokuSources = @('Cargo.toml', 'Cargo.lock', 'build.rs', 'rust-toolchain.toml', '.cargo', 'src', 'ui', 'assets', 'third_party', 'examples', 'scripts', 'packaging', 'LICENSE', 'THIRD_PARTY_NOTICES.md')
 $AidokuTransferPaths = foreach ($AidokuSource in $AidokuSources) {
     $AidokuPath = Join-Path $AidokuRepository $AidokuSource
     if (Test-Path -LiteralPath $AidokuPath) { $AidokuPath }

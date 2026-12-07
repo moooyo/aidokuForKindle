@@ -201,14 +201,13 @@ fn prepare_startup_icons(output: &std::path::Path) {
         ));
     }
 
-    let bin_path = output.join("startup_icons.bin");
-    if fs::read(&bin_path).ok().as_deref() != Some(atlas.as_slice()) {
-        fs::write(&bin_path, atlas).expect("Write pre-rasterized startup icon atlas");
-    }
-    let rs_path = output.join("startup_icons.rs");
-    if fs::read(&rs_path).ok().as_deref() != Some(code.as_bytes()) {
-        fs::write(&rs_path, code).expect("Write generated startup icon metadata");
-    }
+    kindle_fonts::build_support::write_if_changed(&output.join("startup_icons.bin"), &atlas)
+        .expect("Write pre-rasterized startup icon atlas");
+    kindle_fonts::build_support::write_if_changed(
+        &output.join("startup_icons.rs"),
+        code.as_bytes(),
+    )
+    .expect("Write generated startup icon metadata");
 }
 
 fn prepare_bundled_fonts(output: &std::path::Path) {
@@ -233,10 +232,8 @@ fn prepare_bundled_fonts(output: &std::path::Path) {
             full_serif_ranges = kindle_fonts::otf::extract_otf_cmap_ranges(&bytes)
                 .expect("Extract NotoSerifSC-Bold cmap ranges");
         }
-        let target = directory.join(name);
-        if fs::read(&target).ok().as_deref() != Some(bytes.as_slice()) {
-            fs::write(target, bytes).expect("Write a generated font payload");
-        }
+        kindle_fonts::build_support::write_if_changed(&directory.join(name), &bytes)
+            .expect("Write a generated font payload");
     }
 
     let manifest_path = "assets/fonts/startup-subsets-manifest.json";
@@ -279,10 +276,11 @@ fn prepare_bundled_fonts(output: &std::path::Path) {
         }
         coverage.push_str("];\n");
     }
-    let coverage_path = output.join("startup_font_coverage.rs");
-    if fs::read(&coverage_path).ok().as_deref() != Some(coverage.as_bytes()) {
-        fs::write(&coverage_path, coverage).expect("Write generated startup font coverage");
-    }
+    kindle_fonts::build_support::write_if_changed(
+        &output.join("startup_font_coverage.rs"),
+        coverage.as_bytes(),
+    )
+    .expect("Write generated startup font coverage");
 }
 
 fn main() {
@@ -343,11 +341,11 @@ fn main() {
         }
         i18n_tables.push_str("];\n");
     }
-    let i18n_tables_path = output.join("i18n_tables.rs");
-    if fs::read(&i18n_tables_path).ok().as_deref() != Some(i18n_tables.as_bytes()) {
-        fs::write(&i18n_tables_path, i18n_tables)
-            .expect("Write generated static translation tables");
-    }
+    kindle_fonts::build_support::write_if_changed(
+        &output.join("i18n_tables.rs"),
+        i18n_tables.as_bytes(),
+    )
+    .expect("Write generated static translation tables");
     let labels: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(
         &fs::read("assets/i18n/zh-CN.json").expect("Read interface translations"),
     )
