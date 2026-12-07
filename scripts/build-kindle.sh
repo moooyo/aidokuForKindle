@@ -130,6 +130,15 @@ if [ -d assets/fonts ]; then
 fi
 if [ "$CARGO_PROFILE" = "release" ]; then
     rm -f -- "$STAGING_ROOT/.kindle-build-profile"
+    python3 third_party/kindle-dev-kit/tools/package_dev_bundle.py --check-staging \
+        --staging "$STAGING_ROOT" \
+        --require-notices-dir aidoku/licenses/kindle-dev-kit \
+        --static-arm aidoku/app/aidoku \
+        --static-arm aidoku/app/aidoku-native-query \
+        --static-arm aidoku/app/aidoku-startup-portrait \
+        --static-arm aidoku/app/aidoku-launcher \
+        --dynamic-arm aidoku/native-catalog/aidoku-library-dispatch \
+        --dynamic-arm aidoku/native-catalog/aidoku-catalog-client
     python3 scripts/package-kindle.py --staging "$STAGING_ROOT" --output dist/aidoku-kindle-development.zip --byte-verified
     printf '%s\n' "Staged ARM development bundle: $STAGING_ROOT"
 else
