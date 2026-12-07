@@ -25,8 +25,6 @@ import sys
 import time
 from typing import Any
 
-from PIL import Image, ImageChops
-
 
 @dataclasses.dataclass(frozen=True)
 class EmulatorGuestPreset:
@@ -81,6 +79,8 @@ def read_json(path: Path) -> dict[str, Any]:
 
 
 def difference(first: Path, second: Path) -> float:
+    from PIL import Image, ImageChops
+
     with Image.open(first) as left, Image.open(second) as right:
         require(left.size == right.size, "Compared native frames have different geometry")
         histogram = ImageChops.difference(left.convert("L"), right.convert("L")).histogram()

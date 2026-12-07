@@ -1,13 +1,13 @@
 //! Executable architecture and device-policy contract tests.
 //!
-//! These integration tests encode invariants previously repeated in prose
-//! (docs/ARCHITECTURE.md, docs/DEVICE_POLICIES.md, docs/DESIGN_FIDELITY.md).
+//! Encodes device profile geometry/lighting, unavailable hardware controls,
+//! identity collision safety, imaging/cache budgets, and Kindle FUSE SQLite safety.
 
 use aidoku_kindle::{
     cache::{CacheConfig, CacheManager},
     domain::compound_id,
     imaging::{MAX_DECODE_BYTES, MAX_PAGE_BYTES, MAX_PAGE_PIXELS},
-    platform::DeviceProfile,
+    platform::{DeviceProfile, Platform},
     store::Store,
 };
 use tempfile::TempDir;
@@ -74,10 +74,31 @@ fn imaging_and_cache_safety_budgets_match_contract() {
 }
 
 #[test]
+fn device_policy_capabilities_keep_unavailable_hardware_controls_disabled() {
+    for profile in [
+        DeviceProfile::Pw5,
+        DeviceProfile::Pw6,
+        DeviceProfile::Scribe,
+        DeviceProfile::Scribe2,
+        DeviceProfile::Scribe3,
+        DeviceProfile::Scribe3NoFrontlight,
+    ] {
+        let platform = Platform::new(profile, false).expect("construct desktop platform");
+        let caps = platform.device_policy_capabilities();
+        assert!(!caps.stylus, "{profile:?} stylus must remain disabled");
+        assert!(
+            !caps.screensaver,
+            "{profile:?} custom screensaver must remain disabled"
+        );
+    }
+}
+
+#[test]
 fn store_and_cache_open_without_wal_sidecars_for_kindle_fuse() {
     let dir = TempDir::new().expect("create tempdir");
     let db_path = dir.path().join("aidoku.sqlite");
     let _store = Store::open(&db_path).expect("open store");
+    let _memory_store = Store::open(":memory:").expect("open in-memory store");
     let _cache = CacheManager::open(dir.path()).expect("open cache");
 
     // Kindle /mnt/us FUSE must not rely on WAL/SHM sidecar files.

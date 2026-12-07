@@ -261,7 +261,16 @@ class RepoInvariantsTest(unittest.TestCase):
                 )
 
     def test_firmware_emulator_presets_are_typed_in_code(self) -> None:
-        emu = load_module(REPO_ROOT / "scripts/verify-firmware-emulator.py", "aidoku_verify_emu")
+        # Ensure verify-firmware-emulator.py imports cleanly even without Pillow
+        saved_pil = sys.modules.get("PIL")
+        sys.modules["PIL"] = None  # type: ignore[assignment]
+        try:
+            emu = load_module(REPO_ROOT / "scripts/verify-firmware-emulator.py", "aidoku_verify_emu_nopil")
+        finally:
+            if saved_pil is None:
+                sys.modules.pop("PIL", None)
+            else:
+                sys.modules["PIL"] = saved_pil
         presets = emu.EMULATOR_GUEST_PRESETS
         self.assertEqual(presets["scribe"].machine, "aidoku-scribe1-5201")
         self.assertEqual(presets["scribe"].guest_ssh, Path("/root/aidoku-emulator/guest-ssh-scribe1"))
@@ -269,6 +278,21 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(presets["pw6"].machine, "aidoku-pw6-5201")
         self.assertEqual(presets["pw6"].guest_ssh, Path("/root/aidoku-emulator/guest-ssh"))
         self.assertEqual(presets["pw6"].visible_frame, (1272, 1696))
+
+    def test_root_agent_instructions_stay_minimal_and_non_stale(self) -> None:
+        agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertLessEqual(
+            len(agents.encode("utf-8")),
+            1024,
+            "AGENTS.md must remain concise (<= 1024 bytes); encode new rules as tests or lints",
+        )
+        for stale in (
+            "/usr/local/lib/kindle-physical",
+            "vendor/slint-backend-kindle",
+            "Windows workstation",
+            "concurrency at six",
+        ):
+            self.assertNotIn(stale, agents, f"Stale instruction found in AGENTS.md: {stale}")
 
 
 if __name__ == "__main__":

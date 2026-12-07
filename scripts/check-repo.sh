@@ -21,6 +21,14 @@ fi
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-10}"
 cd "$REPO_ROOT"
 
+FULL=0
+for arg in "$@"; do
+    case "$arg" in
+        --full) FULL=1 ;;
+        *) printf 'Usage: %s [--full]\n' "$0" >&2; exit 64 ;;
+    esac
+done
+
 if cargo fmt --version >/dev/null 2>&1; then
     cargo fmt --all -- --check
 fi
@@ -28,7 +36,9 @@ cargo test --locked --lib
 cargo test --locked --test architecture_contracts
 cargo test --locked --lib --features kindle platform::
 python3 -m unittest -v scripts/tests/test_repo_invariants.py
-python3 packaging/tests/launcher_test.py
 sh -n packaging/kindle/launch.sh
 sh -n packaging/kual/set-profile.sh
 sh -n packaging/tests/emulator-wrapper.sh
+if [ "$FULL" = "1" ]; then
+    python3 packaging/tests/launcher_test.py
+fi
