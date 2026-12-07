@@ -10,6 +10,7 @@ mkdir -p "$(dirname "$out")"
     "$dir/../src/native_launcher/launcher.c" \
     "$dir/../src/native_launcher/launcher_sys.c" \
     "$dir/../third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.c" \
+    "$dir/../third_party/kindle-dev-kit/c/dbus_lipc/kindle_power_observer.c" \
     "$dir/../third_party/kindle-dev-kit/c/hot_pages/kindle_hot_pages.c" \
     "$dir/../third_party/kindle-dev-kit/c/launcher/kindle_launcher.c" \
     "$dir/../third_party/kindle-dev-kit/c/launcher/kindle_display_ctl.c" \

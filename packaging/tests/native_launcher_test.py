@@ -12,10 +12,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 
@@ -74,6 +76,7 @@ def compile_native_launcher(build_dir: Path) -> Path:
             str(REPOSITORY / "src/native_launcher/launcher.c"),
             str(REPOSITORY / "src/native_launcher/launcher_sys.c"),
             str(REPOSITORY / "third_party/kindle-dev-kit/c/dbus_lipc/kindle_dbus.c"),
+            str(REPOSITORY / "third_party/kindle-dev-kit/c/dbus_lipc/kindle_power_observer.c"),
             str(REPOSITORY / "third_party/kindle-dev-kit/c/hot_pages/kindle_hot_pages.c"),
             str(REPOSITORY / "third_party/kindle-dev-kit/c/launcher/kindle_launcher.c"),
             str(REPOSITORY / "third_party/kindle-dev-kit/c/launcher/kindle_display_ctl.c"),
@@ -261,6 +264,220 @@ class NativeLauncherParityTests(launcher_test.LauncherTests):
         self.stop_launcher()
         self.assert_recovered()
 
+    def test_in_process_dbus_power_observer_sleep_wake_and_usb(self) -> None:
+        def pad(buf: bytearray, align: int) -> None:
+            rem = len(buf) % align
+            if rem:
+                buf.extend(b"\x00" * (align - rem))
+
+        def enc_str(buf: bytearray, text: str) -> None:
+            raw = text.encode("utf-8")
+            pad(buf, 4)
+            buf.extend(struct.pack("<I", len(raw)))
+            buf.extend(raw + b"\x00")
+
+        def build_reply(serial: int, reply_serial: int, sig: str, body: bytes) -> bytes:
+            fbuf = bytearray()
+            fields = [(5, "u", reply_serial)]
+            if sig:
+                fields.append((8, "g", sig))
+            for code, ftype, val in fields:
+                pad(fbuf, 8)
+                fbuf.extend(bytes([code, 1, ord(ftype), 0]))
+                if ftype == "u":
+                    pad(fbuf, 4)
+                    fbuf.extend(struct.pack("<I", val))
+                else:
+                    b = val.encode("ascii")
+                    fbuf.extend(bytes([len(b)]) + b + b"\x00")
+            hdr = bytearray(struct.pack("<BBBBIII", ord("l"), 2, 0, 1, len(body), serial, len(fbuf)))
+            hdr.extend(fbuf)
+            pad(hdr, 8)
+            hdr.extend(body)
+            return bytes(hdr)
+
+        def build_signal(serial: int, iface: str, member: str) -> bytes:
+            fbuf = bytearray()
+            for code, ftype, val in ((1, "o", "/default"), (2, "s", iface), (3, "s", member)):
+                pad(fbuf, 8)
+                fbuf.extend(bytes([code, 1, ord(ftype), 0]))
+                enc_str(fbuf, val)
+            hdr = bytearray(struct.pack("<BBBBIII", ord("l"), 4, 0, 1, 0, serial, len(fbuf)))
+            hdr.extend(fbuf)
+            pad(hdr, 8)
+            return bytes(hdr)
+
+        def read_exact(rfile, n: int):
+            out = bytearray()
+            while len(out) < n:
+                chunk = rfile.read(n - len(out))
+                if not chunk:
+                    return None
+                out.extend(chunk)
+            return bytes(out)
+
+        sock_path = self.root / "dbus-power.sock"
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        srv.listen(4)
+        srv.settimeout(0.5)
+        stop = threading.Event()
+        conn_lock = threading.Lock()
+        active_conns: list[socket.socket] = []
+        sig_serial = [500]
+        matched_rules: list[str] = []
+
+        def serve_conn(conn: socket.socket) -> None:
+            with conn:
+                conn.settimeout(0.5)
+                rfile = conn.makefile("rb", buffering=0)
+                try:
+                    if read_exact(rfile, 1) != b"\x00":
+                        return
+                    if not rfile.readline().startswith(b"AUTH EXTERNAL "):
+                        return
+                    conn.sendall(b"OK 0123456789abcdef\r\n")
+                    if rfile.readline() != b"BEGIN\r\n":
+                        return
+                except OSError:
+                    return
+                with conn_lock:
+                    active_conns.append(conn)
+                out_serial = 1
+                try:
+                    while not stop.is_set():
+                        try:
+                            hdr = read_exact(rfile, 16)
+                        except socket.timeout:
+                            continue
+                        except OSError:
+                            break
+                        if not hdr:
+                            break
+                        _, _, _, _, body_len, serial, fields_len = struct.unpack("<BBBBIII", hdr)
+                        padded = (fields_len + 7) & ~7
+                        payload = read_exact(rfile, padded + body_len)
+                        if payload is None:
+                            break
+                        pos = 0
+                        member = ""
+                        while pos < fields_len:
+                            pos = (pos + 7) & ~7
+                            code = payload[pos]
+                            slen = payload[pos + 1]
+                            sig = chr(payload[pos + 2])
+                            pos += 2 + slen + 1
+                            if sig in ("s", "o"):
+                                pos = (pos + 3) & ~3
+                                n = struct.unpack_from("<I", payload, pos)[0]
+                                pos += 4
+                                val = payload[pos:pos + n].decode("utf-8")
+                                pos += n + 1
+                                if code == 3:
+                                    member = val
+                            elif sig == "u":
+                                pos = (pos + 3) & ~3
+                                pos += 4
+                            elif sig == "g":
+                                n = payload[pos]
+                                pos += 1 + n + 1
+                        out_serial += 1
+                        with conn_lock:
+                            if member == "Hello":
+                                body = bytearray()
+                                enc_str(body, ":1.5")
+                                conn.sendall(build_reply(out_serial, serial, "s", bytes(body)))
+                            elif member == "AddMatch":
+                                if body_len >= 5:
+                                    n = struct.unpack_from("<I", payload, padded)[0]
+                                    matched_rules.append(payload[padded + 4:padded + 4 + n].decode("utf-8"))
+                                conn.sendall(build_reply(out_serial, serial, "", b""))
+                            elif member == "getstateStr":
+                                body = bytearray(struct.pack("<I", 0))
+                                enc_str(body, "active")
+                                conn.sendall(build_reply(out_serial, serial, "us", bytes(body)))
+                            else:
+                                body = bytearray(struct.pack("<I", 1))
+                                enc_str(body, "")
+                                conn.sendall(build_reply(out_serial, serial, "us", bytes(body)))
+                finally:
+                    with conn_lock:
+                        if conn in active_conns:
+                            active_conns.remove(conn)
+
+        def accept_loop() -> None:
+            while not stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                threading.Thread(target=serve_conn, args=(conn,), daemon=True).start()
+
+        th = threading.Thread(target=accept_loop, daemon=True)
+        th.start()
+
+        def send_signals(*members: str) -> None:
+            with conn_lock:
+                payload = bytearray()
+                for m in members:
+                    sig_serial[0] += 1
+                    payload.extend(build_signal(sig_serial[0], "com.lab126.powerd", m))
+                for c in list(active_conns):
+                    c.sendall(bytes(payload))
+
+        try:
+            # Remove lipc-wait-event from PATH to prove the in-process observer runs without it.
+            (self.root / "bin/lipc-wait-event").unlink()
+            self.environment["AIDOKU_TEST_DBUS_SOCKET"] = str(sock_path)
+            self.environment["AIDOKU_LAUNCHER_DIAGNOSTICS"] = "launcher-v1"
+            self.log = (self.root / "launcher.log").open("wb")
+            self.launcher = subprocess.Popen(
+                [str(self.home / "app/aidoku-launcher"), "--foreground"],
+                env=self.environment,
+                stdout=self.log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            launcher_test.wait_for(
+                lambda: bool(self.traces("started")) and self.phase() == "active",
+                description="in-process dbus observer app start",
+            )
+            self.assertEqual(len(matched_rules), 4)
+            self.assertFalse((self.lock / "observer-command").exists())
+
+            send_signals("goingToScreenSaver")
+            launcher_test.wait_for(
+                lambda: self.phase() == "parked",
+                description="in-process dbus observer sleep",
+            )
+            (self.root / "power-state").write_text("active\n", encoding="utf-8")
+            send_signals("outOfScreenSaver", "exitingScreenSaver")
+            launcher_test.wait_for(
+                lambda: self.phase() == "active" and bool(self.traces("resumed")),
+                description="in-process dbus observer coalesced wake",
+            )
+            send_signals("usbConfigured")
+            self.assertEqual(self.launcher.wait(timeout=10), 143)
+            self.assert_recovered(redraw=False)
+            log_text = (self.root / "launcher.log").read_text()
+            for phase in launcher_test.LAUNCHER_DIAG_PHASES:
+                self.assertIn(f"aidoku: launcher-diag v1 {phase} ", log_text)
+        finally:
+            stop.set()
+            with conn_lock:
+                for c in list(active_conns):
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+            try:
+                srv.close()
+            except OSError:
+                pass
+            th.join(timeout=2)
+
 
 def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None) -> unittest.TestSuite:
     del loader, tests, pattern
@@ -271,6 +488,7 @@ def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: 
     suite.addTest(NativeLauncherParityTests("test_direct_native_invocation_without_shell_wrapper"))
     suite.addTest(NativeLauncherParityTests("test_kual_menu_json_is_valid"))
     suite.addTest(NativeLauncherParityTests("test_var_local_cache_sync_from_vfat_non_exec_and_reexec_upgrade"))
+    suite.addTest(NativeLauncherParityTests("test_in_process_dbus_power_observer_sleep_wake_and_usb"))
     return suite
 
 

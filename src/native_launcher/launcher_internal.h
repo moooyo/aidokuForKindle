@@ -3,6 +3,7 @@
 #define AIDOKU_NATIVE_LAUNCHER_H
 
 #define _GNU_SOURCE
+#include "../../third_party/kindle-dev-kit/c/dbus_lipc/kindle_power_observer.h"
 #include "../../third_party/kindle-dev-kit/c/launcher/kindle_cover_sleep.h"
 #include "../../third_party/kindle-dev-kit/c/launcher/kindle_display_ctl.h"
 #include "../../third_party/kindle-dev-kit/c/launcher/kindle_launcher.h"
@@ -45,6 +46,8 @@ struct launcher_state {
     pid_t app_pid;
     pid_t runner_pid;
     pid_t observer_pid;
+    struct kindle_power_observer power_obs;
+    bool use_power_obs;
     pid_t wake_pid;
     pid_t redraw_pid;
     pid_t prefetch_pid;

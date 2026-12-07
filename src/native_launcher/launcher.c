@@ -177,6 +177,10 @@ static void cleanup_and_exit(struct launcher_state *st, int status) {
     stop_wake(st);
     stop_resume(st);
     stop_application(st);
+    if (st->use_power_obs) {
+        kindle_power_observer_close(&st->power_obs);
+        st->use_power_obs = false;
+    }
     stop_helper_child(st, &st->observer_pid, "observer");
 
     clear_sleep_cover_records(st);
@@ -218,6 +222,32 @@ static int g_observer_ready_fd = -1;
 
 static void start_observer(struct launcher_state *st) {
     launcher_diag_mark(st, "observer_start");
+
+    bool try_dbus = true;
+    const char *dbus_sock = NULL;
+#ifdef AIDOKU_NATIVE_LAUNCHER_TEST
+    const char *test_sock = getenv("AIDOKU_TEST_DBUS_SOCKET");
+    if (test_sock && *test_sock) {
+        dbus_sock = test_sock;
+    } else {
+        try_dbus = false;
+    }
+#endif
+    if (try_dbus) {
+        uint64_t deadline = kindle_dbus_monotonic_ms();
+        if (deadline != UINT64_MAX) deadline += 2000ULL;
+        if (kindle_power_observer_connect(&st->power_obs, dbus_sock,
+                                          KINDLE_POWER_MASK_DEFAULT, deadline)) {
+            st->use_power_obs = true;
+            return;
+        }
+        kindle_power_observer_close(&st->power_obs);
+        st->use_power_obs = false;
+    }
+
+    if (!find_in_path("lipc-wait-event", NULL))
+        fail_worker(st, "Power-event observation is required.");
+
     int rpipe[2];
     if (pipe2(rpipe, O_CLOEXEC) != 0) fail_worker(st, "Power event observation failed to initialize.");
 
@@ -287,6 +317,10 @@ static void start_observer(struct launcher_state *st) {
 
 static void wait_for_observer(struct launcher_state *st) {
     launcher_diag_mark(st, "observer_wait_begin");
+    if (st->use_power_obs) {
+        launcher_diag_mark(st, "observer_ready");
+        return;
+    }
     uint64_t deadline = monotonic_ms() + 2000ULL;
     if (g_observer_ready_fd >= 0) {
         while (monotonic_ms() < deadline) {
@@ -728,8 +762,9 @@ static int split_ws(char *line, char *toks[], int max_toks) {
     return count;
 }
 
-static void handle_event_line(struct launcher_state *st, char *line) {
-    if (strncmp(line, "goingToScreenSaver", 18) == 0) {
+static void handle_power_event(struct launcher_state *st, enum kindle_power_event ev) {
+    switch (ev) {
+    case KINDLE_POWER_EVENT_GOING_TO_SCREEN_SAVER:
         stop_resume(st);
         stop_wake(st);
         st->wake_pending = false;
@@ -744,15 +779,50 @@ static void handle_event_line(struct launcher_state *st, char *line) {
             if (strcmp(st->app_phase, "active") == 0 || strcmp(st->app_phase, "resuming") == 0)
                 begin_sleep(st);
         }
-    } else if (strncmp(line, "outOfScreenSaver", 16) == 0) {
+        break;
+    case KINDLE_POWER_EVENT_OUT_OF_SCREEN_SAVER:
         begin_user_wake(st);
-    } else if (strncmp(line, "exitingScreenSaver", 18) == 0) {
+        break;
+    case KINDLE_POWER_EVENT_EXITING_SCREEN_SAVER:
         if (st->wake_pending) start_wake_probe(st);
-    } else if (strncmp(line, "wakeupFromSuspend", 17) == 0) {
-        /* Ignored by design. */
-    } else if (strncmp(line, "usbConfigured", 13) == 0) {
+        break;
+    case KINDLE_POWER_EVENT_USB_CONFIGURED:
         st->exit_redraw = false;
         cleanup_and_exit(st, 143);
+        break;
+    case KINDLE_POWER_EVENT_WAKEUP_FROM_SUSPEND:
+    case KINDLE_POWER_EVENT_NONE:
+        /* Ignored by design. */
+        break;
+    }
+}
+
+static void drain_in_process_power_events(struct launcher_state *st) {
+    if (!st->use_power_obs) return;
+    for (;;) {
+        enum kindle_power_event ev = KINDLE_POWER_EVENT_NONE;
+        int r = kindle_power_observer_poll(&st->power_obs, 0, &ev);
+        if (r == 1) {
+            handle_power_event(st, ev);
+        } else if (r < 0) {
+            fail_worker(st, "Power-event observation ended unexpectedly.");
+        } else {
+            break;
+        }
+    }
+}
+
+static void handle_event_line(struct launcher_state *st, char *line) {
+    if (strncmp(line, "goingToScreenSaver", 18) == 0) {
+        handle_power_event(st, KINDLE_POWER_EVENT_GOING_TO_SCREEN_SAVER);
+    } else if (strncmp(line, "outOfScreenSaver", 16) == 0) {
+        handle_power_event(st, KINDLE_POWER_EVENT_OUT_OF_SCREEN_SAVER);
+    } else if (strncmp(line, "exitingScreenSaver", 18) == 0) {
+        handle_power_event(st, KINDLE_POWER_EVENT_EXITING_SCREEN_SAVER);
+    } else if (strncmp(line, "wakeupFromSuspend", 17) == 0) {
+        handle_power_event(st, KINDLE_POWER_EVENT_WAKEUP_FROM_SUSPEND);
+    } else if (strncmp(line, "usbConfigured", 13) == 0) {
+        handle_power_event(st, KINDLE_POWER_EVENT_USB_CONFIGURED);
     } else if (strncmp(line, "app-started ", 12) == 0) {
         reap_hot_pages_prefetch(st, false);
         char *t[6];
@@ -949,8 +1019,6 @@ static void worker_main(struct launcher_state *st) {
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    if (!find_in_path("lipc-wait-event", NULL))
-        fail_worker(st, "Power-event observation is required.");
     if (!generate_nonce(st->nonce))
         fail_worker(st, "The launcher nonce is invalid.");
 
@@ -975,12 +1043,23 @@ static void worker_main(struct launcher_state *st) {
     for (;;) {
         reap_hot_pages_prefetch(st, false);
         tick_timers(st);
+        if (st->use_power_obs && kindle_power_observer_has_queued(&st->power_obs)) {
+            drain_in_process_power_events(st);
+        }
         int timeout_ms = (st->ack_active || st->resume_active) ? 100 : -1;
-        struct pollfd fds[2] = {
-            {.fd = st->event_fd, .events = POLLIN},
-            {.fd = st->sig_pipe[0], .events = POLLIN},
-        };
-        int r = poll(fds, 2, timeout_ms);
+        struct pollfd fds[3];
+        nfds_t nfds = 0;
+        fds[nfds++] = (struct pollfd){.fd = st->event_fd, .events = POLLIN};
+        fds[nfds++] = (struct pollfd){.fd = st->sig_pipe[0], .events = POLLIN};
+        int idx_dbus = -1;
+        if (st->use_power_obs) {
+            int dfd = kindle_power_observer_fd(&st->power_obs);
+            if (dfd >= 0) {
+                idx_dbus = (int)nfds;
+                fds[nfds++] = (struct pollfd){.fd = dfd, .events = POLLIN};
+            }
+        }
+        int r = poll(fds, nfds, timeout_ms);
         if (r < 0 && errno == EINTR) continue;
         if (r < 0) fail_worker(st, "Power-event wait failed.");
 
@@ -990,6 +1069,9 @@ static void worker_main(struct launcher_state *st) {
                 int code = (signo == SIGHUP) ? 129 : (signo == SIGINT) ? 130 : 143;
                 cleanup_and_exit(st, code);
             }
+        }
+        if (idx_dbus >= 0 && (fds[idx_dbus].revents & (POLLIN | POLLHUP | POLLERR))) {
+            drain_in_process_power_events(st);
         }
         if (fds[0].revents & POLLIN) {
             char chunk[512];
@@ -1054,6 +1136,7 @@ int main(int argc, char **argv) {
     st.sig_pipe[1] = -1;
     kindle_display_ctl_init(&st.disp);
     kindle_statusbar_probe_init(&st.sb_probe);
+    kindle_power_observer_init(&st.power_obs);
     st.exit_redraw = true;
     st.root_pid = getpid();
 

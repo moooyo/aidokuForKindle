@@ -1063,6 +1063,19 @@ void handoff_power_display(struct launcher_state *st) {
 }
 
 bool cover_wake_power_is_active(struct launcher_state *st) {
+    if (st->use_power_obs) {
+        struct kindle_dbus_client *dbus = kindle_power_observer_dbus(&st->power_obs);
+        if (dbus) {
+            uint64_t deadline = kindle_dbus_monotonic_ms();
+            if (deadline != UINT64_MAX) deadline += 2000ULL;
+            char val[64] = {0};
+            size_t len = 0;
+            if (kindle_dbus_lipc_get_string(dbus, "com.lab126.powerd", "state",
+                                            true, deadline, val, sizeof(val), &len)) {
+                return strcmp(val, "active") == 0;
+            }
+        }
+    }
     char *args[] = {"lipc-get-prop", "-s", "com.lab126.powerd", "state", NULL};
     if (!native_read_command(st, args, false)) return false;
     return native_read_matches_str(st, "active") || native_read_matches_str(st, "active\n");
