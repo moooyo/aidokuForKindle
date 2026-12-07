@@ -1,4 +1,4 @@
-//! Remote download benchmark entry point. See docs/DOWNLOAD_PERFORMANCE.md.
+//! Remote download benchmark entry point paired with scripts/benchmark-downloads.py.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
