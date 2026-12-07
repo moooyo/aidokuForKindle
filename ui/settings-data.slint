@@ -1,3 +1,4 @@
+import { KindleStorageMeter } from "@kindle-ui/shell/index.slint";
 import { State, Commands, SettingItem } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
@@ -5,36 +6,10 @@ import { ActionButton, BodyText, Caption, InlineAction, SegmentedControl, Toggle
 import { PanelAction } from "panels-common.slint";
 import { SettingsSectionLabel, SettingsValueRow } from "settings-controls.slint";
 
-component StorageLegend inherits Rectangle {
-    in property <string> text;
-    in property <string> display-text: root.text;
-    in property <string> value;
-    in property <color> swatch;
-    height: 34px;
-    accessible-role: AccessibleRole.text;
-    accessible-label: root.text + " " + root.value;
-
-    Rectangle {
-        x: 0px; y: (root.height - self.height) / 2; width: 14px; height: 14px;
-        background: root.swatch; border-width: Theme.control-border; border-color: Theme.ink;
-    }
-    Caption {
-        x: 24px; y: 0px; width: max(0px, number.x - self.x - 8px); height: root.height;
-        text: root.display-text;
-    }
-    number := BodyText {
-        x: root.width - self.width; y: 0px; width: self.preferred-width; height: root.height;
-        text: root.value; font-family: Theme.numbers; font-size: Theme.caption;
-        font-weight: 700; horizontal-alignment: right;
-    }
-}
-
 export component StorageSettings inherits Rectangle {
     property <length> row-height: State.large-screen ? 60px : 54px;
-    property <length> legend-column: (root.width - 24px) / 2;
     property <length> group-gap: State.large-screen ? 26px : 20px;
     property <int> ranked-count: min(State.storage-books.length, State.large-screen ? 6 : 4);
-    property <bool> has-status-line: State.storage-scale-known && State.storage-status != "";
     property <length> ranking-top: ranking-heading.y + ranking-heading.height + 8px;
     property <string> downloaded-text: State.storage-downloaded-known ? State.storage-downloaded-text : "—";
     property <string> cache-text: State.storage-image-cache-known ? State.storage-image-cache-text : "—";
@@ -42,47 +17,47 @@ export component StorageSettings inherits Rectangle {
     property <string> free-text: State.storage-free-known ? State.storage-free-text : "—";
     height: actions.y + actions.height;
 
-    if State.storage-scale-known: Rectangle {
-        x: 0px; y: 0px; width: root.width; height: 24px;
-        border-width: Theme.control-border; border-color: Theme.ink; background: Theme.paper;
-        Rectangle {
-            x: Theme.control-border; y: Theme.control-border;
-            width: max(0px, parent.width - Theme.control-border * 2);
-            height: max(0px, parent.height - Theme.control-border * 2);
-            clip: true;
-            downloaded := Rectangle {
-                x: 0px; y: 0px; width: parent.width * clamp(State.storage-downloaded-fraction, 0, 1); height: parent.height;
-                background: Theme.ink;
-            }
-            cached := Rectangle {
-                x: downloaded.width; y: 0px; width: parent.width * clamp(State.storage-image-cache-fraction, 0, 1); height: parent.height;
-                background: Theme.secondary;
-            }
-            Rectangle {
-                x: cached.x + cached.width; y: 0px; width: parent.width * clamp(State.storage-covers-fraction, 0, 1); height: parent.height;
-                background: Theme.disabled;
-            }
-        }
-    }
-    if !State.storage-scale-known: Caption {
-        x: 0px; y: 0px; width: root.width; height: 24px;
-        text: State.storage-status != "" ? State.storage-status : State.storage-loading ? Strings.storage-calculating : Strings.storage-unknown;
-    }
-    StorageLegend {
-        x: 0px; y: 34px; width: root.legend-column;
-        text: Strings.downloaded-chapters;
-        display-text: State.language == "en" ? Strings.downloads : Strings.downloaded-chapters;
-        value: root.downloaded-text; swatch: Theme.ink;
-    }
-    StorageLegend { x: root.legend-column + 24px; y: 34px; width: root.legend-column; text: Strings.image-cache; value: root.cache-text; swatch: Theme.secondary; }
-    StorageLegend { x: 0px; y: 68px; width: root.legend-column; text: Strings.covers; value: root.covers-text; swatch: Theme.disabled; }
-    StorageLegend { x: root.legend-column + 24px; y: 68px; width: root.legend-column; text: Strings.available-space; value: root.free-text; swatch: Theme.paper; }
-    if root.has-status-line: Caption {
-        x: 0px; y: 102px; width: root.width; height: 24px; text: State.storage-status;
+    meter := KindleStorageMeter {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        known: State.storage-scale-known;
+        bar-height: 24px;
+        legend-row-height: 34px;
+        column-gap: 24px;
+        status-text: State.storage-scale-known
+            ? State.storage-status
+            : (State.storage-status != "" ? State.storage-status : State.storage-loading ? Strings.storage-calculating : Strings.storage-unknown);
+        segments: [
+            {
+                label: State.language == "en" ? Strings.downloads : Strings.downloaded-chapters,
+                value: root.downloaded-text,
+                fraction: State.storage-downloaded-fraction,
+                tone: 0,
+            },
+            {
+                label: Strings.image-cache,
+                value: root.cache-text,
+                fraction: State.storage-image-cache-fraction,
+                tone: 1,
+            },
+            {
+                label: Strings.covers,
+                value: root.covers-text,
+                fraction: State.storage-covers-fraction,
+                tone: 2,
+            },
+            {
+                label: Strings.available-space,
+                value: root.free-text,
+                fraction: 0,
+                tone: 4,
+            },
+        ];
     }
 
     ranking-heading := SettingsSectionLabel {
-        x: 0px; y: 102px + root.group-gap + (root.has-status-line ? 24px : 0px);
+        x: 0px; y: meter.height + root.group-gap;
         width: max(0px, root.width - 130px); text: Strings.storage-largest-books;
     }
     if State.storage-ready: HorizontalLayout {
