@@ -295,5 +295,13 @@ class RepoInvariantsTest(unittest.TestCase):
             self.assertNotIn(stale, agents, f"Stale instruction found in AGENTS.md: {stale}")
 
 
+    def test_kindle_dev_kit_repo_lint_passes(self) -> None:
+        kdk_root = REPO_ROOT / "third_party/kindle-dev-kit"
+        repo_lint_path = kdk_root / "tools/repo_lint.py"
+        self.assertTrue(repo_lint_path.is_file(), "third_party/kindle-dev-kit/tools/repo_lint.py must exist")
+        repo_lint = load_module(repo_lint_path, "kdk_repo_lint")
+        self.assertEqual(repo_lint.run_all_checks(kdk_root), [])
+
+
 if __name__ == "__main__":
     unittest.main()

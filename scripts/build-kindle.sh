@@ -102,7 +102,7 @@ install -m 644 LICENSE "$STAGING_ROOT/aidoku/LICENSE"
 install -m 644 THIRD_PARTY_NOTICES.md "$STAGING_ROOT/aidoku/THIRD_PARTY_NOTICES.md"
 install -m 644 packaging/kual/menu.json packaging/kual/config.xml "$STAGING_ROOT/extensions/aidoku/"
 install -m 755 packaging/kual/set-profile.sh "$STAGING_ROOT/extensions/aidoku/"
-for notice in LICENSE-MIT LICENSE-APACHE UPSTREAM_REVISION PATCHES.md AIDOKU_PROVENANCE.md; do
+for notice in LICENSE-MIT LICENSE-APACHE UPSTREAM_REVISION PATCHES.md; do
     install -m 644 "third_party/kindle-dev-kit/crates/slint-backend-kindle/$notice" "$STAGING_ROOT/aidoku/licenses/backend/$notice"
 done
 kindle_stage_notices third_party/kindle-dev-kit "$STAGING_ROOT/aidoku/licenses/kindle-dev-kit"

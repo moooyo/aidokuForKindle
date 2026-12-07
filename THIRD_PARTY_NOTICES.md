@@ -14,8 +14,8 @@ firmware, manga content, or trademarks.
 - Terms: MIT OR Apache-2.0; complete texts are retained in
   `third_party/kindle-dev-kit/crates/slint-backend-kindle/LICENSE-MIT` and `LICENSE-APACHE`.
 - Adoption: copied from the user's sibling WeRead checkout with its existing
-  patches. `UPSTREAM_REVISION`, `PATCHES.md`, and `AIDOKU_PROVENANCE.md` retain
-  upstream identity and the two projects' adoption history.
+  patches. `UPSTREAM_REVISION` and `PATCHES.md` retain upstream identity and
+  local modification attribution.
 
 Statements about historical verification in a retained upstream/WeRead file do
 not establish verification of this application. Aidoku has its own native

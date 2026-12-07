@@ -35,6 +35,7 @@ fi
 cargo test --locked --lib
 cargo test --locked --test architecture_contracts
 cargo test --locked --lib --features kindle platform::
+python3 third_party/kindle-dev-kit/tools/repo_lint.py
 python3 -m unittest -v scripts/tests/test_repo_invariants.py
 sh -n packaging/kindle/launch.sh
 sh -n packaging/kual/set-profile.sh
