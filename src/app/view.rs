@@ -7,7 +7,10 @@ use crate::store::view_queries::{
     BookViewMetadata, LibraryCounts, LibraryQuery, detail_page_size, history_layout_metrics,
     history_update_days,
 };
-use crate::ui::{BookItem, ChapterItem, HistoryItem, SearchGroup, SettingItem, SourceItem};
+use crate::ui::{
+    BookItem, ChapterItem, HistoryItem, KindleSettingsCategory, SearchGroup, SettingItem,
+    SourceItem,
+};
 use chrono::{Datelike, TimeZone};
 use slint::Model;
 
@@ -970,11 +973,21 @@ impl App {
             }
             let settings = self.view_settings()?;
             let settings_page = self.page.clamp(1, settings_page_count);
-            state.set_settings(model(if large || settings_page == 1 {
+            let visible_settings = if large || settings_page == 1 {
                 settings.0
             } else {
                 settings.1
-            }));
+            };
+            let categories = visible_settings
+                .iter()
+                .map(|item| KindleSettingsCategory {
+                    id: item.id.clone(),
+                    label: item.title.clone(),
+                    detail: item.value.clone(),
+                })
+                .collect::<Vec<_>>();
+            state.set_settings(model(visible_settings));
+            state.set_settings_categories(model(categories));
         }
         let page_count = match self.route.as_str() {
             "library" => library_page_count,

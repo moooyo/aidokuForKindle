@@ -1,3 +1,4 @@
+import { KindleSettingsCategory } from "@kindle-ui/shell/index.slint";
 import { Strings } from "strings.slint";
 
 export struct BookItem {
@@ -186,6 +187,7 @@ export global State {
     in-out property <[SourceItem]> search-sources;
     in-out property <[BookItem]> search-local-matches;
     in-out property <[SettingItem]> settings;
+    in-out property <[KindleSettingsCategory]> settings-categories;
     in-out property <[SettingItem]> settings-details;
     in-out property <string> settings-status;
     in-out property <bool> storage-ready: false;

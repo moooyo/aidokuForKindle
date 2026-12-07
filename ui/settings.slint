@@ -1,9 +1,9 @@
+import { KindleSettingsShell } from "@kindle-ui/shell/index.slint";
 import { State, Commands } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
 import { IconButton, TitleText } from "widgets.slint";
 import { CompactPager } from "native-controls.slint";
-import { SettingsEntry, SettingsSectionLabel } from "settings-controls.slint";
 import { SettingsBody } from "settings-sections.slint";
 
 export component SettingsPage inherits Rectangle {
@@ -25,84 +25,59 @@ export component SettingsPage inherits Rectangle {
         root.section == "wifi-sleep-exit" ? Strings.wifi-sleep-exit :
         root.section == "logs" ? Strings.logs-diagnostics : Strings.about;
     property <bool> details-paged: (root.section == "backup" || root.section == "categories" || root.section == "source-lists") && State.settings-details-page-count > 1;
-    property <length> sidebar-width: 320px;
     property <length> title-height: State.large-screen ? 76px : Theme.toolbar-height;
-    property <length> group-heading-height: State.large-screen ? 44px : 34px;
-    property <length> entry-height: State.large-screen ? 60px : 90px;
-    property <int> columns: State.large-screen ? 1 : 2;
-    property <length> column-gap: State.large-screen ? 0px : 16px;
-    property <length> reading-group-height: root.group-heading-height + root.entry-height * (State.large-screen ? 3 : 2);
-    property <length> content-group-height: root.group-heading-height + root.entry-height * (State.large-screen ? 4 : 2);
 
-    if root.home || State.large-screen: Rectangle {
-        x: 0px; y: 0px; width: State.large-screen ? root.sidebar-width : root.width; height: root.height;
-
-        TitleText {
-            x: Theme.margin; y: 0px; width: parent.width - Theme.margin * 2;
-            height: root.title-height - (State.large-screen ? 6px : 0px);
-            text: Strings.settings; font-size: State.large-screen ? 30px : 24px; letter-spacing: 4px;
-            vertical-alignment: State.large-screen ? bottom : center;
+    KindleSettingsShell {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        show-header: false;
+        rail-title: Strings.settings;
+        rail-width: 320px;
+        row-height: State.large-screen ? 64px : 72px;
+        show-detail-on-rail: true;
+        active-id: root.section;
+        detail-open: !root.home;
+        categories: State.settings-categories;
+        category-selected(id) => {
+            if id == "exit" { Commands.action("app", "exit", ""); }
+            else { Commands.action("settings", "open", id); }
         }
-        if State.large-screen: Rectangle {
-            x: parent.width - 1px; y: 24px; width: 1px; height: max(0px, parent.height - 48px);
-            background: Theme.line;
-        }
-        if !State.large-screen: Rectangle {
-            x: 0px; y: root.title-height - 1px; width: parent.width; height: 1px; background: Theme.line;
-        }
+        detail-back => { Commands.action("settings", "back", ""); }
 
         Rectangle {
-            x: Theme.margin; y: root.title-height;
-            width: parent.width - Theme.margin * 2; height: parent.height - self.y;
-            for heading[group] in [Strings.setting-reading-display, Strings.content, Strings.general]: SettingsSectionLabel {
-                x: 0px;
-                y: group == 0 ? 0px : (group == 1 ? root.reading-group-height : root.reading-group-height + root.content-group-height);
-                width: parent.width;
-                height: root.group-heading-height - 8px; text: heading; vertical-alignment: bottom;
-            }
-            for item[index] in State.settings: SettingsEntry {
-                property <int> group-index: item.group == "reading" ? 0 : (item.group == "library" ? 1 : 2);
-                property <int> slot: self.group-index == 0 ? index : (self.group-index == 1 ? index - 3 : index - 7);
-                property <length> group-y: self.group-index == 0 ? 0px : (self.group-index == 1 ? root.reading-group-height : root.reading-group-height + root.content-group-height);
-                x: mod(self.slot, root.columns) * (self.width + root.column-gap);
-                y: self.group-y + root.group-heading-height + floor(self.slot / root.columns) * root.entry-height;
-                width: (parent.width - (root.columns - 1) * root.column-gap) / root.columns;
-                height: root.entry-height;
-                entry: item;
-                sidebar: State.large-screen;
-                selected: self.sidebar && root.section == item.id;
-            }
-        }
-    }
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            property <length> left-inset: State.large-screen ? 48px : Theme.margin;
 
-    if !root.home: Rectangle {
-        x: State.large-screen ? root.sidebar-width : 0px; y: 0px;
-        width: root.width - self.x; height: root.height;
-        property <length> left-inset: State.large-screen ? 48px : Theme.margin;
-        if !State.large-screen: IconButton {
-            x: 14px; y: (root.title-height - self.height) / 2;
-            icon: "back"; label: Strings.settings;
-            clicked => { Commands.action("settings", "back", ""); }
-        }
-        TitleText {
-            x: State.large-screen ? parent.left-inset : 68px; y: 0px;
-            width: parent.width - self.x - Theme.margin - (root.details-paged ? Theme.touch * 2 + 56px : 0px);
-            height: root.title-height - (State.large-screen ? 6px : 0px);
-            text: root.section-title; font-size: State.large-screen ? 26px : 22px; letter-spacing: 2px;
-            vertical-alignment: State.large-screen ? bottom : center;
-        }
-        if root.details-paged: CompactPager {
-            x: parent.width - Theme.margin - self.width; y: (root.title-height - self.height) / 2;
-            page: State.settings-details-page; count: State.settings-details-page-count;
-            turn(delta) => { Commands.action("settings", "detail-page", delta); }
-        }
-        if !State.large-screen: Rectangle {
-            x: 0px; y: root.title-height - 1px; width: parent.width; height: 1px; background: Theme.line;
-        }
-        SettingsBody {
-            x: parent.left-inset; y: root.title-height;
-            width: parent.width - self.x - Theme.margin; height: parent.height - self.y;
-            section: root.section;
+            if !State.large-screen: IconButton {
+                x: 14px; y: (root.title-height - self.height) / 2;
+                icon: "back"; label: Strings.settings;
+                clicked => { Commands.action("settings", "back", ""); }
+            }
+            TitleText {
+                x: State.large-screen ? parent.left-inset : 68px; y: 0px;
+                width: parent.width - self.x - Theme.margin - (root.details-paged ? Theme.touch * 2 + 56px : 0px);
+                height: root.title-height - (State.large-screen ? 6px : 0px);
+                text: root.section-title; font-size: State.large-screen ? 26px : 22px; letter-spacing: 2px;
+                vertical-alignment: State.large-screen ? bottom : center;
+            }
+            if root.details-paged: CompactPager {
+                x: parent.width - Theme.margin - self.width; y: (root.title-height - self.height) / 2;
+                page: State.settings-details-page; count: State.settings-details-page-count;
+                turn(delta) => { Commands.action("settings", "detail-page", delta); }
+            }
+            if !State.large-screen: Rectangle {
+                x: 0px; y: root.title-height - 1px; width: parent.width; height: 1px; background: Theme.line;
+            }
+            SettingsBody {
+                x: parent.left-inset; y: root.title-height;
+                width: parent.width - self.x - Theme.margin; height: parent.height - self.y;
+                section: root.section;
+            }
         }
     }
 }

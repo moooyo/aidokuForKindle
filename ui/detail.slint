@@ -1,7 +1,8 @@
+import { KindleDetailShell } from "@kindle-ui/shell/index.slint";
 import { State, Commands, ChapterItem } from "state.slint";
 import { Theme } from "theme.slint";
 import { Strings } from "strings.slint";
-import { BodyText, Caption, TitleText, Icon, IconButton, ActionButton, InlineAction, Tab, PageBar, Cover, EmptyState, ChapterDownloadButton } from "widgets.slint";
+import { BodyText, Caption, Icon, IconButton, ActionButton, InlineAction, Tab, PageBar, EmptyState, ChapterDownloadButton } from "widgets.slint";
 
 component ChapterRow inherits Rectangle {
     in property <ChapterItem> chapter;
@@ -88,106 +89,112 @@ component ChapterRow inherits Rectangle {
 export component DetailPage inherits Rectangle {
     background: Theme.paper;
     clip: true;
-    property <length> chapter-left: State.large-screen ? 320px : Theme.margin;
-    property <length> chapter-width: root.width - root.chapter-left - Theme.margin;
-    property <length> chapter-header-top: State.large-screen ? 64px : 284px;
-    property <length> chapter-top: root.chapter-header-top + 96px;
     property <length> chapter-row-height: State.large-screen ? 80px : 70px;
     property <bool> bookmarks: State.detail-filter == 3;
     property <bool> can-read: State.current-chapter-id != "";
     IconButton { y: 0px; x: Theme.margin - 8px; icon: "back"; label: Strings.back; clicked => { Commands.action("detail", "back", ""); } }
     IconButton { y: 0px; x: parent.width - Theme.margin + 8px - Theme.touch; icon: "more"; label: Strings.more; clicked => { Commands.action("detail", "more", ""); } }
-    Rectangle {
-        x: Theme.margin; y: Theme.toolbar-height; width: State.large-screen ? 240px : parent.width - Theme.margin * 2;
-        height: State.large-screen ? parent.height - self.y : 222px;
-        property <length> text-left: State.large-screen ? 0px : 120px;
-        Cover { x: 0px; y: 0px; width: State.large-screen ? 200px : 102px; height: State.large-screen ? 272px : 138px; book: State.current-book; }
-        TitleText { x: parent.text-left; y: State.large-screen ? 288px : 0px; width: parent.width - self.x; height: State.large-screen ? 36px : 34px; text: State.current-book.title; font-size: State.large-screen ? 27px : 23px; font-weight: 700; }
-        Caption { x: parent.text-left; y: State.large-screen ? 330px : 38px; width: parent.width - self.x; height: 24px; text: State.current-book.author; }
-        Caption { x: parent.text-left; y: State.large-screen ? 360px : 66px; width: parent.width - self.x; height: 24px; text: State.book-metadata; }
-        if State.current-chapter-number != "": HorizontalLayout {
-            x: parent.text-left; y: State.large-screen ? 396px : 94px; width: parent.width - self.x; height: 24px; spacing: 4px; alignment: start;
-            BodyText { text: Strings.chapter-prefix + State.current-chapter-number + Strings.chapter-suffix + " ·"; font-size: Theme.caption; }
-            BodyText { text: State.reader-page + " / " + State.reader-total; font-family: Theme.numbers; font-size: Theme.caption; }
-        }
-        ActionButton { x: parent.text-left; y: State.large-screen ? 440px : 128px; width: State.large-screen ? parent.width : parent.width - self.x - Theme.touch - 8px; text: Strings.continue-reading; primary: !State.chapter-selection-mode; enabled: root.can-read; clicked => { Commands.action("detail", "continue", ""); } }
-        IconButton { x: State.large-screen ? 0px : parent.width - Theme.touch; y: State.large-screen ? 506px : 128px; icon: State.current-book.in-library ? "check" : "plus"; filled: true; checkable: true; checked: State.current-book.in-library; label: State.current-book.in-library ? Strings.in-library : Strings.add-to-library; clicked => { Commands.action("detail", "favorite", ""); } }
-        if State.large-screen: IconButton { x: 64px; y: 506px; width: parent.width - self.x; icon: "download"; text: Strings.batch-download-menu; filled: true; enabled: root.can-read; clicked => { Commands.action("detail", "batch-download", ""); } }
-        if State.large-screen && State.book-description != "": Rectangle {
-            x: 0px; y: 580px; width: parent.width; height: max(0px, parent.height - self.y);
-            Caption { x: 0px; y: 0px; width: parent.width; height: 30px; text: Strings.description; letter-spacing: 2px; }
-            BodyText { x: 0px; y: 36px; width: parent.width; height: parent.height - self.y; text: State.book-description; font-size: Theme.caption; wrap: word-wrap; vertical-alignment: top; }
-            TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; clicked => { Commands.action("detail", "summary", ""); } }
-        }
-        if !State.large-screen: Rectangle {
-            x: 0px; y: 186px; width: parent.width; height: 36px;
-            BodyText { x: 0px; y: 0px; width: summary.x - 8px; height: parent.height; text: State.book-description; font-size: Theme.caption; }
-            summary := Caption { x: parent.width - self.width; y: 0px; width: self.preferred-width; height: parent.height; text: Strings.description + " ›"; }
-            TouchArea { x: 0px; y: (parent.height - Theme.touch) / 2; width: parent.width; height: Theme.touch; clicked => { Commands.action("detail", "summary", ""); } }
-        }
-    }
-    Rectangle {
-        x: root.chapter-left; y: root.chapter-header-top; width: root.chapter-width; height: 96px;
-        Heading := HorizontalLayout {
-            x: 0px; y: 0px; width: parent.width; height: 36px; spacing: 10px; alignment: start;
-            BodyText { text: Strings.chapters; font-size: State.large-screen ? 26px : 22px; font-weight: 700; }
-            BodyText { text: State.chapter-count; font-family: Theme.numbers; font-size: State.large-screen ? 26px : 22px; font-weight: 600; }
-        }
-        if !State.large-screen && !State.chapter-selection-mode && !root.bookmarks: InlineAction {
-            x: parent.width - self.width; y: -8px;
-            text: Strings.batch-download-menu;
-            enabled: State.chapter-count > 0;
-            clicked => { Commands.action("detail", "batch-download", ""); }
-        }
-        if !State.chapter-selection-mode: HorizontalLayout {
-            x: 0px; y: 40px; height: Theme.touch; width: parent.width - Theme.touch * 2 - 12px;
-            spacing: State.large-screen ? 18px : 14px; alignment: start;
-            for label[index] in [Strings.all, Strings.unread, Strings.downloaded, Strings.bookmark]: Tab {
-                text: label; height: parent.height; text-size: Theme.body;
-                selected: State.detail-filter == index;
-                clicked => { Commands.action("detail", "filter", index); }
+
+    KindleDetailShell {
+        x: 0px;
+        y: Theme.toolbar-height;
+        width: parent.width;
+        height: max(0px, parent.height - Theme.toolbar-height);
+        cover: State.current-book.cover;
+        cover-fallback-title: State.current-book.title;
+        title: State.current-book.title;
+        author: State.current-book.author;
+        meta: State.book-metadata;
+        progress-label: State.current-chapter-number != ""
+            ? (Strings.chapter-prefix + State.current-chapter-number + Strings.chapter-suffix + " · " + State.reader-page + " / " + State.reader-total)
+            : "";
+        primary-action-label: Strings.continue-reading;
+        primary-enabled: root.can-read;
+        secondary-action-label: State.current-book.in-library ? Strings.in-library : Strings.add-to-library;
+        secondary-selected: State.current-book.in-library;
+        tertiary-action-label: State.large-screen ? Strings.batch-download-menu : "";
+        tertiary-enabled: root.can-read;
+        description-title: State.book-description != "" ? Strings.description : "";
+        description: State.book-description;
+        description-action-label: State.book-description != "" ? (Strings.description + " ›") : "";
+        side-width: 288px;
+        pw-summary-height: 224px;
+        primary-clicked => { Commands.action("detail", "continue", ""); }
+        secondary-clicked => { Commands.action("detail", "favorite", ""); }
+        tertiary-clicked => { Commands.action("detail", "batch-download", ""); }
+        description-clicked => { Commands.action("detail", "summary", ""); }
+
+        pane := Rectangle {
+            x: Theme.margin;
+            y: 12px;
+            width: max(0px, parent.width - Theme.margin * 2);
+            height: max(0px, parent.height - 12px);
+            property <length> chapter-top: 96px;
+
+            Rectangle {
+                x: 0px; y: 0px; width: parent.width; height: 96px;
+                Heading := HorizontalLayout {
+                    x: 0px; y: 0px; width: parent.width; height: 36px; spacing: 10px; alignment: start;
+                    BodyText { text: Strings.chapters; font-size: State.large-screen ? 26px : 22px; font-weight: 700; }
+                    BodyText { text: State.chapter-count; font-family: Theme.numbers; font-size: State.large-screen ? 26px : 22px; font-weight: 600; }
+                }
+                if !State.large-screen && !State.chapter-selection-mode && !root.bookmarks: InlineAction {
+                    x: parent.width - self.width; y: -8px;
+                    text: Strings.batch-download-menu;
+                    enabled: State.chapter-count > 0;
+                    clicked => { Commands.action("detail", "batch-download", ""); }
+                }
+                if !State.chapter-selection-mode: HorizontalLayout {
+                    x: 0px; y: 40px; height: Theme.touch; width: parent.width - Theme.touch * 2 - 12px;
+                    spacing: State.large-screen ? 18px : 14px; alignment: start;
+                    for label[index] in [Strings.all, Strings.unread, Strings.downloaded, Strings.bookmark]: Tab {
+                        text: label; height: parent.height; text-size: Theme.body;
+                        selected: State.detail-filter == index;
+                        clicked => { Commands.action("detail", "filter", index); }
+                    }
+                }
+                if !State.chapter-selection-mode && !root.bookmarks: IconButton { x: parent.width - Theme.touch * 2; y: 40px; icon: "bookmark"; label: Strings.locate-chapter; enabled: State.can-locate-chapter; clicked => { Commands.action("detail", "locate", ""); } }
+                if !State.chapter-selection-mode && !root.bookmarks: IconButton { x: parent.width - Theme.touch; y: 40px; icon: "sort"; label: Strings.sort; enabled: State.chapters.length > 1 || State.page-count > 1; clicked => { Commands.action("detail", "sort", ""); } }
+                if !State.chapter-selection-mode && root.bookmarks: ActionButton { x: parent.width - self.width; y: 40px; width: self.preferred-width; text: State.bookmark-edit ? Strings.keyboard-done : Strings.edit; quiet: true; visible: State.detail-bookmarks.length > 0; clicked => { Commands.action("detail", "bookmark-edit", ""); } }
+                if State.chapter-selection-mode: Rectangle {
+                    x: 0px; y: 40px; width: parent.width; height: Theme.touch;
+                    select-all := ActionButton {
+                        x: 0px; y: 0px; width: self.preferred-width; horizontal-padding: 18px;
+                        text: Strings.select-all; clicked => { Commands.action("detail", "select-all-chapters", ""); }
+                    }
+                    ActionButton {
+                        x: select-all.width + 8px; y: 0px; width: max(0px, cancel.x - self.x - 8px);
+                        text: Strings.download + " " + State.selected-chapter-count + " " + Strings.chapters-unit;
+                        primary: true; enabled: State.selected-chapter-count > 0;
+                        clicked => { Commands.action("detail", "download-selected", ""); }
+                    }
+                    cancel := ActionButton {
+                        x: parent.width - self.width; y: 0px; width: self.preferred-width; horizontal-padding: 18px;
+                        text: Strings.cancel; clicked => { Commands.action("detail", "cancel-selection", ""); }
+                    }
+                }
+                Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.line; }
             }
+            if !root.bookmarks && State.chapters.length == 0: EmptyState {
+                x: 0px; y: pane.chapter-top + 48px; width: parent.width;
+                icon: ""; title: State.busy ? Strings.loading : Strings.chapters-empty;
+                action: State.busy ? "" : State.detail-filter == 0 ? Strings.retry : Strings.all; primary: false;
+                clicked => { Commands.action("detail", State.detail-filter == 0 ? "reload" : "filter", "0"); }
+            }
+            for chapter[index] in State.chapters: ChapterRow { x: 0px; y: pane.chapter-top + index * root.chapter-row-height; width: parent.width; height: root.chapter-row-height; chapter: chapter; }
+            if root.bookmarks && State.detail-bookmarks.length == 0: EmptyState {
+                x: 0px; y: pane.chapter-top + 48px; width: parent.width;
+                icon: ""; title: Strings.no-bookmarks; action: Strings.continue-reading; primary: false;
+                clicked => { Commands.action("detail", "continue", ""); }
+            }
+            for item[index] in State.detail-bookmarks: Rectangle {
+                x: 0px; y: pane.chapter-top + index * root.chapter-row-height; width: parent.width; height: root.chapter-row-height;
+                BodyText { x: 10px; y: (parent.height - 48px) / 2; width: parent.width - Theme.touch - 20px; height: 26px; text: item.title; }
+                Caption { x: 10px; y: (parent.height - 48px) / 2 + 26px; width: parent.width - Theme.touch - 20px; height: 22px; text: item.value; }
+                TouchArea { x: 0px; y: 0px; width: parent.width - Theme.touch; height: parent.height; clicked => { if !State.bookmark-edit { Commands.action("panel", "choose", "bookmark:" + item.id); } } }
+                IconButton { x: parent.width - Theme.touch; y: (parent.height - Theme.touch) / 2; icon: State.bookmark-edit ? "trash" : "chevron-right"; label: State.bookmark-edit ? Strings.delete : Strings.open; clicked => { if State.bookmark-edit { Commands.action("detail", "bookmark-remove", item.id); } else { Commands.action("panel", "choose", "bookmark:" + item.id); } } }
+            }
+            if State.page-count > 1: PageBar { x: 0px; y: parent.height - self.height; width: parent.width; page: State.page; count: State.page-count; turn(delta) => { Commands.action("page", "turn", delta); } }
         }
-        if !State.chapter-selection-mode && !root.bookmarks: IconButton { x: parent.width - Theme.touch * 2; y: 40px; icon: "bookmark"; label: Strings.locate-chapter; enabled: State.can-locate-chapter; clicked => { Commands.action("detail", "locate", ""); } }
-        if !State.chapter-selection-mode && !root.bookmarks: IconButton { x: parent.width - Theme.touch; y: 40px; icon: "sort"; label: Strings.sort; enabled: State.chapters.length > 1 || State.page-count > 1; clicked => { Commands.action("detail", "sort", ""); } }
-        if !State.chapter-selection-mode && root.bookmarks: ActionButton { x: parent.width - self.width; y: 40px; width: self.preferred-width; text: State.bookmark-edit ? Strings.keyboard-done : Strings.edit; quiet: true; visible: State.detail-bookmarks.length > 0; clicked => { Commands.action("detail", "bookmark-edit", ""); } }
-        if State.chapter-selection-mode: Rectangle {
-            x: 0px; y: 40px; width: parent.width; height: Theme.touch;
-            select-all := ActionButton {
-                x: 0px; y: 0px; width: self.preferred-width; horizontal-padding: 18px;
-                text: Strings.select-all; clicked => { Commands.action("detail", "select-all-chapters", ""); }
-            }
-            ActionButton {
-                x: select-all.width + 8px; y: 0px; width: max(0px, cancel.x - self.x - 8px);
-                text: Strings.download + " " + State.selected-chapter-count + " " + Strings.chapters-unit;
-                primary: true; enabled: State.selected-chapter-count > 0;
-                clicked => { Commands.action("detail", "download-selected", ""); }
-            }
-            cancel := ActionButton {
-                x: parent.width - self.width; y: 0px; width: self.preferred-width; horizontal-padding: 18px;
-                text: Strings.cancel; clicked => { Commands.action("detail", "cancel-selection", ""); }
-            }
-        }
-        Rectangle { x: 0px; y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.line; }
     }
-    if !root.bookmarks && State.chapters.length == 0: EmptyState {
-        x: root.chapter-left; y: root.chapter-top + 48px; width: root.chapter-width;
-        icon: ""; title: State.busy ? Strings.loading : Strings.chapters-empty;
-        action: State.busy ? "" : State.detail-filter == 0 ? Strings.retry : Strings.all; primary: false;
-        clicked => { Commands.action("detail", State.detail-filter == 0 ? "reload" : "filter", "0"); }
-    }
-    for chapter[index] in State.chapters: ChapterRow { x: root.chapter-left; y: root.chapter-top + index * root.chapter-row-height; width: root.chapter-width; height: root.chapter-row-height; chapter: chapter; }
-    if root.bookmarks && State.detail-bookmarks.length == 0: EmptyState {
-        x: root.chapter-left; y: root.chapter-top + 48px; width: root.chapter-width;
-        icon: ""; title: Strings.no-bookmarks; action: Strings.continue-reading; primary: false;
-        clicked => { Commands.action("detail", "continue", ""); }
-    }
-    for item[index] in State.detail-bookmarks: Rectangle {
-        x: root.chapter-left; y: root.chapter-top + index * root.chapter-row-height; width: root.chapter-width; height: root.chapter-row-height;
-        BodyText { x: 10px; y: (parent.height - 48px) / 2; width: parent.width - Theme.touch - 20px; height: 26px; text: item.title; }
-        Caption { x: 10px; y: (parent.height - 48px) / 2 + 26px; width: parent.width - Theme.touch - 20px; height: 22px; text: item.value; }
-        TouchArea { x: 0px; y: 0px; width: parent.width - Theme.touch; height: parent.height; clicked => { if !State.bookmark-edit { Commands.action("panel", "choose", "bookmark:" + item.id); } } }
-        IconButton { x: parent.width - Theme.touch; y: (parent.height - Theme.touch) / 2; icon: State.bookmark-edit ? "trash" : "chevron-right"; label: State.bookmark-edit ? Strings.delete : Strings.open; clicked => { if State.bookmark-edit { Commands.action("detail", "bookmark-remove", item.id); } else { Commands.action("panel", "choose", "bookmark:" + item.id); } } }
-    }
-    if State.page-count > 1: PageBar { x: root.chapter-left; y: parent.height - self.height; width: root.chapter-width; page: State.page; count: State.page-count; turn(delta) => { Commands.action("page", "turn", delta); } }
 }
