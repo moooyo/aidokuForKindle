@@ -96,6 +96,9 @@ pub fn observe(
         if !reader_timing::enabled()
             && !platform.startup_render_pending()
             && !library_log_pending.get()
+            && !startup
+                .upgrade()
+                .is_some_and(|startup| startup.borrow().has_deferred_fonts())
         {
             return;
         }
@@ -221,6 +224,11 @@ pub fn observe(
                     ui.global::<Commands>().invoke_job_ready();
                 }
             });
+        } else if frame.submitted
+            && let Some(startup) = startup.upgrade()
+            && startup.borrow().has_deferred_fonts()
+        {
+            startup.borrow_mut().finish_deferred_fonts(&ui);
         }
     });
 }

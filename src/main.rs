@@ -349,12 +349,12 @@ fn run(mut arguments: Arguments) -> Result<()> {
             0
         },
     )));
-    if direct_shelf_eligible {
-        // Overlap SQLite/cache open and the LIPC toolbar probe with native
-        // backend installation, Slint window construction, and font registration.
+    if direct_shelf_eligible || !arguments.startup_serial_preparation {
+        // Overlap SQLite/cache open (and the LIPC toolbar probe when eligible)
+        // with native backend installation, Slint window construction, and font setup.
         startup
             .borrow_mut()
-            .begin_direct_shelf_workers(&platform)?;
+            .begin_startup_workers(&platform, direct_shelf_eligible || prepare_library_toolbar)?;
     }
     if let Err(error) = platform.install_backend_with_staged_font() {
         startup.borrow_mut().finish();

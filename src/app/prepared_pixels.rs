@@ -99,6 +99,59 @@ pub(super) fn next_frame_stats() -> NextFrameStats {
     }
 }
 
+#[cfg(all(feature = "kindle", target_os = "linux"))]
+type RgbStorage = slint_backend_kindle::PreparedPixels;
+#[cfg(not(all(feature = "kindle", target_os = "linux")))]
+type RgbStorage = SharedPixelBuffer<Rgb8Pixel>;
+
+#[inline]
+fn wrap_rgb(pixels: SharedPixelBuffer<Rgb8Pixel>) -> RgbStorage {
+    #[cfg(all(feature = "kindle", target_os = "linux"))]
+    {
+        slint_backend_kindle::PreparedPixels::from_rgb_buffer(pixels)
+    }
+    #[cfg(not(all(feature = "kindle", target_os = "linux")))]
+    {
+        pixels
+    }
+}
+
+#[inline]
+fn rgb_as_bytes(rgb: &RgbStorage) -> &[u8] {
+    #[cfg(all(feature = "kindle", target_os = "linux"))]
+    {
+        rgb.as_rgb_bytes()
+    }
+    #[cfg(not(all(feature = "kindle", target_os = "linux")))]
+    {
+        rgb.as_bytes()
+    }
+}
+
+#[inline]
+fn rgb_byte_len(rgb: &RgbStorage) -> usize {
+    #[cfg(all(feature = "kindle", target_os = "linux"))]
+    {
+        rgb.byte_len()
+    }
+    #[cfg(not(all(feature = "kindle", target_os = "linux")))]
+    {
+        rgb.as_bytes().len()
+    }
+}
+
+#[inline]
+fn rgb_into_image(rgb: RgbStorage) -> Image {
+    #[cfg(all(feature = "kindle", target_os = "linux"))]
+    {
+        rgb.into_image()
+    }
+    #[cfg(not(all(feature = "kindle", target_os = "linux")))]
+    {
+        Image::from_rgb8(rgb)
+    }
+}
+
 /// Ready-to-publish, immutable reader/cover pixels. Cloning shares the allocation.
 #[derive(Clone, Debug)]
 pub(super) struct PreparedPixels {
@@ -108,7 +161,7 @@ pub(super) struct PreparedPixels {
 
 #[derive(Clone, Debug)]
 enum PreparedPayload {
-    Rgb(SharedPixelBuffer<Rgb8Pixel>),
+    Rgb(RgbStorage),
     /// Unexpanded Gray8 frame for the direct `/dev/fb0` reader fast path.
     /// Lazily converts to RGB8 only if Slint renders a menu, modal, or snapshot.
     Gray(Arc<GrayImage>),
@@ -150,7 +203,7 @@ impl PreparedPixels {
     #[cfg(test)]
     pub(super) fn as_bytes(&self) -> &[u8] {
         match &self.payload {
-            PreparedPayload::Rgb(pixels) => pixels.as_bytes(),
+            PreparedPayload::Rgb(pixels) => rgb_as_bytes(pixels),
             PreparedPayload::Gray(gray) => gray.as_raw(),
         }
     }
@@ -158,13 +211,13 @@ impl PreparedPixels {
     /// Call on the UI thread. Slint takes ownership of the already shared pixels.
     pub(super) fn into_image(self) -> Image {
         match self.payload {
-            PreparedPayload::Rgb(pixels) => Image::from_rgb8(pixels),
+            PreparedPayload::Rgb(pixels) => rgb_into_image(pixels),
             PreparedPayload::Gray(gray) => {
                 let expanded = Self::from_grayscale(&gray);
                 let PreparedPayload::Rgb(pixels) = expanded.payload else {
                     unreachable!();
                 };
-                Image::from_rgb8(pixels)
+                rgb_into_image(pixels)
             }
         }
     }
@@ -183,7 +236,7 @@ impl PreparedPixels {
                 for (index, (output, input)) in preview
                     .make_mut_bytes()
                     .chunks_exact_mut(3)
-                    .zip(pixels.as_bytes().chunks_exact(3))
+                    .zip(rgb_as_bytes(&pixels).chunks_exact(3))
                     .enumerate()
                 {
                     let threshold = (BAYER[(index / width) % 4][index % 4] * 256 + 128) / 16;
@@ -217,14 +270,14 @@ impl PreparedPixels {
         let length = image.width() as usize * image.height() as usize;
         crate::imaging::expand_gray8_to_rgb8(pixels.make_mut_bytes(), &image.as_raw()[..length]);
         Self {
-            payload: PreparedPayload::Rgb(pixels),
+            payload: PreparedPayload::Rgb(wrap_rgb(pixels)),
             fast_ready: false,
         }
     }
 
     pub(super) fn byte_len(&self) -> usize {
         match &self.payload {
-            PreparedPayload::Rgb(pixels) => pixels.as_bytes().len(),
+            PreparedPayload::Rgb(pixels) => rgb_byte_len(pixels),
             PreparedPayload::Gray(gray) => gray.as_raw().len(),
         }
     }
@@ -238,7 +291,7 @@ impl PreparedPixels {
     fn allocation_key(&self) -> (usize, usize) {
         match &self.payload {
             PreparedPayload::Rgb(pixels) => {
-                let bytes = pixels.as_bytes();
+                let bytes = rgb_as_bytes(pixels);
                 (bytes.as_ptr() as usize, bytes.len())
             }
             PreparedPayload::Gray(gray) => {
@@ -388,7 +441,7 @@ pub(super) fn prepare_cancellable(image: Arc<GrayImage>) -> anyhow::Result<Prepa
     }
     crate::imaging::check_decode_cancelled()?;
     let prepared = PreparedPixels {
-        payload: PreparedPayload::Rgb(pixels),
+        payload: PreparedPayload::Rgb(wrap_rgb(pixels)),
         fast_ready: false,
     };
     let mut state = cache.lock().expect("Prepared pixel cache lock");
@@ -487,7 +540,7 @@ pub(super) fn prepare_reader_cancellable(
     }
     crate::imaging::check_decode_cancelled()?;
     Ok(PreparedPixels {
-        payload: PreparedPayload::Rgb(pixels),
+        payload: PreparedPayload::Rgb(wrap_rgb(pixels)),
         fast_ready: true,
     })
 }
@@ -521,7 +574,7 @@ mod tests {
 
     fn address(pixels: &PreparedPixels) -> *const Rgb8Pixel {
         match &pixels.payload {
-            PreparedPayload::Rgb(pixels) => pixels.as_slice().as_ptr(),
+            PreparedPayload::Rgb(pixels) => rgb_as_bytes(pixels).as_ptr().cast(),
             PreparedPayload::Gray(gray) => gray.as_raw().as_ptr().cast(),
         }
     }

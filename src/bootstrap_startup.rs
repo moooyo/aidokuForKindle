@@ -25,7 +25,9 @@ use anyhow::{Context, Result, anyhow};
 use kindle_hw::WakeGate;
 use slint::ComponentHandle;
 
-use crate::bootstrap_fonts::{Fonts, PreparedFont};
+use crate::bootstrap_fonts::Fonts;
+#[cfg(test)]
+use crate::bootstrap_fonts::PreparedFont;
 #[cfg(feature = "startup-stage-diagnostics")]
 use aidoku_kindle::reader_timing::{StartupTransition, startup_transition};
 
@@ -33,6 +35,7 @@ pub type Application = Rc<RefCell<App>>;
 pub type ApplicationSlot = Rc<RefCell<Option<Application>>>;
 
 enum StartupEvent {
+    #[cfg(test)]
     Font(PreparedFont),
     State(PreparedApp),
     Failed(String),
@@ -131,8 +134,6 @@ pub struct Startup {
     started: bool,
     ready: bool,
     failed: bool,
-    activity_at: Instant,
-    activity_frame: i32,
 }
 
 impl Startup {
@@ -208,8 +209,6 @@ impl Startup {
             started: false,
             ready: false,
             failed: false,
-            activity_at: Instant::now(),
-            activity_frame: 0,
         }
     }
 
@@ -221,10 +220,18 @@ impl Startup {
         self.fonts_registered
     }
 
-    /// Start the background metadata and toolbar workers immediately after
-    /// `install_backend()` on direct-shelf launches, overlapping SQLite/cache
-    /// open and LIPC toolbar probing with `AppWindow::new()` on the main thread.
-    pub fn begin_direct_shelf_workers(&mut self, platform: &Platform) -> Result<()> {
+    pub fn has_deferred_fonts(&self) -> bool {
+        self.fonts.has_deferred_pending()
+    }
+
+    /// Start the background metadata (and optional toolbar) workers immediately
+    /// on boot so SQLite/cache open overlaps backend installation, window
+    /// construction, and Stage-1 font setup on both direct-shelf and fallback paths.
+    pub fn begin_startup_workers(
+        &mut self,
+        platform: &Platform,
+        prepare_toolbar: bool,
+    ) -> Result<()> {
         if self.ready
             || self.failed
             || self.workers_started
@@ -233,11 +240,20 @@ impl Startup {
         {
             return Ok(());
         }
-        self.prepare_toolbar_in_background(platform);
+        if prepare_toolbar {
+            self.prepare_toolbar_in_background(platform);
+        }
         self.workers_started = true;
         self.spawn_startup_worker()?;
         aidoku_kindle::reader_timing::mark("startup_workers_started");
         Ok(())
+    }
+
+    /// Start the background metadata and toolbar workers immediately after
+    /// `install_backend()` on direct-shelf launches, overlapping SQLite/cache
+    /// open and LIPC toolbar probing with `AppWindow::new()` on the main thread.
+    pub fn begin_direct_shelf_workers(&mut self, platform: &Platform) -> Result<()> {
+        self.begin_startup_workers(platform, true)
     }
 
     /// Register non-Library bundled faces deferred across Frame #1 and promote
@@ -400,15 +416,20 @@ impl Startup {
         }
     }
 
-    /// Only register immutable, delivered faces while the accepted full frame
-    /// settles. In particular, never attach the controller (which applies native
-    /// lighting), wait for a worker or dispatch inputs from this checkpoint.
-    pub fn prime_fonts_during_initial_frame(&mut self, ui: &AppWindow) {
-        let deadline = Instant::now() + Duration::from_millis(140);
-        let allowed = || {
-            Instant::now() < deadline && crate::bootstrap_lifecycle::startup_speculation_allowed()
-        };
-        if let Err(error) = self.prime_available_fonts(ui, allowed) {
+    /// Pre-register only the compact Stage-1 core startup subsets while the
+    /// accepted loading frame settles. Never attach the controller, wait on
+    /// full fonts, or dispatch inputs from this checkpoint.
+    pub fn prime_fonts_during_initial_frame(&mut self, _ui: &AppWindow) {
+        if self.fonts_registered
+            || self.cancelled.load(Ordering::Acquire)
+            || !crate::bootstrap_lifecycle::startup_speculation_allowed()
+        {
+            return;
+        }
+        if let Err(error) = self
+            .collect_preparation()
+            .and_then(|()| self.fonts.register_library_core_direct())
+        {
             let _ = publish(
                 &self.sender,
                 &self.wake,
@@ -417,6 +438,7 @@ impl Startup {
         }
     }
 
+    #[cfg(test)]
     fn prime_available_fonts(&mut self, ui: &AppWindow, allowed: impl Fn() -> bool) -> Result<()> {
         while !self.fonts_registered && !self.cancelled.load(Ordering::Acquire) && allowed() {
             self.collect_preparation()?;
@@ -440,6 +462,7 @@ impl Startup {
 
     fn accept_event(&mut self, event: StartupEvent) -> Result<()> {
         match event {
+            #[cfg(test)]
             StartupEvent::Font(font) => self.fonts.accept(font)?,
             StartupEvent::State(prepared) => {
                 self.prepared = Some(prepared);
@@ -458,6 +481,7 @@ impl Startup {
         Ok(())
     }
 
+    #[cfg(test)]
     fn register_next_font(&mut self, ui: &AppWindow) -> Result<()> {
         self.fonts_registered = self.fonts.register_next()?;
         if self.fonts_registered {
@@ -479,7 +503,6 @@ impl Startup {
             return Ok(self.ready);
         }
         if !self.started {
-            self.update_activity(ui, platform);
             if !self.first_scene.submitted(
                 platform.is_kindle(),
                 platform.sleep_status().frame_send_count,
@@ -494,27 +517,16 @@ impl Startup {
                 aidoku_kindle::reader_timing::mark("startup_feedback_submitted");
             }
             self.start_workers()?;
+            if !self.fonts_registered {
+                self.fonts.register_library_core_direct()?;
+            }
             self.started = true;
         }
         self.collect_preparation()?;
-        if !self.fonts_registered {
-            if self.fonts.can_register_next() {
-                self.register_next_font(ui)?;
-            }
-            if !self.fonts_registered {
-                self.update_activity(ui, platform);
-                if self.fonts.can_register_next() {
-                    self.schedule();
-                }
-                return Ok(false);
-            }
-        }
         let app = if let Some(app) = application.borrow().clone() {
             app
         } else {
             let Some(prepared) = self.prepared.take() else {
-                ui.global::<State>().set_startup_stage(1);
-                self.update_activity(ui, platform);
                 return Ok(false);
             };
             // Keep the current loading scene until the business view is ready.
@@ -533,9 +545,19 @@ impl Startup {
             }
             app
         };
-        if !app.borrow_mut().advance_startup()? {
+        if platform.is_kindle() && crate::bootstrap_lifecycle::startup_speculation_allowed() {
+            while !app.borrow_mut().advance_startup()? {}
+        } else if !app.borrow_mut().advance_startup()? {
             self.schedule();
             return Ok(false);
+        }
+        if !self.fonts_registered {
+            self.fonts.register_library_core_direct()?;
+            self.fonts.ensure_frame1_coverage(ui)?;
+            if !platform.is_kindle() || ui.global::<State>().get_route() != "library" {
+                self.fonts.register_deferred_direct(ui)?;
+            }
+            self.fonts_registered = true;
         }
         if let Some(path) = self.import.take() {
             app.borrow_mut().dispatch(
@@ -567,21 +589,6 @@ impl Startup {
             ui.window().scale_factor()
         );
         Ok(true)
-    }
-
-    /// Animate resource waits without adding display work to final attachment.
-    fn update_activity(&mut self, ui: &AppWindow, platform: &Platform) {
-        let now = Instant::now();
-        if now.saturating_duration_since(self.activity_at)
-            >= crate::bootstrap_presentation::ACTIVITY_INTERVAL
-        {
-            self.activity_at = now;
-            self.activity_frame = (self.activity_frame + 1) % 4;
-            ui.global::<State>().set_startup_frame(self.activity_frame);
-            ui.window().request_redraw();
-            platform.refresh(RefreshKind::Fast);
-            aidoku_kindle::reader_timing::mark("startup_activity_pulse");
-        }
     }
 
     pub fn fail(&mut self, ui: &AppWindow, platform: &Platform) {
@@ -652,11 +659,6 @@ impl Startup {
         }
         // Latch before the first spawn: a partial failure must never spawn twice.
         self.workers_started = true;
-        self.spawn("aidoku-fonts", true, |cancelled, sender, wake| {
-            Fonts::prepare_faces(cancelled, |face| {
-                publish(sender, wake, StartupEvent::Font(face))
-            })
-        })?;
         self.spawn_startup_worker()?;
         aidoku_kindle::reader_timing::mark("startup_workers_started");
         Ok(())
@@ -856,5 +858,53 @@ mod tests {
         gate.stop();
         assert!(!gate.begin_dispatch());
         assert!(!gate.request());
+    }
+
+    #[test]
+    fn fallback_startup_attaches_with_stage1_fonts_without_full_font_stream() -> Result<()> {
+        std::thread::spawn(|| -> Result<()> {
+            let _harness = kindle_ui_harness::HeadlessHarness::install_thread_local(
+                slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+            )?;
+            let ui = AppWindow::new()?;
+            ui.global::<State>().set_booting(true);
+            let dir = tempfile::tempdir()?;
+            let profile = DeviceProfile::Scribe;
+            let platform = Rc::new(Platform::new(profile, false)?);
+            let options = AppOptions {
+                data_dir: dir.path().into(),
+                startup_options: Default::default(),
+                demo: true,
+                offline: true,
+                initial_screen: "library".into(),
+                landscape: false,
+                resume: false,
+            };
+            let mut startup = Startup::new(&ui, options, profile, None, 0, 0);
+            let app = Rc::new(RefCell::new(None));
+            let prepared = App::prepare(startup.options.take().unwrap(), profile)?;
+            startup.workers_started = true;
+            assert!(startup.sender.send(StartupEvent::State(prepared)).is_ok());
+
+            // First call yields to the first-scene gate; subsequent calls attach
+            // and finish using Stage-1 startup subsets without any StartupEvent::Font.
+            assert!(!startup.advance(&ui, &platform, &app, true, true)?);
+            assert!(app.borrow().is_none());
+            for _ in 0..16 {
+                if startup.advance(&ui, &platform, &app, true, true)? {
+                    break;
+                }
+            }
+            assert!(startup.ready);
+            assert!(startup.fonts_registered());
+            assert!(!ui.global::<State>().get_booting());
+            if let Some(attached) = app.borrow().clone() {
+                attached.borrow_mut().shutdown();
+            }
+            assert!(startup.finish());
+            Ok(())
+        })
+        .join()
+        .expect("headless fallback startup")
     }
 }

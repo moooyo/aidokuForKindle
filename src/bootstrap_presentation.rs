@@ -1,6 +1,6 @@
 //! One persistent startup scene before background preparation begins.
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 use aidoku_kindle::{
     startup_style::{self, StartupStyle},
@@ -8,8 +8,6 @@ use aidoku_kindle::{
 };
 use anyhow::{Result, ensure};
 use slint::ComponentHandle;
-
-pub const ACTIVITY_INTERVAL: Duration = Duration::from_millis(400);
 
 fn startup_style(data_dir: &Path, demo: bool) -> StartupStyle {
     startup_style::load(data_dir, demo)

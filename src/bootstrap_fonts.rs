@@ -1,9 +1,8 @@
 //! Incremental registration of build-expanded, immutable bundled fonts.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 
 #[cfg(feature = "startup-stage-diagnostics")]
 use aidoku_kindle::reader_timing::{StartupTransition, startup_transition};
@@ -103,6 +102,7 @@ static BUNDLED_FONTS: &[(&str, f32, bool, &[u8])] = &[
     ),
 ];
 
+#[cfg(test)]
 pub struct PreparedFont {
     index: usize,
     bytes: FontBytes,
@@ -110,6 +110,7 @@ pub struct PreparedFont {
 
 #[derive(Default)]
 pub struct Fonts {
+    #[cfg(test)]
     faces: Vec<FontBytes>,
     registered: usize,
     registered_mask: u16,
@@ -145,6 +146,7 @@ impl Fonts {
     }
 
     /// Share static ELF-backed bytes without runtime expansion or full copies.
+    #[cfg(test)]
     pub fn prepare_faces(
         cancelled: &AtomicBool,
         mut deliver: impl FnMut(PreparedFont) -> Result<()>,
@@ -168,6 +170,7 @@ impl Fonts {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn accept(&mut self, face: PreparedFont) -> Result<()> {
         ensure!(
             face.index == self.faces.len() && face.index < BUNDLED_FONTS.len(),
@@ -181,11 +184,17 @@ impl Fonts {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn can_register_next(&self) -> bool {
         self.registered < self.faces.len()
     }
 
+    pub fn has_deferred_pending(&self) -> bool {
+        self.deferred_pending
+    }
+
     /// Register one face per event-loop turn without switching UI families.
+    #[cfg(test)]
     pub fn register_next(&mut self) -> Result<bool> {
         let Some(bytes) = self.faces.get(self.registered) else {
             return Ok(self.registered == BUNDLED_FONTS.len());
@@ -514,6 +523,7 @@ impl Fonts {
     }
 
     /// Publish the complete family set only after every requested weight exists.
+    #[cfg(test)]
     pub fn finish(&mut self, ui: &AppWindow) -> Result<()> {
         ensure!(
             self.registered == BUNDLED_FONTS.len(),
@@ -523,6 +533,7 @@ impl Fonts {
         Ok(())
     }
 
+    #[cfg(test)]
     fn publish_families(&mut self, ui: &AppWindow) {
         if !self.locale_fallback_wired {
             wire_locale_fallback();
@@ -591,6 +602,7 @@ fn register_face_with_override(
 /// Hint the kernel to page in the primary Library UI font slices asynchronously
 /// while the initial loading frame settles, reducing major page faults in the
 /// first Library draw without blocking cancellation.
+#[cfg(test)]
 fn prefault_primary_library_fonts(cancelled: &AtomicBool) {
     #[cfg(target_os = "linux")]
     {

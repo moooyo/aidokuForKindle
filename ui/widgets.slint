@@ -9,6 +9,7 @@ import {
     KindleDashedRule,
     KindleDashedOutline,
     KindleActionButton,
+    KindleInlineAction,
     KindleToggleRow,
 } from "@kindle-ui/base/index.slint";
 import { KindleBottomNav, KindleCoverCard, KindleEmptyState } from "@kindle-ui/shell/index.slint";
@@ -170,21 +171,27 @@ export component InlineAction inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
     width: self.preferred-width;
-    preferred-width: max(Theme.touch, label.preferred-width + 24px);
+    preferred-width: max(Theme.touch, inner.preferred-width + 8px);
     height: Theme.touch;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-enabled: root.enabled;
+    background: transparent;
     Rectangle {
-        x: 0px; y: (parent.height - self.height) / 2; width: parent.width; height: 36px;
-        background: Theme.paper; border-color: root.enabled ? Theme.ink : Theme.line; border-width: Theme.control-border;
-        label := BodyText {
-            x: 4px; y: 0px; width: parent.width - 8px; height: parent.height;
-            text: root.text; font-size: Theme.caption; font-weight: 700; horizontal-alignment: center;
-            color: root.enabled ? Theme.ink : Theme.disabled;
-        }
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: 36px;
+        background: Theme.paper;
+        border-color: root.enabled ? Theme.ink : Theme.line;
+        border-width: Theme.control-border;
     }
-    TouchArea { x: 0px; y: 0px; width: parent.width; height: parent.height; enabled: root.enabled; clicked => { root.clicked(); } }
+    inner := KindleInlineAction {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
 }
 
 export component IconButton inherits Rectangle {
