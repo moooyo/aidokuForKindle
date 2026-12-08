@@ -304,8 +304,50 @@ static int run_supervisor_worker(const char *home_dir,
         prefetch_plan.hot_pages_path = hot_pages_path;
         prefetch_plan.fallback_prefix_bytes = 0;
         prefetch_plan.filter_non_resident = true;
-        prefetch_plan.ioprio = KINDLE_HP_IOPRIO_BE4;
+        prefetch_plan.ioprio = KINDLE_HP_IOPRIO_RT0;
         cfg.prefetch_plan = &prefetch_plan;
+
+        /* Export AIDOKU_HOT_PAGES_PATH so aidoku records KHOT0001 hot-pages on
+         * cold boots when missing, stale, or eligible for flag upgrades, while
+         * skipping recording on warm launches with an already-matching profile. */
+        unsetenv("AIDOKU_HOT_PAGES_PATH");
+        unsetenv("AIDOKU_HOT_PAGES_RECORDED_FLAGS");
+        struct kindle_hp_stamp exe_stamp;
+        bool stamp_ok = kindle_hp_stat_file(prefetch_exe, &exe_stamp) ||
+                        kindle_hp_stat_file(aidoku_bin, &exe_stamp);
+        struct kindle_hp_run *probe_runs = NULL;
+        struct kindle_hp_header probe_hdr;
+        memset(&probe_hdr, 0, sizeof(probe_hdr));
+        size_t probe_n = 0;
+        bool hp_valid = false;
+        if (stamp_ok) {
+            probe_runs = (struct kindle_hp_run *)malloc(KINDLE_HP_MAX_RUNS * sizeof(*probe_runs));
+            if (probe_runs) {
+                hp_valid = kindle_hp_load_file(hot_pages_path, &exe_stamp, true,
+                                               &probe_hdr, probe_runs,
+                                               KINDLE_HP_MAX_RUNS, &probe_n) &&
+                           probe_n > 0;
+            }
+        }
+        uint8_t recorded_flags = probe_hdr.flags;
+        if (!hp_valid) {
+            setenv("AIDOKU_HOT_PAGES_PATH", hot_pages_path, 1);
+        } else if (recorded_flags < 3U && probe_runs) {
+            struct kindle_hp_run *cold_runs =
+                (struct kindle_hp_run *)malloc(KINDLE_HP_MAX_RUNS * sizeof(*cold_runs));
+            if (cold_runs) {
+                size_t cold_n = kindle_hp_filter_non_resident(
+                    prefetch_exe, probe_runs, probe_n, cold_runs, KINDLE_HP_MAX_RUNS);
+                if (cold_n > 0) {
+                    char flags_buf[8];
+                    snprintf(flags_buf, sizeof(flags_buf), "%u", (unsigned)recorded_flags);
+                    setenv("AIDOKU_HOT_PAGES_PATH", hot_pages_path, 1);
+                    setenv("AIDOKU_HOT_PAGES_RECORDED_FLAGS", flags_buf, 1);
+                }
+                free(cold_runs);
+            }
+        }
+        free(probe_runs);
     }
 
     int rc = kindle_supervisor_run(&cfg);
