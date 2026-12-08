@@ -73,12 +73,10 @@ mod tests {
     }
 
     #[test]
-    fn legacy_preferences_default_to_normal_and_fast_keeps_one_software_owner() {
+    fn legacy_preferences_default_to_fast_and_fast_keeps_one_software_owner() {
         let mut preferences: crate::domain::Preferences = serde_json::from_str("{}").unwrap();
-        assert_eq!(preferences.display_mode, DisplayMode::Normal);
+        assert_eq!(preferences.display_mode, DisplayMode::Fast);
         preferences.dither_method = "hardware".into();
-        assert!(preferences.uses_hardware_dither(true));
-        preferences.display_mode = DisplayMode::Fast;
         assert!(!preferences.uses_hardware_dither(true));
         for mode in [
             DisplayMode::Normal,

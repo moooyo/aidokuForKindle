@@ -686,6 +686,7 @@ mod tests {
     fn single_page_preferences() -> Preferences {
         Preferences {
             spread: false,
+            display_mode: crate::display::DisplayMode::Normal,
             ..Preferences::default()
         }
     }

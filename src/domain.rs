@@ -173,7 +173,7 @@ impl Default for Preferences {
             tap_layout: "thirds".into(),
             reverse_taps: false,
             refresh_every: 6,
-            display_mode: crate::display::DisplayMode::Normal,
+            display_mode: crate::display::DisplayMode::Fast,
             crop_borders: true,
             dither: true,
             dither_method: "bayer8".into(),
@@ -406,6 +406,7 @@ mod tests {
     #[test]
     fn research_hardware_dithering_is_capability_gated_and_migrates_on_load() {
         let mut preferences = Preferences {
+            display_mode: crate::display::DisplayMode::Normal,
             dither_method: "hardware".into(),
             ..Preferences::default()
         };
