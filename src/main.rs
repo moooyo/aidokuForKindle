@@ -325,10 +325,7 @@ fn run(mut arguments: Arguments) -> Result<()> {
     // Stage the Kindle fallback font and SLINT_DEFAULT_FONT while single-threaded
     // so direct-shelf SQLite/toolbar workers can overlap backend installation.
     platform.stage_default_font(Fonts::bootstrap_bytes())?;
-    let direct_shelf_eligible = ordinary_library
-        && arguments.capture.is_none()
-        && arguments.state_output.is_none()
-        && aidoku_kindle::startup_style::cached_hit(&data_dir, arguments.demo);
+    let direct_shelf_eligible = is_direct_shelf_eligible(&arguments);
     let startup_data_dir = data_dir.clone();
     let startup = Rc::new(RefCell::new(Startup::new_deferred(
         AppOptions {
@@ -1220,6 +1217,17 @@ fn request_quit(quitting: &Cell<bool>, failures: &RefCell<Vec<String>>) {
     }
 }
 
+fn is_direct_shelf_eligible(arguments: &Arguments) -> bool {
+    arguments.kindle
+        && !arguments.resume
+        && arguments.screen == "library"
+        && !arguments.startup_serial_preparation
+        && arguments.import.is_none()
+        && !arguments.startup_eager_covers
+        && arguments.capture.is_none()
+        && arguments.state_output.is_none()
+}
+
 fn read_startup_options(
     directory: &Path,
     demo: bool,
@@ -1297,5 +1305,40 @@ mod cli_fast_path_tests {
         assert!(fast(&["--kindle", "--kindle"]).is_none());
         assert!(fast(&["--data-dir", "-x"]).is_none());
         assert!(fast(&["--data-dir"]).is_none());
+    }
+
+    #[test]
+    fn direct_shelf_is_enabled_by_default_for_kindle_library_including_demo() {
+        for argv in [
+            &["aidoku", "--kindle"][..],
+            &["aidoku", "--kindle", "--demo"][..],
+            &["aidoku", "--kindle", "--demo", "--performance-trace", "/tmp/t.json"][..],
+            &["aidoku", "--kindle", "--screen", "library"][..],
+        ] {
+            let args = Arguments::try_parse_from(argv).unwrap();
+            assert!(
+                is_direct_shelf_eligible(&args),
+                "expected direct_shelf for {argv:?}"
+            );
+        }
+
+        for argv in [
+            &["aidoku"][..],
+            &["aidoku", "--demo"][..],
+            &["aidoku", "--kindle", "--startup-serial-preparation"][..],
+            &["aidoku", "--kindle", "--demo", "--startup-serial-preparation"][..],
+            &["aidoku", "--kindle", "--resume"][..],
+            &["aidoku", "--kindle", "--screen", "settings"][..],
+            &["aidoku", "--kindle", "--import", "/tmp/book.cbz"][..],
+            &["aidoku", "--kindle", "--startup-eager-covers"][..],
+            &["aidoku", "--kindle", "--capture", "/tmp/out.png"][..],
+            &["aidoku", "--kindle", "--state-output", "/tmp/state.json"][..],
+        ] {
+            let args = Arguments::try_parse_from(argv).unwrap();
+            assert!(
+                !is_direct_shelf_eligible(&args),
+                "expected splash fallback for {argv:?}"
+            );
+        }
     }
 }

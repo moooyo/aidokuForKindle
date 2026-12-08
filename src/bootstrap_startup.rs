@@ -300,11 +300,12 @@ impl Startup {
         }
     }
 
-    /// Prepare the first library screen directly before `ui.show()` when the
-    /// validated `startup-style` sidecar proves a warm, clean local database.
-    /// Overlaps background SQLite/toolbar preparation with main-thread bundled
-    /// font registration, then attaches and drains startup stages so Frame #1
-    /// renders the live shelf without a loading-page GC16 settle cycle.
+    /// Prepare the first library screen directly before `ui.show()` on library
+    /// launches (including `--demo` and cold uncached boots), unless serial
+    /// splash-first preparation was explicitly requested. Overlaps background
+    /// SQLite/toolbar preparation with main-thread bundled font registration,
+    /// then attaches and drains startup stages so Frame #1 renders the live
+    /// shelf without a loading-page GC16 settle cycle.
     ///
     /// Returns `Ok(true)` when the shelf is ready for direct Frame #1 display,
     /// `Ok(false)` if interrupted before attachment (caller falls back to the
@@ -906,5 +907,42 @@ mod tests {
         })
         .join()
         .expect("headless fallback startup")
+    }
+
+    #[test]
+    fn direct_shelf_prepares_cold_uncached_demo_library_without_splash() -> Result<()> {
+        std::thread::spawn(|| -> Result<()> {
+            let _harness = kindle_ui_harness::HeadlessHarness::install_thread_local(
+                slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+            )?;
+            let ui = AppWindow::new()?;
+            ui.global::<State>().set_booting(true);
+            let dir = tempfile::tempdir()?;
+            assert!(!aidoku_kindle::startup_style::cached_hit(dir.path(), true));
+            let profile = DeviceProfile::Scribe;
+            let platform = Rc::new(Platform::new(profile, false)?);
+            let options = AppOptions {
+                data_dir: dir.path().into(),
+                startup_options: Default::default(),
+                demo: true,
+                offline: true,
+                initial_screen: "library".into(),
+                landscape: false,
+                resume: false,
+            };
+            let mut startup = Startup::new(&ui, options, profile, None, 0, 0);
+            let app = Rc::new(RefCell::new(None));
+            assert!(startup.prepare_direct_shelf(&ui, &platform, &app)?);
+            assert!(startup.ready);
+            assert!(startup.fonts_registered());
+            assert!(!ui.global::<State>().get_booting());
+            let attached = app.borrow().clone().expect("direct shelf must attach app");
+            assert!(!attached.borrow().is_starting());
+            attached.borrow_mut().shutdown();
+            assert!(startup.finish());
+            Ok(())
+        })
+        .join()
+        .expect("headless direct shelf startup")
     }
 }
