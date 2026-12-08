@@ -328,7 +328,9 @@ impl AidokuEinkApp {
         if sources.is_empty() && config.demo {
             sources = demo::sources();
         }
-        let sources_mgr = SourceManager::new(&effective_dir, &sources).ok();
+        // Defer WASM SourceManager initialization until Browse/Search/online
+        // fetching so cold first-screen startup never pays WASM setup overhead.
+        let sources_mgr = None;
 
         let refresh_preset = prefs.display_mode.to_refresh_preset();
         let full_refresh_every = prefs.refresh_every;
@@ -385,10 +387,16 @@ impl AidokuEinkApp {
         };
 
         app.reload_library();
-        app.reload_history();
-        app.reload_downloads();
         app.navigate_initial(config.initial_screen);
         Ok(app)
+    }
+
+    /// Lazily instantiate the WASM/HTTP [`SourceManager`] on first online need.
+    pub fn ensure_sources_mgr(&mut self) -> Option<&SourceManager> {
+        if self.sources_mgr.is_none() && !self.offline {
+            self.sources_mgr = SourceManager::new(&self.data_dir, &self.sources).ok();
+        }
+        self.sources_mgr.as_ref()
     }
 
     pub fn set_font_info(&mut self, info: FontLoadInfo) {
@@ -605,7 +613,7 @@ impl AidokuEinkApp {
         let books = if self.demo {
             demo::catalog(&self.store, &self.data_dir, self.device.is_scribe()).unwrap_or_default()
         } else if !self.offline
-            && let Some(mgr) = self.sources_mgr.as_ref()
+            && let Some(mgr) = self.ensure_sources_mgr()
             && let Ok(page) = mgr.browse_page(source_id, 1, "popular")
         {
             page.books
@@ -654,15 +662,16 @@ impl AidokuEinkApp {
                     }
                 }
             }
-        } else if !self.offline
-            && let Some(mgr) = self.sources_mgr.as_ref()
-        {
-            // 3. Online WASM sources search.
-            for src in self.sources.iter().filter(|s| s.enabled).take(3) {
-                if let Ok(page) = mgr.search_page(&src.id, &query, 1) {
-                    for book in page.books {
-                        if seen.insert(book.id.clone()) {
-                            results.push(book);
+        } else if !self.offline {
+            let _ = self.ensure_sources_mgr();
+            if let Some(mgr) = self.sources_mgr.as_ref() {
+                // 3. Online WASM sources search.
+                for src in self.sources.iter().filter(|s| s.enabled).take(3) {
+                    if let Ok(page) = mgr.search_page(&src.id, &query, 1) {
+                        for book in page.books {
+                            if seen.insert(book.id.clone()) {
+                                results.push(book);
+                            }
                         }
                     }
                 }
@@ -689,7 +698,7 @@ impl AidokuEinkApp {
             let mut chapters = self.store.chapters(&book.id).unwrap_or_default();
             if chapters.is_empty()
                 && !self.offline
-                && let Some(mgr) = self.sources_mgr.as_ref()
+                && let Some(mgr) = self.ensure_sources_mgr()
                 && let Ok(fetched) = mgr.chapters(&book)
             {
                 let _ = self.store.save_chapters(&book.id, &fetched);
@@ -755,7 +764,7 @@ impl AidokuEinkApp {
         let mut pages = self.store.pages(&active_chapter.id).unwrap_or_default();
         if pages.is_empty()
             && !self.offline
-            && let Some(mgr) = self.sources_mgr.as_ref()
+            && let Some(mgr) = self.ensure_sources_mgr()
             && let Ok(fetched) = mgr.pages(&book, active_chapter)
         {
             let _ = self.store.save_pages(&active_chapter.id, &fetched);

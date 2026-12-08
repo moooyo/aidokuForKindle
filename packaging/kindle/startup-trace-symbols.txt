@@ -1,0 +1,1609 @@
+# trace-order: chronological
+# kindle-dev-kit chronological PC trace (unique_keys=1607, resolved_pcs=1780/1812, matched=0.48MB/7.41MB)
+main
+std::rt::lang_start::<std::process::ExitCode>::{closure#0}
+std::sys::backtrace::__rust_begin_short_backtrace::<fn() -> std::process::ExitCode, std::process::ExitCode>
+aidoku::main
+aidoku::run
+<core::iter::adapters::skip::Skip<std::env::ArgsOs> as core::iter::traits::iterator::Iterator>::next
+core::ptr::drop_glue::<[std::ffi::os_str::OsString]>
+core::ptr::drop_glue::<alloc::vec::Vec<u8>>
+<alloc::raw_vec::RawVec<u8> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVecInner>::deallocate
+<alloc::alloc::Global as core::alloc::Allocator>::deallocate
+<str as core::cmp::PartialEq>::eq
+aidoku::next_os::<core::iter::adapters::skip::Skip<std::env::ArgsOs>>
+core::ptr::drop_glue::<core::option::Option<std::path::PathBuf>>
+std::fs::create_dir_all::<&std::path::PathBuf>
+<alloc::vec::Vec<u8> as core::clone::Clone>::clone
+<aidoku_kindle::eink_ui::state::Screen as core::clone::Clone>::clone
+aidoku_kindle::eink_ui::bench::run_kindle_perf_bench
+<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::open
+kindle_hw::epdc::probe_native_framebuffer
+kindle_hw::epdc::probe_native_framebuffer_checked
+kindle_hw::epdc::read_native_information
+<kindle_hw::epdc::FramebufferLayout>::from_information
+<core::result::Result<kindle_eink_ui::runtime::linux_fb::KindleFbBackend, core::io::error::Error> as anyhow::Context<kindle_eink_ui::runtime::linux_fb::KindleFbBackend, core::io::error::Error>>::context::<&str>
+aidoku_kindle::eink_ui::fonts::load_shared_fonts
+<kindle_eink_ui::font::FontRegistry>::new_fallback
+<u8 as <[_]>::to_vec_in::ConvertVec>::to_vec::<alloc::alloc::Global>
+<alloc::raw_vec::RawVecInner>::with_capacity_in
+<alloc::raw_vec::RawVecInner>::try_allocate_in
+<alloc::alloc::Global>::alloc_impl_runtime
+<kindle_fonts::shared_store::SharedAssetStore>::new::<&std::path::PathBuf>
+<&std::path::PathBuf as core::convert::Into<std::path::PathBuf>>::into
+<std::path::Path>::join::<&str>
+<kindle_fonts::shared_store::SharedAssetStore>::ensure_repacked_otf
+kindle_fonts::otf::repack_otf_for_fast_startup
+core::slice::sort::shared::smallsort::insertion_sort_shift_left::<kindle_fonts::otf::repack_otf_for_fast_startup::Table, <[kindle_fonts::otf::repack_otf_for_fast_startup::Table]>::sort_by_key<(u8, [u8; 4]), kindle_fonts::otf::repack_otf_for_fast_startup::{closure#0}>::{closure#0}>
+core::slice::sort::shared::smallsort::insert_tail::<kindle_fonts::otf::repack_otf_for_fast_startup::Table, <[kindle_fonts::otf::repack_otf_for_fast_startup::Table]>::sort_by_key<(u8, [u8; 4]), kindle_fonts::otf::repack_otf_for_fast_startup::{closure#0}>::{closure#0}>
+<[kindle_fonts::otf::repack_otf_for_fast_startup::Table]>::sort_by_key::<(u8, [u8; 4]), kindle_fonts::otf::repack_otf_for_fast_startup::{closure#0}>::{closure#0}
+kindle_fonts::otf::repack_otf_for_fast_startup::{closure#0}
+<usize as core::iter::traits::accum::Sum>::sum::<core::iter::adapters::map::Map<core::slice::iter::Iter<kindle_fonts::otf::repack_otf_for_fast_startup::Table>, kindle_fonts::otf::repack_otf_for_fast_startup::{closure#1}>>
+<core::iter::adapters::map::Map<core::slice::iter::Iter<kindle_fonts::otf::repack_otf_for_fast_startup::Table>, kindle_fonts::otf::repack_otf_for_fast_startup::{closure#1}> as core::iter::traits::iterator::Iterator>::fold::<usize, <usize as core::iter::traits::accum::Sum>::sum<core::iter::adapters::map::Map<core::slice::iter::Iter<kindle_fonts::otf::repack_otf_for_fast_startup::Table>, kindle_fonts::otf::repack_otf_for_fast_startup::{closure#1}>>::{closure#0}>
+alloc::vec::from_elem::<u8>
+<alloc::vec::Vec<u8> as core::ops::index::IndexMut<core::ops::range::Range<usize>>>::index_mut
+<core::ops::range::Range<usize> as core::slice::index::SliceIndex<[u8]>>::index_mut
+kindle_fonts::otf::sfnt_table_checksum
+core::slice::sort::shared::smallsort::insertion_sort_shift_left::<([u8; 4], u32, u32, u32), <[([u8; 4], u32, u32, u32)]>::sort_by_key<[u8; 4], kindle_fonts::otf::repack_otf_for_fast_startup::{closure#2}>::{closure#0}>
+core::slice::sort::shared::smallsort::insert_tail::<([u8; 4], u32, u32, u32), <[([u8; 4], u32, u32, u32)]>::sort_by_key<[u8; 4], kindle_fonts::otf::repack_otf_for_fast_startup::{closure#2}>::{closure#0}>
+<[([u8; 4], u32, u32, u32)]>::sort_by_key::<[u8; 4], kindle_fonts::otf::repack_otf_for_fast_startup::{closure#2}>::{closure#0}
+<[u8; 4] as core::cmp::PartialOrd>::lt
+<alloc::vec::into_iter::IntoIter<([u8; 4], u32, u32, u32)> as core::ops::drop::Drop>::drop
+<<alloc::vec::into_iter::IntoIter<_, _> as core::ops::drop::Drop>::drop::DropGuard<([u8; 4], u32, u32, u32), alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<([u8; 4], u32, u32, u32)> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_fonts::otf::repack_otf_for_fast_startup::Table> as core::ops::drop::Drop>::drop
+<kindle_fonts::shared_store::SharedAssetStore>::ensure_shared_blob
+kindle_fonts::shared_store::validate_open_path
+<u8 as core::slice::cmp::SliceContains>::slice_contains
+kindle_fonts::shared_store::validate_segment
+<&str as core::cmp::PartialEq>::eq
+<core::str::pattern::TwoWaySearcher>::next::<core::str::pattern::MatchOnly>
+<core::iter::adapters::copied::Copied<core::slice::iter::Iter<u8>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::any::check<u8, kindle_fonts::shared_store::validate_segment::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>
+<str>::starts_with::<char>
+core::char::methods::encode_utf8_raw
+core::char::methods::encode_utf8_raw_unchecked
+<str>::ends_with::<char>
+<alloc::string::String as core::iter::traits::collect::FromIterator<char>>::from_iter::<core::iter::adapters::map::Map<core::str::iter::Chars, kindle_fonts::shared_store::sanitize_stem::{closure#0}>>
+<alloc::string::String as core::iter::traits::collect::Extend<char>>::extend::<core::iter::adapters::map::Map<core::str::iter::Chars, kindle_fonts::shared_store::sanitize_stem::{closure#0}>>
+<core::iter::adapters::map::Map<core::str::iter::Chars, kindle_fonts::shared_store::sanitize_stem::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<char, <alloc::string::String as core::iter::traits::collect::Extend<char>>::extend<core::iter::adapters::map::Map<core::str::iter::Chars, kindle_fonts::shared_store::sanitize_stem::{closure#0}>>::{closure#0}>::{closure#0}>
+core::str::validations::next_code_point::<core::slice::iter::Iter<u8>>
+<alloc::string::String>::push
+<core::iter::adapters::copied::Copied<core::slice::iter::Iter<u8>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::all::check<u8, kindle_fonts::shared_store::sanitize_stem::{closure#1}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>
+<core::iter::adapters::copied::Copied<core::slice::iter::Iter<u8>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::all::check<u8, kindle_fonts::shared_store::validate_extension::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<()>>
+kindle_fonts::shared_store::reject_symlinks_in_existing_path
+<alloc::vec::Vec<std::path::Component> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<std::path::Component, std::path::Components>>::from_iter
+<alloc::vec::Vec<std::path::Component>>::extend_desugared::<std::path::Components>
+std::fs::symlink_metadata::<&std::path::PathBuf>
+<alloc::vec::into_iter::IntoIter<std::path::Component> as core::ops::drop::Drop>::drop
+<<alloc::vec::into_iter::IntoIter<_, _> as core::ops::drop::Drop>::drop::DropGuard<std::path::Component, alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<std::path::Component> as core::ops::drop::Drop>::drop
+std::fs::symlink_metadata::<&std::path::Path>
+kindle_fonts::shared_store::content_hash64
+kindle_fonts::shared_store::format_hash16
+alloc::fmt::format
+<alloc::string::String as core::fmt::Display>::fmt
+<std::path::Path>::join::<&alloc::string::String>
+core::ptr::drop_glue::<alloc::borrow::Cow<[u8]>>
+core::ptr::drop_glue::<core::result::Result<kindle_fonts::shared_store::SharedAssetEntry, core::io::error::Error>>
+std::env::var_os::<&str>
+alloc::boxed::box_new_uninit
+<std::path::PathBuf as core::cmp::PartialEq>::eq
+<std::path::Components as core::cmp::PartialEq>::eq
+<alloc::vec::Vec<std::path::PathBuf>>::push
+<alloc::raw_vec::RawVec<std::path::PathBuf>>::grow_one
+aidoku_kindle::eink_ui::fonts::find_preferred_font
+std::fs::read_dir::<&std::path::PathBuf>
+<alloc::vec::Vec<std::path::PathBuf> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<std::path::PathBuf, core::iter::adapters::filter::Filter<core::iter::adapters::map::Map<core::iter::adapters::filter_map::FilterMap<std::fs::ReadDir, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#0}>, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#1}>, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#2}>>>::from_iter
+<core::iter::adapters::filter::Filter<core::iter::adapters::map::Map<core::iter::adapters::filter_map::FilterMap<std::fs::ReadDir, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#0}>, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#1}>, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#2}> as core::iter::traits::iterator::Iterator>::next
+<core::iter::adapters::map::Map<core::iter::adapters::filter_map::FilterMap<std::fs::ReadDir, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#0}>, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#1}> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::find::check<std::path::PathBuf, &mut aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#2}>::{closure#0}, core::ops::control_flow::ControlFlow<std::path::PathBuf>>
+core::ptr::drop_glue::<std::fs::DirEntry>
+core::ptr::drop_glue::<alloc::sync::Arc<std::sys::fs::unix::InnerReadDir>>
+core::ptr::drop_glue::<alloc::ffi::c_str::CString>
+core::ptr::drop_glue::<alloc::boxed::Box<[u8]>>
+<&mut aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#2} as core::ops::function::FnMut<(&std::path::PathBuf,)>>::call_mut
+<std::ffi::os_str::OsStr>::to_str
+<str>::starts_with::<&&str>
+<str>::ends_with::<&str>
+<alloc::vec::Vec<std::path::PathBuf>>::extend_desugared::<core::iter::adapters::filter::Filter<core::iter::adapters::map::Map<core::iter::adapters::filter_map::FilterMap<std::fs::ReadDir, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#0}>, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#1}>, aidoku_kindle::eink_ui::fonts::find_preferred_font::{closure#2}>>
+core::ptr::drop_glue::<core::ops::control_flow::ControlFlow<std::path::PathBuf>>
+core::ptr::drop_glue::<alloc::vec::Vec<std::path::PathBuf>>
+<alloc::vec::Vec<std::path::PathBuf> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<std::path::PathBuf> as core::ops::drop::Drop>::drop
+aidoku_kindle::eink_ui::fonts::load_mmap_skrifa_face
+<kindle_fonts::shared_store::MmapSharedAsset>::open
+<alloc::vec::Vec<std::path::Component>>::reserve
+<kindle_fonts::shared_store::MmapSharedAsset as core::ops::drop::Drop>::drop
+<kindle_eink_ui::font::skrifa_impl::SkrifaFace>::from_file::<&std::path::Path>
+<kindle_eink_ui::font::skrifa_impl::MmapFont>::open::<&std::path::Path>
+<std::fs::File>::open::<&std::path::Path>
+<kindle_eink_ui::font::skrifa_impl::SkrifaFace>::from_mmap
+<read_fonts::FontRef>::from_index
+<read_fonts::FileRef>::new
+<read_fonts::CollectionRef>::new
+<read_fonts::TTCHeader>::ttc_tag
+<read_fonts::font_data::FontData>::read_at::<font_types::tag::Tag>
+<font_types::tag::Tag as font_types::raw::Scalar>::read
+<font_types::tag::Tag as font_types::raw::Scalar>::from_raw
+<read_fonts::FontRef>::new
+<read_fonts::FontRef>::with_table_directory
+<read_fonts::TableDirectory>::sfnt_version
+<read_fonts::TableDirectory>::table_records
+<read_fonts::TableDirectory>::table_records_byte_range
+<read_fonts::TableDirectory>::num_tables
+<read_fonts::font_data::FontData>::read_array::<read_fonts::TableRecord>
+<read_fonts::TableRecord>::tag
+<[u8; 4] as core::cmp::Ord>::cmp
+<kindle_eink_ui::font::FontRegistry>::set_sans
+<alloc::sync::Arc<dyn kindle_eink_ui::font::FontFaceEngine>>::drop_slow
+<kindle_eink_ui::font::FontRegistry>::set_serif
+aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend::<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>
+<kindle_eink_ui::theme::ThemeMetrics>::for_profile_oriented
+core::ptr::drop_glue::<aidoku_kindle::eink_ui::state::Screen>
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::open
+<core::result::Result<(), core::io::error::Error> as anyhow::Context<(), core::io::error::Error>>::with_context::<alloc::string::String, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::open::{closure#0}>
+<aidoku_kindle::store::Store>::open::<&std::path::PathBuf>
+<std::path::Path>::new::<str>
+<&std::path::Path as core::cmp::PartialEq>::ne
+<std::path::Path as core::cmp::PartialEq>::eq
+<core::iter::adapters::rev::Rev<std::path::Components> as core::iter::traits::iterator::Iterator>::eq_by::<core::iter::adapters::rev::Rev<std::path::Components>, <core::iter::adapters::rev::Rev<std::path::Components> as core::iter::traits::iterator::Iterator>::eq<core::iter::adapters::rev::Rev<std::path::Components>>::{closure#0}>
+<core::iter::adapters::rev::Rev<std::path::Components> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<std::path::Component, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(), core::cmp::Ordering>>, core::iter::traits::iterator::iter_compare::compare<core::iter::adapters::rev::Rev<std::path::Components>, std::path::Component, (), core::iter::traits::iterator::Iterator::eq_by::compare<std::path::Component, std::path::Component, <core::iter::adapters::rev::Rev<std::path::Components> as core::iter::traits::iterator::Iterator>::eq<core::iter::adapters::rev::Rev<std::path::Components>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<(), core::cmp::Ordering>>>
+<&std::ffi::os_str::OsStr as core::cmp::PartialEq>::eq
+<std::path::Path>::exists
+std::fs::metadata::<&std::path::Path>
+core::ptr::drop_glue::<core::result::Result<std::fs::Metadata, core::io::error::Error>>
+rusqlite::path_to_cstring
+<rusqlite::inner_connection::InnerConnection>::open_with_flags
+<rusqlite::cache::StatementCache>::with_capacity
+foldhash::seed::gen_per_hasher_seed
+foldhash::seed::global::generate_global_seed
+foldhash::seed::global::generate_global_seed::{closure#0}
+<foldhash::seed::SharedSeed>::from_u64
+<hashbrown::table::HashTable<core::ptr::non_null::NonNull<hashlink::linked_hash_map::Node<alloc::sync::Arc<str>, rusqlite::raw_statement::RawStatement>>>>::new
+<core::result::Result<rusqlite::Connection, rusqlite::error::Error> as anyhow::Context<rusqlite::Connection, rusqlite::error::Error>>::context::<&str>
+aidoku_kindle::reader_timing::mark
+<rusqlite::Connection>::busy_timeout
+<core::cell::RefCell<rusqlite::inner_connection::InnerConnection>>::borrow_mut
+<rusqlite::inner_connection::InnerConnection>::decode_result
+rusqlite::error::decode_result_raw
+<rusqlite::Connection>::pragma_query_value::<alloc::string::String, <aidoku_kindle::store::Store>::open<&std::path::PathBuf>::{closure#1}>
+<rusqlite::pragma::Sql>::new
+<rusqlite::pragma::Sql>::push_pragma
+<rusqlite::pragma::Sql>::push_keyword
+rusqlite::pragma::is_identifier
+<alloc::vec::Vec<u8>>::append_elements
+<rusqlite::pragma::Sql as core::ops::deref::Deref>::deref
+<rusqlite::Connection>::prepare
+<rusqlite::inner_connection::InnerConnection>::prepare
+<rusqlite::statement::Statement>::query_row::<alloc::string::String, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0], <aidoku_kindle::store::Store>::open<&std::path::PathBuf>::{closure#1}>
+<rusqlite::statement::Statement>::query::<[&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>
+<[&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0] as rusqlite::params::Params>::__bind_in
+<rusqlite::raw_statement::RawStatement>::bind_parameter_count
+<rusqlite::row::Rows>::get_expected_row
+<rusqlite::row::Rows>::next
+<rusqlite::raw_statement::RawStatement>::step
+<rusqlite::row::Row>::get::<usize, alloc::string::String>
+<rusqlite::raw_statement::RawStatement>::column_count
+<rusqlite::statement::Statement>::value_ref
+core::ptr::drop_glue::<rusqlite::row::Rows>
+<rusqlite::row::Rows>::reset
+<rusqlite::raw_statement::RawStatement>::reset
+core::ptr::drop_glue::<core::result::Result<(), rusqlite::error::Error>>
+core::ptr::drop_glue::<rusqlite::statement::Statement>
+core::ptr::swap_nonoverlapping_bytes::swap_nonoverlapping_chunks::<4>
+core::ptr::drop_glue::<rusqlite::raw_statement::RawStatement>
+<rusqlite::raw_statement::RawStatement as core::ops::drop::Drop>::drop
+<rusqlite::raw_statement::RawStatement>::finalize_
+<alloc::collections::btree::map::BTreeMap<rusqlite::util::small_cstr::SmallCString, usize> as core::ops::drop::Drop>::drop
+<alloc::collections::btree::map::IntoIter<rusqlite::util::small_cstr::SmallCString, usize> as core::ops::drop::Drop>::drop
+<alloc::collections::btree::map::IntoIter<rusqlite::util::small_cstr::SmallCString, usize>>::dying_next
+<alloc::collections::btree::navigate::LazyLeafRange<alloc::collections::btree::node::marker::Dying, rusqlite::util::small_cstr::SmallCString, usize>>::take_front
+<rusqlite::Connection>::decode_result
+<core::cell::RefCell<rusqlite::inner_connection::InnerConnection>>::borrow
+<kindle_hw::sqlite_pragma::SqliteOpenPolicy>::pragma_batch_sql_for_current_journal_mode
+<&str as core::fmt::Display>::fmt
+<str>::trim_matches::<<char>::is_whitespace>
+<rusqlite::Connection>::execute_batch
+aidoku_kindle::store::schema_already_initialized
+<rusqlite::Connection>::pragma_query_value::<i64, aidoku_kindle::store::schema_already_initialized::{closure#0}>
+<rusqlite::statement::Statement>::query_row::<i64, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0], aidoku_kindle::store::schema_already_initialized::{closure#0}>
+<rusqlite::row::Row>::get::<usize, i64>
+aidoku_kindle::store::page_queries::ensure_page_counters
+aidoku_kindle::store::page_queries::counters_ready
+<rusqlite::statement::Statement>::query_row::<bool, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0], aidoku_kindle::store::page_queries::counters_ready::{closure#0}>
+<rusqlite::row::Row>::get::<usize, bool>
+<rusqlite::transaction::Transaction>::new_unchecked
+<core::result::Result<(), rusqlite::error::Error> as anyhow::Context<(), rusqlite::error::Error>>::context::<&str>
+<rusqlite::transaction::Transaction>::commit
+<rusqlite::transaction::Transaction>::commit_
+core::ptr::drop_glue::<rusqlite::transaction::Transaction>
+<rusqlite::Connection>::is_autocommit
+aidoku_kindle::store::categories::ensure_categories
+<core::result::Result<bool, core::io::error::Error>>::unwrap_or
+<aidoku_kindle::store::Store>::recover_downloads
+<rusqlite::statement::Statement>::query_row::<bool, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0], <aidoku_kindle::store::Store>::recover_downloads::{closure#0}>
+aidoku_kindle::demo::seed
+aidoku_kindle::demo::prepare_assets
+aidoku_kindle::demo::artwork_directory
+<core::result::Result<(), core::io::error::Error> as anyhow::Context<(), core::io::error::Error>>::context::<&str>
+<std::path::Path>::join::<alloc::string::String>
+aidoku_kindle::demo::write_asset
+std::fs::write::<&std::path::Path, &[u8]>
+<core::result::Result<(), core::io::error::Error> as anyhow::Context<(), core::io::error::Error>>::with_context::<alloc::string::String, aidoku_kindle::demo::write_asset::{closure#0}>
+std::fs::read::<&std::path::Path>
+<core::io::error::Error>::kind
+core::ptr::drop_glue::<core::io::error::Error>
+<std::path::Path>::with_extension::<&str>
+std::fs::write::<&std::path::PathBuf, &[u8]>
+std::fs::rename::<&std::path::PathBuf, &std::path::Path>
+<aidoku_kindle::store::Store>::with_write_transaction::<(), aidoku_kindle::demo::seed_scenario::{closure#0}>
+<aidoku_kindle::store::Store>::begin_immediate
+aidoku_kindle::demo::fixture
+<std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<aidoku_kindle::demo::Fixture>>::initialize<<std::sync::once_lock::OnceLock<aidoku_kindle::demo::Fixture>>::get_or_init<aidoku_kindle::demo::fixture::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
+serde_json::de::from_str::<aidoku_kindle::demo::Fixture>
+serde_json::de::from_trait::<serde_json::read::StrRead, aidoku_kindle::demo::Fixture>
+<aidoku_kindle::demo::Fixture as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::demo::Fixture as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_whitespace
+<serde_json::read::SliceRead as serde_json::read::Read>::peek
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::demo::Fixture as serde_core::de::Deserialize>::deserialize::__Field>>
+<serde_json::de::MapAccess<_> as serde_core::de::MapAccess>::next_key_seed::has_next_key::<serde_json::read::StrRead>
+<serde_json::read::StrRead as serde_json::read::Read>::parse_str
+<serde_json::read::SliceRead>::skip_to_escape
+<<aidoku_kindle::demo::Fixture as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<serde_core::de::ignored_any::IgnoredAny>>
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_object_colon
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::ignore_value
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::ignore_integer
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<alloc::string::String>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_str::<serde_core::de::impls::StringVisitor>
+core::ptr::drop_glue::<core::option::Option<alloc::string::String>>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<alloc::vec::Vec<aidoku_kindle::demo::DemoBook>>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::demo::DemoBook>>
+<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::demo::DemoBook> as serde_core::de::Visitor>::visit_seq::<serde_json::de::SeqAccess<serde_json::read::StrRead>>
+<serde_json::de::SeqAccess<serde_json::read::StrRead> as serde_core::de::SeqAccess>::next_element_seed::<core::marker::PhantomData<aidoku_kindle::demo::DemoBook>>
+<serde_json::de::SeqAccess<_> as serde_core::de::SeqAccess>::next_element_seed::has_next_element::<serde_json::read::StrRead>
+<aidoku_kindle::demo::DemoBook as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::demo::DemoBook as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::demo::DemoBook as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::demo::DemoBook as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<alloc::vec::Vec<alloc::string::String>>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<alloc::string::String>>
+<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<alloc::string::String> as serde_core::de::Visitor>::visit_seq::<serde_json::de::SeqAccess<serde_json::read::StrRead>>
+<alloc::vec::Vec<alloc::string::String>>::with_capacity
+<serde_json::de::SeqAccess<serde_json::read::StrRead> as serde_core::de::SeqAccess>::next_element_seed::<core::marker::PhantomData<alloc::string::String>>
+<alloc::vec::Vec<alloc::string::String>>::push
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::end_seq
+core::ptr::drop_glue::<core::option::Option<alloc::vec::Vec<alloc::string::String>>>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<u32>>
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::deserialize_number::<<u32 as serde_core::de::Deserialize>::deserialize::PrimitiveVisitor>
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_integer
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_number
+<serde_json::de::ParserNumber>::visit::<<u32 as serde_core::de::Deserialize>::deserialize::PrimitiveVisitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<usize>>
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::deserialize_number::<<usize as serde_core::de::Deserialize>::deserialize::PrimitiveVisitor>
+<serde_json::de::ParserNumber>::visit::<<usize as serde_core::de::Deserialize>::deserialize::PrimitiveVisitor>
+<serde_json::read::StrRead as serde_json::read::Read>::ignore_str
+<serde_json::read::SliceRead as serde_json::read::Read>::ignore_str
+core::ptr::drop_glue::<alloc::vec::Vec<alloc::string::String>>
+<alloc::vec::Vec<alloc::string::String> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<alloc::string::String> as core::ops::drop::Drop>::drop
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::end_map
+<alloc::vec::Vec<aidoku_kindle::demo::DemoBook>>::push
+<alloc::raw_vec::RawVec<aidoku_kindle::demo::DemoBook>>::grow_one
+<alloc::raw_vec::RawVecInner>::grow_amortized
+core::ptr::drop_glue::<core::option::Option<alloc::vec::Vec<aidoku_kindle::demo::DemoBook>>>
+<alloc::vec::Vec<u8>>::extend_trusted::<core::option::IntoIter<u8>>
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_ident
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<bool>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_bool::<serde_core::de::impls::BoolVisitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<alloc::vec::Vec<aidoku_kindle::demo::DemoHistory>>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::demo::DemoHistory>>
+<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::demo::DemoHistory> as serde_core::de::Visitor>::visit_seq::<serde_json::de::SeqAccess<serde_json::read::StrRead>>
+<serde_json::de::SeqAccess<serde_json::read::StrRead> as serde_core::de::SeqAccess>::next_element_seed::<core::marker::PhantomData<aidoku_kindle::demo::DemoHistory>>
+<aidoku_kindle::demo::DemoHistory as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::demo::DemoHistory as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::demo::DemoHistory as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::demo::DemoHistory as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<alloc::raw_vec::RawVec<aidoku_kindle::demo::DemoHistory>>::grow_one
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<aidoku_kindle::demo::ContinueReading>>
+<aidoku_kindle::demo::ContinueReading as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::demo::ContinueReading as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::demo::ContinueReading as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::demo::ContinueReading as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<alloc::vec::Vec<aidoku_kindle::demo::SearchFixtureGroup>>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::demo::SearchFixtureGroup>>
+<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::demo::SearchFixtureGroup> as serde_core::de::Visitor>::visit_seq::<serde_json::de::SeqAccess<serde_json::read::StrRead>>
+<serde_json::de::SeqAccess<serde_json::read::StrRead> as serde_core::de::SeqAccess>::next_element_seed::<core::marker::PhantomData<aidoku_kindle::demo::SearchFixtureGroup>>
+<aidoku_kindle::demo::SearchFixtureGroup as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::demo::SearchFixtureGroup as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::demo::SearchFixtureGroup as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::demo::SearchFixtureGroup as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<core::option::Option<alloc::string::String>>>
+<core::option::Option<alloc::string::String> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+core::ptr::drop_glue::<core::option::Option<core::option::Option<alloc::string::String>>>
+<alloc::raw_vec::RawVec<aidoku_kindle::demo::SearchFixtureGroup>>::grow_one
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<alloc::vec::Vec<aidoku_kindle::demo::DemoUpdate>>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::demo::DemoUpdate>>
+<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::demo::DemoUpdate> as serde_core::de::Visitor>::visit_seq::<serde_json::de::SeqAccess<serde_json::read::StrRead>>
+<serde_json::de::SeqAccess<serde_json::read::StrRead> as serde_core::de::SeqAccess>::next_element_seed::<core::marker::PhantomData<aidoku_kindle::demo::DemoUpdate>>
+<aidoku_kindle::demo::DemoUpdate as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::demo::DemoUpdate as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::demo::DemoUpdate as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::demo::DemoUpdate as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<alloc::raw_vec::RawVec<aidoku_kindle::demo::DemoUpdate>>::grow_one
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::end
+<alloc::vec::Vec<aidoku_kindle::domain::Book>>::with_capacity
+aidoku_kindle::demo::book_from_row
+aidoku_kindle::domain::compound_id
+<alloc::vec::Vec<alloc::string::String> as core::clone::Clone>::clone
+aidoku_kindle::demo::cover_path
+<alloc::vec::Vec<u8> as core::cmp::PartialEq>::eq
+<u8 as core::slice::cmp::SlicePartialEq<u8>>::equal_same_length
+<alloc::borrow::Cow<str>>::into_owned
+aidoku_kindle::demo::fixture_timestamp
+<chrono::datetime::DateTime<chrono::offset::fixed::FixedOffset>>::parse_from_rfc3339
+<core::option::Option<&u8> as core::cmp::PartialEq>::ne
+<core::option::Option<&u8> as core::cmp::PartialEq>::eq
+<chrono::naive::date::NaiveDate>::from_ymd_opt
+<chrono::naive::internals::YearFlags>::from_year
+<chrono::naive::internals::YearFlags>::from_year_mod_400
+<chrono::naive::date::NaiveDate>::from_mdf
+<str as core::ops::index::Index<core::ops::range::RangeFrom<usize>>>::index
+<core::ops::range::RangeFrom<usize> as core::slice::index::SliceIndex<str>>::get
+<chrono::naive::time::NaiveTime>::from_hms_nano_opt
+chrono::format::scan::timezone_offset::<chrono::format::parse::parse_rfc3339::{closure#0}>
+<core::str::iter::Chars as core::iter::traits::iterator::Iterator>::next
+chrono::format::scan::timezone_offset::digits
+chrono::format::scan::char
+<chrono::naive::datetime::NaiveDateTime>::and_local_timezone::<chrono::offset::fixed::FixedOffset>
+<chrono::offset::fixed::FixedOffset as chrono::offset::TimeZone>::from_local_datetime
+<chrono::offset::LocalResult<chrono::offset::fixed::FixedOffset>>::and_then::<chrono::datetime::DateTime<chrono::offset::fixed::FixedOffset>, <chrono::offset::fixed::FixedOffset as chrono::offset::TimeZone>::from_local_datetime::{closure#0}>
+<chrono::offset::fixed::FixedOffset as chrono::offset::TimeZone>::from_local_datetime::{closure#0}
+<chrono::naive::datetime::NaiveDateTime>::checked_sub_offset
+<chrono::naive::time::NaiveTime>::overflowing_sub_offset
+<chrono::datetime::DateTime<chrono::offset::fixed::FixedOffset>>::timestamp
+<chrono::naive::date::NaiveDate>::num_days_from_ce
+<aidoku_kindle::store::Store>::upsert_book
+<aidoku_kindle::domain::Book as core::clone::Clone>::clone
+<aidoku_kindle::store::Store>::book
+<rusqlite::statement::Statement>::query_row::<alloc::string::String, [&str; 1], aidoku_kindle::store::query_document<aidoku_kindle::domain::Book, [&str; 1]>::{closure#0}>
+<rusqlite::statement::Statement>::query::<[&str; 1]>
+<[&str; 1] as rusqlite::params::Params>::__bind_in
+<rusqlite::statement::Statement>::bind_parameter::<&&str>
+rusqlite::str_for_sqlite
+core::ptr::drop_glue::<rusqlite::types::to_sql::ToSqlOutput>
+<core::result::Result<alloc::string::String, rusqlite::error::Error> as rusqlite::OptionalExtension<alloc::string::String>>::optional
+core::ptr::drop_glue::<rusqlite::error::Error>
+aidoku_kindle::store::write_book
+<aidoku_kindle::domain::Book as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_map
+<alloc::vec::Vec<u8>>::extend_from_slice
+<alloc::vec::Vec<u8> as alloc::vec::spec_extend::SpecExtend<&u8, core::slice::iter::Iter<u8>>>::spec_extend
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, alloc::string::String>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_key::<str>
+<serde_json::ser::CompactFormatter as serde_json::ser::Formatter>::begin_object_key::<&mut alloc::vec::Vec<u8>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_str
+serde_json::ser::format_escaped_str::<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter>
+<&mut alloc::vec::Vec<u8> as core::io::write::Write>::write_all
+serde_json::ser::format_escaped_str_contents::<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter>
+<[u8]>::split_at
+<serde_json::ser::CompactFormatter as serde_json::ser::Formatter>::begin_object_value::<&mut alloc::vec::Vec<u8>>
+<alloc::string::String as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, alloc::vec::Vec<alloc::string::String>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::collect_seq::<&alloc::vec::Vec<alloc::string::String>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_seq
+<serde_json::ser::CompactFormatter as serde_json::ser::Formatter>::begin_array_value::<&mut alloc::vec::Vec<u8>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeSeq>::end
+<serde_json::ser::CompactFormatter as serde_json::ser::Formatter>::end_array::<&mut alloc::vec::Vec<u8>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, u32>
+<itoa::Buffer>::format::<u32>
+<u32 as itoa::Unsigned>::fmt
+<core::result::Result<u32, core::num::error::TryFromIntError>>::expect
+itoa::slice_buffer_to_str
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, bool>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_bool
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, i64>
+<i64 as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_i64
+<itoa::Buffer>::format::<i64>
+<u64 as itoa::Unsigned>::fmt
+<core::result::Result<u64, core::num::error::TryFromIntError>>::expect
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::end
+<serde_json::ser::CompactFormatter as serde_json::ser::Formatter>::end_object::<&mut alloc::vec::Vec<u8>>
+<rusqlite::Connection>::execute::<&[&dyn rusqlite::types::to_sql::ToSql]>
+<&[&dyn rusqlite::types::to_sql::ToSql] as rusqlite::params::Params>::__bind_in
+<rusqlite::statement::Statement>::bind_parameter::<&&dyn rusqlite::types::to_sql::ToSql>
+<alloc::string::String as rusqlite::types::to_sql::ToSql>::to_sql
+<bool as rusqlite::types::to_sql::ToSql>::to_sql
+<i64 as rusqlite::types::to_sql::ToSql>::to_sql
+<rusqlite::statement::Statement>::execute_with_bound_parameters
+<aidoku_kindle::store::WriteTx>::commit
+<aidoku_kindle::store::SavepointGuard as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<aidoku_kindle::domain::Book>
+<alloc::vec::Vec<aidoku_kindle::domain::Book>>::push
+aidoku_kindle::demo::sources
+aidoku_kindle::demo::chapter_fixture
+<std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<aidoku_kindle::demo::ChapterFixture>>::initialize<<std::sync::once_lock::OnceLock<aidoku_kindle::demo::ChapterFixture>>::get_or_init<aidoku_kindle::demo::chapter_fixture::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
+serde_json::de::from_str::<aidoku_kindle::demo::ChapterFixture>
+serde_json::de::from_trait::<serde_json::read::StrRead, aidoku_kindle::demo::ChapterFixture>
+<aidoku_kindle::demo::ChapterFixture as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::demo::ChapterFixture as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::demo::ChapterFixture as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::demo::ChapterFixture as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<alloc::vec::Vec<aidoku_kindle::domain::SourceConfig>>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_seq::<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::domain::SourceConfig>>
+<<alloc::vec::Vec<_> as serde_core::de::Deserialize>::deserialize::VecVisitor<aidoku_kindle::domain::SourceConfig> as serde_core::de::Visitor>::visit_seq::<serde_json::de::SeqAccess<serde_json::read::StrRead>>
+<serde_json::de::SeqAccess<serde_json::read::StrRead> as serde_core::de::SeqAccess>::next_element_seed::<core::marker::PhantomData<aidoku_kindle::domain::SourceConfig>>
+<aidoku_kindle::domain::SourceConfig as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::domain::SourceConfig as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::domain::SourceConfig as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::domain::SourceConfig as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_map::<<alloc::collections::btree::map::BTreeMap<_, _> as serde_core::de::Deserialize>::deserialize::MapVisitor<alloc::string::String, serde_json::value::Value>>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_entry::<alloc::string::String, serde_json::value::Value>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<alloc::string::String>>
+<alloc::string::String as serde_core::de::Deserialize>::deserialize::<serde_json::de::MapKey<serde_json::read::StrRead>>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<serde_json::value::Value>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_any::<<serde_json::value::Value as serde_core::de::Deserialize>::deserialize::ValueVisitor>
+<alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>>::insert
+<alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>>::entry
+<alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, serde_json::value::Value>>::insert_entry
+<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Owned, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::Leaf>>::new_leaf::<alloc::alloc::Global>
+<alloc::boxed::Box<alloc::collections::btree::node::LeafNode<alloc::string::String, serde_json::value::Value>>>::new_uninit_in
+<alloc::boxed::Box<alloc::collections::btree::node::LeafNode<alloc::string::String, serde_json::value::Value>>>::try_new_uninit_in
+<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::Leaf>>::push_with_handle
+core::ptr::drop_glue::<core::option::Option<serde_json::value::Value>>
+<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::LeafOrInternal>>::search_tree::<alloc::string::String>
+<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::LeafOrInternal>>::find_key_index::<alloc::string::String>
+<alloc::vec::Vec<u8> as core::cmp::Ord>::cmp
+<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::insert_recursing::<alloc::alloc::Global, <alloc::collections::btree::map::entry::VacantEntry<alloc::string::String, serde_json::value::Value>>::insert_entry::{closure#0}>
+<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::insert::<alloc::alloc::Global>
+<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::insert_fit
+alloc::collections::btree::node::slice_insert::<alloc::string::String>
+alloc::collections::btree::node::slice_insert::<serde_json::value::Value>
+core::ptr::drop_glue::<core::option::Option<alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>>>
+<alloc::raw_vec::RawVec<aidoku_kindle::domain::SourceConfig>>::grow_one
+<<serde_json::value::Value as serde_core::de::Deserialize>::deserialize::ValueVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<alloc::vec::Vec<aidoku_kindle::domain::SourceConfig> as core::clone::Clone>::clone
+<aidoku_kindle::domain::SourceConfig as core::clone::Clone>::clone
+<alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value> as core::clone::Clone>::clone
+<alloc::collections::btree::map::BTreeMap<_, _, _> as core::clone::Clone>::clone::clone_subtree::<alloc::string::String, serde_json::value::Value, alloc::alloc::Global>
+<serde_json::value::Value as core::clone::Clone>::clone
+<aidoku_kindle::store::Store>::save_source
+<aidoku_kindle::domain::SourceConfig as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::collect_map::<&alloc::string::String, &serde_json::value::Value, &alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>>
+<alloc::collections::btree::map::Iter<alloc::string::String, serde_json::value::Value> as core::iter::traits::iterator::Iterator>::next
+<alloc::collections::btree::navigate::LazyLeafRange<alloc::collections::btree::node::marker::Immut, alloc::string::String, serde_json::value::Value>>::init_front
+<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::next_kv
+<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Immut, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::LeafOrInternal>, alloc::collections::btree::node::marker::KV>>::next_leaf_edge
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<&alloc::string::String, &serde_json::value::Value>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_key::<&alloc::string::String>
+<alloc::string::String as serde_core::ser::Serialize>::serialize::<serde_json::ser::MapKeySerializer<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter>>
+<serde_json::value::Value as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+core::ptr::drop_glue::<aidoku_kindle::domain::SourceConfig>
+<alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value> as core::ops::drop::Drop>::drop
+<alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value> as core::ops::drop::Drop>::drop
+<alloc::collections::btree::map::IntoIter<alloc::string::String, serde_json::value::Value>>::dying_next
+<alloc::collections::btree::navigate::LazyLeafRange<alloc::collections::btree::node::marker::Dying, alloc::string::String, serde_json::value::Value>>::init_front
+<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Dying, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::deallocating_next::<alloc::alloc::Global>
+<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Dying, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::LeafOrInternal>, alloc::collections::btree::node::marker::KV>>::next_leaf_edge
+core::ptr::drop_glue::<serde_json::value::Value>
+<alloc::collections::btree::navigate::LazyLeafRange<alloc::collections::btree::node::marker::Dying, alloc::string::String, serde_json::value::Value>>::take_front
+<alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Dying, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::Leaf>, alloc::collections::btree::node::marker::Edge>>::deallocating_end::<alloc::alloc::Global>
+<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Dying, alloc::string::String, serde_json::value::Value, alloc::collections::btree::node::marker::LeafOrInternal>>::deallocate_and_ascend::<alloc::alloc::Global>
+<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::SourceConfig> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<[aidoku_kindle::domain::SourceConfig]>
+<<alloc::vec::into_iter::IntoIter<_, _> as core::ops::drop::Drop>::drop::DropGuard<aidoku_kindle::domain::SourceConfig, alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<aidoku_kindle::domain::SourceConfig> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<aidoku_kindle::domain::Chapter> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<aidoku_kindle::domain::Chapter, core::iter::adapters::map::Map<core::ops::range::RangeInclusive<u32>, aidoku_kindle::demo::seed_primary_chapters::{closure#0}>>>::from_iter
+<core::iter::adapters::map::Map<core::ops::range::RangeInclusive<u32>, aidoku_kindle::demo::seed_primary_chapters::{closure#0}> as core::iter::traits::iterator::Iterator>::size_hint
+<alloc::vec::Vec<aidoku_kindle::domain::Chapter>>::extend_trusted::<core::iter::adapters::map::Map<core::ops::range::RangeInclusive<u32>, aidoku_kindle::demo::seed_primary_chapters::{closure#0}>>
+<alloc::vec::Vec<aidoku_kindle::domain::Chapter>>::reserve
+<core::iter::adapters::map::Map<core::ops::range::RangeInclusive<u32>, aidoku_kindle::demo::seed_primary_chapters::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<aidoku_kindle::domain::Chapter, <alloc::vec::Vec<aidoku_kindle::domain::Chapter>>::extend_trusted<core::iter::adapters::map::Map<core::ops::range::RangeInclusive<u32>, aidoku_kindle::demo::seed_primary_chapters::{closure#0}>>::{closure#0}>::{closure#0}>
+<core::ops::try_trait::NeverShortCircuit<()>>::wrap_mut_2::<(), u32, core::iter::adapters::map::map_fold<u32, aidoku_kindle::domain::Chapter, (), aidoku_kindle::demo::seed_primary_chapters::{closure#0}, core::iter::traits::iterator::Iterator::for_each::call<aidoku_kindle::domain::Chapter, <alloc::vec::Vec<aidoku_kindle::domain::Chapter>>::extend_trusted<core::iter::adapters::map::Map<core::ops::range::RangeInclusive<u32>, aidoku_kindle::demo::seed_primary_chapters::{closure#0}>>::{closure#0}>::{closure#0}>::{closure#0}>::{closure#0}
+<alloc::vec::Vec<alloc::string::String> as core::ops::index::Index<usize>>::index
+aidoku_kindle::demo::make_chapter
+<core::option::Option<chrono::naive::date::NaiveDate>>::expect
+chrono::expect::<chrono::time_delta::TimeDelta>
+<chrono::naive::date::NaiveDate>::checked_sub_signed
+<chrono::naive::date::NaiveDate>::add_days
+chrono::naive::date::div_mod_floor
+chrono::naive::date::cycle_to_yo
+<chrono::naive::date::NaiveDate>::from_ordinal_and_flags
+<chrono::format::formatting::DelayedFormat<chrono::format::strftime::StrftimeItems> as alloc::string::ToString>::to_string
+<chrono::format::formatting::DelayedFormat<chrono::format::strftime::StrftimeItems> as core::fmt::Display>::fmt
+<chrono::format::formatting::DelayedFormat<chrono::format::strftime::StrftimeItems>>::write_to::<alloc::string::String>
+<chrono::format::strftime::StrftimeItems as core::iter::traits::iterator::Iterator>::next
+<chrono::format::formatting::DelayedFormat<chrono::format::strftime::StrftimeItems>>::format_numeric::<alloc::string::String>
+<chrono::format::formatting::DelayedFormat<_>>::format_numeric::write_year::<alloc::string::String>
+<core::ops::range::RangeInclusive<i32> as core::ops::range::RangeBounds<i32>>::contains::<i32>
+chrono::format::formatting::write_hundreds::<alloc::string::String>
+<alloc::string::String as core::fmt::Write>::write_char
+core::ptr::drop_glue::<chrono::format::Item>
+<char>::is_whitespace
+<core::str::iter::CharIndices as core::iter::traits::iterator::Iterator>::next
+<str as core::ops::index::Index<core::ops::range::RangeTo<usize>>>::index
+<chrono::naive::date::NaiveDate>::month
+<chrono::naive::date::NaiveDate>::mdf
+<chrono::format::formatting::DelayedFormat<_>>::format_numeric::write_two::<alloc::string::String>
+<chrono::naive::date::NaiveDate as chrono::traits::Datelike>::day
+<alloc::string::String as core::fmt::Write>::write_str
+<core::result::Result<(), core::fmt::Error>>::expect
+core::ptr::drop_glue::<chrono::format::formatting::DelayedFormat<chrono::format::strftime::StrftimeItems>>
+<aidoku_kindle::store::Store>::save_chapters
+aidoku_kindle::store::decode::<aidoku_kindle::domain::Book>
+serde_json::de::from_str::<aidoku_kindle::domain::Book>
+serde_json::de::from_trait::<serde_json::read::StrRead, aidoku_kindle::domain::Book>
+<aidoku_kindle::domain::Book as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::domain::Book as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::domain::Book as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::domain::Book as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<i64>>
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::deserialize_number::<<i64 as serde_core::de::Deserialize>::deserialize::PrimitiveVisitor>
+<serde_json::de::ParserNumber>::visit::<<i64 as serde_core::de::Deserialize>::deserialize::PrimitiveVisitor>
+<core::result::Result<aidoku_kindle::domain::Book, serde_json::error::Error> as anyhow::Context<aidoku_kindle::domain::Book, serde_json::error::Error>>::context::<&str>
+<core::option::Option<aidoku_kindle::domain::Book> as anyhow::Context<aidoku_kindle::domain::Book, core::convert::Infallible>>::context::<&str>
+<alloc::string::String as core::cmp::PartialEq<&str>>::eq
+<rusqlite::statement::Statement>::query_row::<alloc::string::String, [&alloc::string::String; 1], aidoku_kindle::store::query_document<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>
+<rusqlite::statement::Statement>::query::<[&alloc::string::String; 1]>
+<[&alloc::string::String; 1] as rusqlite::params::Params>::__bind_in
+<rusqlite::statement::Statement>::bind_parameter::<&&alloc::string::String>
+<core::option::Option<alloc::string::String>>::map::<core::result::Result<aidoku_kindle::domain::Chapter, anyhow::Error>, aidoku_kindle::store::decode<aidoku_kindle::domain::Chapter>>
+<core::option::Option<core::result::Result<aidoku_kindle::domain::Chapter, anyhow::Error>>>::transpose
+aidoku_kindle::store::write_chapter
+<aidoku_kindle::domain::Chapter as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, f64>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::serialize_f64
+<zmij::Buffer>::format_finite::<f64>
+<f64 as zmij::private::Sealed>::write_to_zmij_buffer
+zmij::to_decimal::<f64, u64>
+<zmij::Pow10SignificandTable>::get_unchecked
+zmij::umul192_hi128
+zmij::to_bcd8
+<core::ops::range::RangeInclusive<i32>>::contains::<i32>
+<f64 as rusqlite::types::to_sql::ToSql>::to_sql
+core::ptr::drop_glue::<aidoku_kindle::domain::Chapter>
+<rusqlite::statement::Statement>::query_row::<u32, [&str; 1], <aidoku_kindle::store::Store>::save_chapters::{closure#0}>
+<rusqlite::row::Row>::get::<usize, u32>
+aidoku_kindle::store::refresh_book_unread
+<rusqlite::statement::Statement>::query_map::<alloc::string::String, [&alloc::string::String; 1], aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>
+core::iter::adapters::try_process::<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#1}>, aidoku_kindle::domain::Chapter, core::result::Result<core::convert::Infallible, anyhow::Error>, <core::result::Result<alloc::vec::Vec<aidoku_kindle::domain::Chapter>, anyhow::Error> as core::iter::traits::collect::FromIterator<core::result::Result<aidoku_kindle::domain::Chapter, anyhow::Error>>>::from_iter<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#1}>>::{closure#0}, alloc::vec::Vec<aidoku_kindle::domain::Chapter>>
+<alloc::vec::Vec<aidoku_kindle::domain::Chapter> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<aidoku_kindle::domain::Chapter, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::next
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::Chapter, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>>
+<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#1}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::Chapter, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>>>
+<&mut aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0} as core::ops::function::FnOnce<(&rusqlite::row::Row,)>>::call_once
+aidoku_kindle::store::decode::<aidoku_kindle::domain::Chapter>
+serde_json::de::from_str::<aidoku_kindle::domain::Chapter>
+serde_json::de::from_trait::<serde_json::read::StrRead, aidoku_kindle::domain::Chapter>
+<aidoku_kindle::domain::Chapter as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::domain::Chapter as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::domain::Chapter as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::domain::Chapter as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<f64>>
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::deserialize_number::<<f64 as serde_core::de::Deserialize>::deserialize::PrimitiveVisitor>
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::parse_decimal
+<serde_json::de::Deserializer<serde_json::read::StrRead>>::f64_from_parts
+<core::result::Result<aidoku_kindle::domain::Chapter, serde_json::error::Error> as anyhow::Context<aidoku_kindle::domain::Chapter, serde_json::error::Error>>::context::<&str>
+<alloc::vec::Vec<aidoku_kindle::domain::Chapter>>::extend_desugared::<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&alloc::string::String; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>
+core::ptr::drop_glue::<core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>>
+core::ptr::drop_glue::<alloc::vec::Vec<aidoku_kindle::domain::Chapter>>
+<alloc::vec::Vec<aidoku_kindle::domain::Chapter> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<aidoku_kindle::domain::Chapter> as core::ops::drop::Drop>::drop
+aidoku_kindle::demo::pages
+<alloc::vec::Vec<aidoku_kindle::domain::Page> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<aidoku_kindle::domain::Page, core::iter::adapters::map::Map<core::ops::range::Range<u32>, aidoku_kindle::demo::pages::{closure#0}>>>::from_iter
+<alloc::vec::Vec<aidoku_kindle::domain::Page>>::extend_trusted::<core::iter::adapters::map::Map<core::ops::range::Range<u32>, aidoku_kindle::demo::pages::{closure#0}>>
+<alloc::vec::Vec<aidoku_kindle::domain::Page>>::reserve
+<core::iter::adapters::map::Map<core::ops::range::Range<u32>, aidoku_kindle::demo::pages::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<aidoku_kindle::domain::Page, <alloc::vec::Vec<aidoku_kindle::domain::Page>>::extend_trusted<core::iter::adapters::map::Map<core::ops::range::Range<u32>, aidoku_kindle::demo::pages::{closure#0}>>::{closure#0}>::{closure#0}>
+aidoku_kindle::demo::chapter_id
+<aidoku_kindle::store::Store>::save_pages
+aidoku_kindle::store::query_document::<aidoku_kindle::domain::Chapter, [&str; 1]>
+<rusqlite::statement::Statement>::query_row::<alloc::string::String, [&str; 1], aidoku_kindle::store::query_document<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>
+<core::option::Option<aidoku_kindle::domain::Chapter> as anyhow::Context<aidoku_kindle::domain::Chapter, core::convert::Infallible>>::context::<&str>
+aidoku_kindle::store::query_documents::<aidoku_kindle::domain::Page, [&str; 1]>
+<rusqlite::statement::Statement>::query_map::<alloc::string::String, [&str; 1], aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0}>
+core::iter::adapters::try_process::<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#1}>, aidoku_kindle::domain::Page, core::result::Result<core::convert::Infallible, anyhow::Error>, <core::result::Result<alloc::vec::Vec<aidoku_kindle::domain::Page>, anyhow::Error> as core::iter::traits::collect::FromIterator<core::result::Result<aidoku_kindle::domain::Page, anyhow::Error>>>::from_iter<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#1}>>::{closure#0}, alloc::vec::Vec<aidoku_kindle::domain::Page>>
+<alloc::vec::Vec<aidoku_kindle::domain::Page> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<aidoku_kindle::domain::Page, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::next
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::Page, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Page>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Page>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Page>>
+<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#1}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::Page, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Page>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Page>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Page>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Page>>>
+core::ptr::drop_glue::<core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Page>>
+<alloc::collections::btree::map::BTreeMap<(alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf> as core::iter::traits::collect::FromIterator<((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)>>::from_iter::<core::iter::adapters::filter_map::FilterMap<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::Page>, <aidoku_kindle::store::Store>::save_pages::{closure#0}>>
+alloc::vec::in_place_collect::from_iter_in_place::<core::iter::adapters::filter_map::FilterMap<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::Page>, <aidoku_kindle::store::Store>::save_pages::{closure#0}>, ((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)>
+<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::Page> as core::iter::traits::iterator::Iterator>::try_fold::<alloc::vec::in_place_drop::InPlaceDrop<((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)>, core::iter::adapters::filter_map::filter_map_try_fold<aidoku_kindle::domain::Page, ((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf), alloc::vec::in_place_drop::InPlaceDrop<((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)>, core::result::Result<alloc::vec::in_place_drop::InPlaceDrop<((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)>, !>, <aidoku_kindle::store::Store>::save_pages::{closure#0}, alloc::vec::in_place_collect::write_in_place_with_drop<((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)>::{closure#0}>::{closure#0}, core::result::Result<alloc::vec::in_place_drop::InPlaceDrop<((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)>, !>>
+<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::Page>>::forget_allocation_drop_remaining
+<alloc::raw_vec::RawVec<aidoku_kindle::domain::Page> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<[aidoku_kindle::domain::Page]>
+<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::Page> as core::ops::drop::Drop>::drop
+<<alloc::vec::into_iter::IntoIter<_, _> as core::ops::drop::Drop>::drop::DropGuard<aidoku_kindle::domain::Page, alloc::alloc::Global> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<alloc::vec::Vec<((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)>>
+<alloc::vec::Vec<((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<[((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)]>
+<alloc::raw_vec::RawVec<((alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf)> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<aidoku_kindle::domain::Page> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<aidoku_kindle::domain::Page, core::iter::adapters::map::Map<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<aidoku_kindle::domain::Page>>, <aidoku_kindle::store::Store>::save_pages::{closure#1}>>>::from_iter
+<alloc::vec::Vec<aidoku_kindle::domain::Page>>::extend_trusted::<core::iter::adapters::map::Map<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<aidoku_kindle::domain::Page>>, <aidoku_kindle::store::Store>::save_pages::{closure#1}>>
+<core::iter::adapters::map::Map<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<aidoku_kindle::domain::Page>>, <aidoku_kindle::store::Store>::save_pages::{closure#1}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<aidoku_kindle::domain::Page, <alloc::vec::Vec<aidoku_kindle::domain::Page>>::extend_trusted<core::iter::adapters::map::Map<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<aidoku_kindle::domain::Page>>, <aidoku_kindle::store::Store>::save_pages::{closure#1}>>::{closure#0}>::{closure#0}>
+<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<aidoku_kindle::domain::Page>> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<aidoku_kindle::domain::Page, aidoku_kindle::domain::Page, (), <aidoku_kindle::store::Store>::save_pages::{closure#1}, core::iter::traits::iterator::Iterator::for_each::call<aidoku_kindle::domain::Page, <alloc::vec::Vec<aidoku_kindle::domain::Page>>::extend_trusted<core::iter::adapters::map::Map<core::iter::adapters::cloned::Cloned<core::slice::iter::Iter<aidoku_kindle::domain::Page>>, <aidoku_kindle::store::Store>::save_pages::{closure#1}>>::{closure#0}>::{closure#0}>::{closure#0}>
+<aidoku_kindle::domain::Page as core::clone::Clone>::clone
+<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String> as core::clone::Clone>::clone
+aidoku_kindle::store::local_file_exists
+<rusqlite::Connection>::execute::<[&str; 1]>
+<rusqlite::statement::Statement>::execute::<[&str; 1]>
+<aidoku_kindle::domain::Page as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>> as serde_core::ser::Serializer>::collect_map::<&alloc::string::String, &alloc::string::String, &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>
+<alloc::collections::btree::map::Iter<alloc::string::String, alloc::string::String> as core::iter::traits::iterator::Iterator>::next
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::CompactFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, core::option::Option<std::path::PathBuf>>
+<std::path::PathBuf as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+<std::path::Path as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+<&str as rusqlite::types::to_sql::ToSql>::to_sql
+<u32 as rusqlite::types::to_sql::ToSql>::to_sql
+<rusqlite::statement::Statement>::query_row::<bool, [&str; 1], <aidoku_kindle::store::Store>::save_pages::{closure#2}>
+aidoku_kindle::store::pages_are_local
+core::ptr::drop_glue::<alloc::vec::Vec<aidoku_kindle::domain::Page>>
+<alloc::vec::Vec<aidoku_kindle::domain::Page> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<aidoku_kindle::domain::Page>
+<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String> as core::ops::drop::Drop>::drop
+<alloc::collections::btree::map::IntoIter<alloc::string::String, alloc::string::String> as core::ops::drop::Drop>::drop
+<alloc::collections::btree::map::IntoIter<alloc::string::String, alloc::string::String>>::dying_next
+<alloc::collections::btree::navigate::LazyLeafRange<alloc::collections::btree::node::marker::Dying, alloc::string::String, alloc::string::String>>::take_front
+<alloc::collections::btree::map::BTreeMap<(alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf> as core::ops::drop::Drop>::drop
+<alloc::collections::btree::map::IntoIter<(alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf> as core::ops::drop::Drop>::drop
+<alloc::collections::btree::map::IntoIter<(alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf>>::dying_next
+<alloc::collections::btree::navigate::LazyLeafRange<alloc::collections::btree::node::marker::Dying, (alloc::string::String, alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>), std::path::PathBuf>>::take_front
+<aidoku_kindle::store::Store>::save_download
+<aidoku_kindle::store::Store>::chapter
+<aidoku_kindle::store::Store>::pages
+<&mut aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0} as core::ops::function::FnOnce<(&rusqlite::row::Row,)>>::call_once
+aidoku_kindle::store::decode::<aidoku_kindle::domain::Page>
+serde_json::de::from_str::<aidoku_kindle::domain::Page>
+serde_json::de::from_trait::<serde_json::read::StrRead, aidoku_kindle::domain::Page>
+<aidoku_kindle::domain::Page as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_struct::<<aidoku_kindle::domain::Page as serde_core::de::Deserialize>::deserialize::__Visitor>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_key_seed::<core::marker::PhantomData<<aidoku_kindle::domain::Page as serde_core::de::Deserialize>::deserialize::__Field>>
+<<aidoku_kindle::domain::Page as serde_core::de::Deserialize>::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::<serde_json::error::Error>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_map::<<alloc::collections::btree::map::BTreeMap<_, _> as serde_core::de::Deserialize>::deserialize::MapVisitor<alloc::string::String, alloc::string::String>>
+core::ptr::drop_glue::<core::option::Option<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>>>
+<serde_json::de::MapAccess<serde_json::read::StrRead> as serde_core::de::MapAccess>::next_value_seed::<core::marker::PhantomData<core::option::Option<std::path::PathBuf>>>
+<core::option::Option<std::path::PathBuf> as serde_core::de::Deserialize>::deserialize::<&mut serde_json::de::Deserializer<serde_json::read::StrRead>>
+<&mut serde_json::de::Deserializer<serde_json::read::StrRead> as serde_core::de::Deserializer>::deserialize_str::<serde_core::de::impls::PathBufVisitor>
+<core::result::Result<aidoku_kindle::domain::Page, serde_json::error::Error> as anyhow::Context<aidoku_kindle::domain::Page, serde_json::error::Error>>::context::<&str>
+<alloc::vec::Vec<aidoku_kindle::domain::Page>>::extend_desugared::<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Page, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>
+aidoku_kindle::store::encode::<aidoku_kindle::domain::DownloadJob>
+<aidoku_kindle::domain::DownloadJob as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>>>
+core::ptr::drop_glue::<aidoku_kindle::domain::DownloadJob>
+aidoku_kindle::demo::seed_sample_chapter
+<core::option::Option<&aidoku_kindle::domain::Book> as anyhow::Context<&aidoku_kindle::domain::Book, core::convert::Infallible>>::context::<&str>
+<aidoku_kindle::store::Store>::save_progress
+core::ptr::drop_glue::<aidoku_kindle::domain::Progress>
+<core::result::Result<chrono::datetime::DateTime<chrono::offset::fixed::FixedOffset>, chrono::format::ParseError> as anyhow::Context<chrono::datetime::DateTime<chrono::offset::fixed::FixedOffset>, chrono::format::ParseError>>::context::<&str>
+<chrono::naive::date::NaiveDate>::pred_opt
+<aidoku_kindle::store::Store>::toggle_bookmark
+core::ptr::drop_glue::<aidoku_kindle::domain::Bookmark>
+core::ptr::drop_glue::<alloc::vec::Vec<aidoku_kindle::domain::Book>>
+<alloc::vec::Vec<aidoku_kindle::domain::Book> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<[aidoku_kindle::domain::Book]>
+<alloc::raw_vec::RawVec<aidoku_kindle::domain::Book> as core::ops::drop::Drop>::drop
+std::fs::write::<std::path::PathBuf, &[u8]>
+<aidoku_kindle::store::Store>::preferences
+<rusqlite::statement::Statement>::query_row::<alloc::string::String, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0], aidoku_kindle::store::query_document<aidoku_kindle::domain::Preferences, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>
+<aidoku_kindle::domain::Preferences as core::default::Default>::default
+<aidoku_kindle::store::Store>::sources
+<rusqlite::statement::Statement>::query_map::<alloc::string::String, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0], aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>
+core::iter::adapters::try_process::<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, aidoku_kindle::domain::SourceConfig, core::result::Result<core::convert::Infallible, anyhow::Error>, <core::result::Result<alloc::vec::Vec<aidoku_kindle::domain::SourceConfig>, anyhow::Error> as core::iter::traits::collect::FromIterator<core::result::Result<aidoku_kindle::domain::SourceConfig, anyhow::Error>>>::from_iter<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>>::{closure#0}, alloc::vec::Vec<aidoku_kindle::domain::SourceConfig>>
+<alloc::vec::Vec<aidoku_kindle::domain::SourceConfig> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<aidoku_kindle::domain::SourceConfig, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::next
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::SourceConfig, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::SourceConfig>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::SourceConfig>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::SourceConfig>>
+<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::SourceConfig, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::SourceConfig>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::SourceConfig>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::SourceConfig>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<aidoku_kindle::domain::SourceConfig>>>
+<&mut aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0} as core::ops::function::FnOnce<(&rusqlite::row::Row,)>>::call_once
+serde_json::de::from_str::<aidoku_kindle::domain::SourceConfig>
+serde_json::de::from_trait::<serde_json::read::StrRead, aidoku_kindle::domain::SourceConfig>
+<core::result::Result<aidoku_kindle::domain::SourceConfig, serde_json::error::Error> as anyhow::Context<aidoku_kindle::domain::SourceConfig, serde_json::error::Error>>::context::<&str>
+<alloc::vec::Vec<aidoku_kindle::domain::SourceConfig>>::extend_desugared::<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::SourceConfig, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>
+<alloc::vec::Vec<aidoku_kindle::domain::SourceConfig>>::reserve
+<kindle_eink_ui::text_input::TextInputState>::new::<&str>
+<kindle_ime::ImeController<aidoku_kindle::eink_ui::state::SearchTarget>>::new
+<kindle_ime::PinyinInput as core::default::Default>::default
+<aidoku_kindle::eink_ui::imaging_bridge::MangaImageCache>::new
+<std::thread::local::LocalKey<core::cell::Cell<(u64, u64)>>>::with::<<std::hash::random::RandomState>::new::{closure#0}, std::hash::random::RandomState>
+<<std::hash::random::RandomState>::new::KEYS::{K#0}::{closure#1} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::Cell<(u64, u64)>>>,)>>::call_once
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::reload_library
+<aidoku_kindle::store::Store>::books
+<rusqlite::statement::Statement>::query_map::<alloc::string::String, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0], aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>
+core::iter::adapters::try_process::<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, aidoku_kindle::domain::Book, core::result::Result<core::convert::Infallible, anyhow::Error>, <core::result::Result<alloc::vec::Vec<aidoku_kindle::domain::Book>, anyhow::Error> as core::iter::traits::collect::FromIterator<core::result::Result<aidoku_kindle::domain::Book, anyhow::Error>>>::from_iter<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>>::{closure#0}, alloc::vec::Vec<aidoku_kindle::domain::Book>>
+<alloc::vec::Vec<aidoku_kindle::domain::Book> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<aidoku_kindle::domain::Book, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::next
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::Book, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Book>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Book>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Book>>
+<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::Book, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Book>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Book>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Book>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Book>>>
+<&mut aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0} as core::ops::function::FnOnce<(&rusqlite::row::Row,)>>::call_once
+<alloc::vec::Vec<aidoku_kindle::domain::Book>>::extend_desugared::<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Book, [&dyn rusqlite::types::to_sql::ToSql + core::marker::Sync + core::marker::Send; 0]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>
+<alloc::vec::Vec<aidoku_kindle::domain::Book>>::reserve
+core::ptr::drop_glue::<core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Book>>
+<core::result::Result<alloc::vec::Vec<aidoku_kindle::domain::Book>, anyhow::Error>>::unwrap_or_default
+alloc::vec::in_place_collect::from_iter_in_place::<core::iter::adapters::filter::Filter<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::Book>, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::reload_library::{closure#0}>, aidoku_kindle::domain::Book>
+<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::Book> as core::iter::traits::iterator::Iterator>::try_fold::<alloc::vec::in_place_drop::InPlaceDrop<aidoku_kindle::domain::Book>, core::iter::adapters::filter::filter_try_fold<aidoku_kindle::domain::Book, alloc::vec::in_place_drop::InPlaceDrop<aidoku_kindle::domain::Book>, core::result::Result<alloc::vec::in_place_drop::InPlaceDrop<aidoku_kindle::domain::Book>, !>, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::reload_library::{closure#0}, alloc::vec::in_place_collect::write_in_place_with_drop<aidoku_kindle::domain::Book>::{closure#0}>::{closure#0}, core::result::Result<alloc::vec::in_place_drop::InPlaceDrop<aidoku_kindle::domain::Book>, !>>
+<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::Book>>::forget_allocation_drop_remaining
+<alloc::vec::into_iter::IntoIter<aidoku_kindle::domain::Book> as core::ops::drop::Drop>::drop
+<<alloc::vec::into_iter::IntoIter<_, _> as core::ops::drop::Drop>::drop::DropGuard<aidoku_kindle::domain::Book, alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<<char>::is_whitespace as core::str::pattern::MultiCharEq>::matches
+<&alloc::string::String as core::cmp::PartialEq<&str>>::eq
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::warm_visible_library_covers
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::filtered_library_books
+<alloc::vec::Vec<&aidoku_kindle::domain::Book> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<&aidoku_kindle::domain::Book, core::iter::adapters::filter::Filter<core::slice::iter::Iter<aidoku_kindle::domain::Book>, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::filtered_library_books::{closure#0}>>>::from_iter
+<core::iter::adapters::filter::Filter<core::slice::iter::Iter<aidoku_kindle::domain::Book>, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::filtered_library_books::{closure#0}> as core::iter::traits::iterator::Iterator>::next
+<&mut <aidoku_kindle::eink_ui::state::AidokuEinkApp>::filtered_library_books::{closure#0} as core::ops::function::FnMut<(&&aidoku_kindle::domain::Book,)>>::call_mut
+<&str as core::cmp::PartialEq>::ne
+<alloc::vec::Vec<&aidoku_kindle::domain::Book>>::extend_desugared::<core::iter::adapters::filter::Filter<core::slice::iter::Iter<aidoku_kindle::domain::Book>, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::filtered_library_books::{closure#0}>>
+<alloc::vec::Vec<&aidoku_kindle::domain::Book>>::reserve
+core::slice::sort::stable::driftsort_main::<&aidoku_kindle::domain::Book, <[&aidoku_kindle::domain::Book]>::sort_by<<aidoku_kindle::eink_ui::state::AidokuEinkApp>::filtered_library_books::{closure#1}>::{closure#0}, alloc::vec::Vec<&aidoku_kindle::domain::Book>>
+core::slice::sort::stable::drift::sort::<&aidoku_kindle::domain::Book, <[&aidoku_kindle::domain::Book]>::sort_by<<aidoku_kindle::eink_ui::state::AidokuEinkApp>::filtered_library_books::{closure#1}>::{closure#0}>
+core::slice::sort::stable::drift::create_run::<&aidoku_kindle::domain::Book, <[&aidoku_kindle::domain::Book]>::sort_by<<aidoku_kindle::eink_ui::state::AidokuEinkApp>::filtered_library_books::{closure#1}>::{closure#0}>
+<alloc::vec::Vec<aidoku_kindle::domain::Book> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<aidoku_kindle::domain::Book, core::iter::adapters::cloned::Cloned<core::iter::adapters::take::Take<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<&aidoku_kindle::domain::Book>>>>>>::from_iter
+<core::iter::adapters::cloned::Cloned<core::iter::adapters::take::Take<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<&aidoku_kindle::domain::Book>>>> as core::iter::traits::iterator::Iterator>::next
+<core::iter::adapters::cloned::Cloned<core::iter::adapters::take::Take<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<&aidoku_kindle::domain::Book>>>> as core::iter::traits::iterator::Iterator>::size_hint
+<alloc::vec::Vec<aidoku_kindle::domain::Book>>::extend_desugared::<core::iter::adapters::cloned::Cloned<core::iter::adapters::take::Take<core::iter::adapters::skip::Skip<alloc::vec::into_iter::IntoIter<&aidoku_kindle::domain::Book>>>>>
+<alloc::vec::into_iter::IntoIter<&aidoku_kindle::domain::Book> as core::ops::drop::Drop>::drop
+<<alloc::vec::into_iter::IntoIter<_, _> as core::ops::drop::Drop>::drop::DropGuard<&aidoku_kindle::domain::Book, alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<&aidoku_kindle::domain::Book> as core::ops::drop::Drop>::drop
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::load_cover_for_book
+<aidoku_kindle::eink_ui::imaging_bridge::MangaImageCache>::get_cached_cover
+<std::collections::hash::map::HashMap<alloc::string::String, kindle_eink_ui::types::GrayImageRef>>::get::<str>
+<core::option::Option<&kindle_eink_ui::types::GrayImageRef>>::cloned
+aidoku_kindle::demo::library_cover
+<std::path::Path>::new::<alloc::string::String>
+<aidoku_kindle::eink_ui::imaging_bridge::MangaImageCache>::get_or_load_cover
+<core::result::Result<alloc::vec::Vec<u8>, core::io::error::Error>>::ok
+<aidoku_kindle::eink_ui::imaging_bridge::MangaImageCache>::decode_cover_bytes
+aidoku_kindle::imaging::decode_page
+aidoku_kindle::imaging::decode_scheduler::decode_permit
+kindle_imaging::decode_scheduler::decode_permit
+<kindle_imaging::decode_scheduler::DecodeScheduler>::acquire
+aidoku_kindle::imaging::decode_scheduler::check_decode_cancelled
+kindle_imaging::decode_scheduler::check_decode_cancelled
+aidoku_kindle::imaging::check_options
+aidoku_kindle::imaging::needs_png_streaming
+aidoku_kindle::imaging::png_decoder
+<png::decoder::Decoder<core::io::cursor::Cursor<&[u8]>>>::new_with_limits
+<png::decoder::stream::StreamingDecoder>::new
+<png::decoder::stream::StreamingDecoder>::new_with_options
+<fdeflate::decompress::Decompressor>::new
+<simd_adler32::Adler32>::new
+<png::decoder::read_decoder::ReadDecoder<core::io::cursor::Cursor<&[u8]>>>::read_header_info
+<png::decoder::read_decoder::ReadDecoder<core::io::cursor::Cursor<&[u8]>>>::decode_next
+<core::io::cursor::Cursor<&[u8]> as alloc::io::buf_read::BufRead>::fill_buf
+<core::io::cursor::Cursor<&[u8]>>::split
+<png::decoder::stream::StreamingDecoder>::update
+<png::decoder::stream::StreamingDecoder>::parse_u32
+crc32fast::baseline::update_fast_16
+crc32fast::baseline::update_4_to_15
+core::ptr::drop_glue::<core::option::Option<png::common::Info>>
+<core::result::Result<&png::common::Info, png::decoder::stream::DecodingError> as anyhow::Context<&png::common::Info, png::decoder::stream::DecodingError>>::context::<&str>
+core::ptr::drop_glue::<png::decoder::stream::StreamingDecoder>
+core::ptr::drop_glue::<alloc::boxed::Box<fdeflate::decompress::Decompressor>>
+core::ptr::drop_glue::<alloc::vec::Vec<u16>>
+<alloc::raw_vec::RawVec<u16> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<core::option::Option<alloc::borrow::Cow<[u8]>>>
+<alloc::vec::Vec<png::text_metadata::TEXtChunk> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<png::text_metadata::TEXtChunk> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<png::text_metadata::ZTXtChunk> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<png::text_metadata::ZTXtChunk> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<png::text_metadata::ITXtChunk> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<png::text_metadata::ITXtChunk> as core::ops::drop::Drop>::drop
+aidoku_kindle::imaging::decode_grayscale
+aidoku_kindle::imaging::turbo_jpeg::try_decode_grayscale
+aidoku_kindle::imaging::try_decode_webp_grayscale
+aidoku_kindle::imaging::decode_bounded_image
+aidoku_kindle::imaging::reader
+<image::io::image_reader_type::ImageReader<core::io::cursor::Cursor<&[u8]>>>::with_guessed_format
+<image::io::image_reader_type::ImageReader<core::io::cursor::Cursor<&[u8]>>>::guess_format
+alloc::io::copy::generic::stack_buffer_copy::<core::io::util::Take<&mut core::io::cursor::Cursor<&[u8]>>, core::io::cursor::Cursor<&mut [u8]>>
+<core::io::util::Take<&mut core::io::cursor::Cursor<&[u8]>> as alloc::io::read::Read>::read_buf
+<&mut core::io::cursor::Cursor<&[u8]> as alloc::io::read::Read>::read_buf
+<core::io::cursor::Cursor<&[u8]> as alloc::io::read::Read>::read_buf
+<&[u8] as alloc::io::read::Read>::read_buf
+<core::io::borrowed_buf::BorrowedCursor<u8>>::append
+core::slice::copy_from_slice_impl::<core::mem::maybe_uninit::MaybeUninit<u8>>
+<core::io::cursor::Cursor<&mut [u8]> as core::io::write::Write>::write_all
+core::slice::copy_from_slice_impl::<u8>
+<core::io::cursor::Cursor<&[u8]> as core::io::seek::Seek>::seek
+<std::sys::sync::rwlock::futex::RwLock>::read
+image::io::free_functions::guess_format_impl
+<std::sync::poison::rwlock::RwLockReadGuard<alloc::vec::Vec<(&[u8], &[u8], std::ffi::os_str::OsString)>> as core::ops::drop::Drop>::drop
+<core::option::Option<image::io::image_reader_type::Format>>::or
+core::ptr::drop_glue::<core::option::Option<image::io::image_reader_type::Format>>
+<core::result::Result<image::io::image_reader_type::ImageReader<core::io::cursor::Cursor<&[u8]>>, core::io::error::Error> as anyhow::Context<image::io::image_reader_type::ImageReader<core::io::cursor::Cursor<&[u8]>>, core::io::error::Error>>::context::<&str>
+<image::io::image_reader_type::ImageReader<core::io::cursor::Cursor<&[u8]>>>::into_dimensions
+<image::io::image_reader_type::ImageReader<core::io::cursor::Cursor<&[u8]>>>::into_decoder
+<image::io::image_reader_type::ImageReader<core::io::cursor::Cursor<&[u8]>>>::require_format
+<image::io::image_reader_type::ImageReader<core::io::cursor::Cursor<&[u8]>>>::make_decoder
+<image::codecs::png::PngDecoder<core::io::cursor::Cursor<&[u8]>>>::with_limits
+<png::decoder::Decoder<core::io::cursor::Cursor<&[u8]>>>::read_info
+<png::decoder::unfiltering_buffer::UnfilteringBuffer>::new
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::info
+<png::common::Info>::checked_raw_row_length
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::output_buffer_size
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::output_color_type
+<png::common::ColorType>::checked_raw_row_length
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::read_until_image_data
+<png::decoder::read_decoder::ReadDecoder<core::io::cursor::Cursor<&[u8]>>>::read_until_image_data
+<png::decoder::SubframeInfo>::new
+<png::common::Info>::bpp_in_prediction
+<png::decoder::unfiltering_buffer::UnfilteringBuffer>::start_frame
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::unguarded_output_line_size
+<png::common::ColorType>::raw_row_length_from_width
+<image::codecs::png::PngDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::set_limits
+<image::codecs::png::PngDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::dimensions
+core::ptr::drop_glue::<alloc::boxed::Box<dyn image::io::decoder::ImageDecoder>>
+core::ptr::drop_glue::<image::codecs::png::PngDecoder<core::io::cursor::Cursor<&[u8]>>>
+core::ptr::drop_glue::<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>
+core::ptr::drop_glue::<png::decoder::unfiltering_buffer::UnfilteringBuffer>
+core::ptr::drop_glue::<core::option::Option<alloc::boxed::Box<dyn for<'a, 'b, 'c, 'd> core::ops::function::Fn<(&'a [u8], &'b mut [u8], &'c png::common::Info<'d>), Output = ()> + core::marker::Sync + core::marker::Send>>>
+<core::result::Result<(u32, u32), image::error::ImageError> as anyhow::Context<(u32, u32), image::error::ImageError>>::context::<&str>
+<image::io::image_reader_type::ImageReader<core::io::cursor::Cursor<&[u8]>>>::decode
+<image::codecs::png::PngDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::total_bytes
+image::images::dynimage::decoder_to_image::<alloc::boxed::Box<dyn image::io::decoder::ImageDecoder>>
+<image::codecs::png::PngDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::color_type
+image::io::free_functions::decoder_to_vec::<u8, alloc::boxed::Box<dyn image::io::decoder::ImageDecoder>>
+<u8 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem::<alloc::alloc::Global>
+<image::codecs::png::PngDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::read_image_boxed
+<image::codecs::png::PngDecoder<core::io::cursor::Cursor<&[u8]>> as image::io::decoder::ImageDecoder>::read_image
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::next_frame
+core::ptr::drop_glue::<png::decoder::stream::DecodingError>
+<[u8]>::chunks_exact_mut
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::next_interlaced_row_impl
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::next_raw_interlaced_row
+<png::decoder::unfiltering_buffer::UnfilteringBuffer>::with_unfilled_buffer::<<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::next_raw_interlaced_row::{closure#0}, core::result::Result<png::decoder::read_decoder::ImageDataCompletionStatus, png::decoder::stream::DecodingError>>
+<alloc::vec::Vec<u8>>::resize
+<alloc::vec::Vec<u8>>::extend_with
+<png::decoder::read_decoder::ReadDecoder<core::io::cursor::Cursor<&[u8]>>>::decode_image_data
+<fdeflate::decompress::Decompressor>::read
+fdeflate::huffman::build_table
+<png::decoder::unfiltering_buffer::UnfilteringBuffer>::unfilter_curr_row_in_place
+png::filter::unfilter
+<png::decoder::unfiltering_buffer::UnfilteringBuffer>::prev_row
+png::decoder::transform::create_transform_fn
+<png::decoder::transform::copy_row as core::ops::function::Fn<(&[u8], &mut [u8], &png::common::Info)>>::call
+<png::decoder::interlace_info::InterlaceInfoIter as core::iter::traits::iterator::Iterator>::next
+<png::decoder::unfiltering_buffer::UnfilteringBuffer>::shift_buffer_left
+<simd_adler32::Adler32>::write
+simd_adler32::imp::scalar::update
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::finish_decoding
+<png::decoder::read_decoder::ReadDecoder<core::io::cursor::Cursor<&[u8]>>>::finish_decoding_image_data
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::mark_subframe_as_consumed_and_flushed
+<image::images::buffer::ImageBuffer<image::color::Luma<u8>, alloc::vec::Vec<u8>>>::from_raw
+<core::result::Result<image::images::dynimage::DynamicImage, image::error::ImageError> as anyhow::Context<image::images::dynimage::DynamicImage, image::error::ImageError>>::context::<&str>
+<alloc::vec::Vec<u8>>::truncate
+<core::option::Option<image::images::buffer::ImageBuffer<image::color::Luma<u8>, alloc::vec::Vec<u8>>>>::expect
+aidoku_kindle::imaging::fit_dimensions
+kindle_imaging::resize::resize_gray_with_cancel::<anyhow::Error, aidoku_kindle::imaging::decode_scheduler::check_decode_cancelled>
+core::ptr::drop_glue::<core::result::Result<kindle_imaging::ImagingError, anyhow::Error>>
+<alloc::raw_vec::RawVecInner>::reserve_exact
+<alloc::raw_vec::RawVecInner>::try_reserve_exact
+<alloc::raw_vec::RawVecInner>::grow_exact
+kindle_imaging::resize::append_weights::<anyhow::Error, aidoku_kindle::imaging::decode_scheduler::check_decode_cancelled>
+<i64 as core::cmp::Ord>::clamp
+<kindle_imaging::resize::ResizeFilter>::evaluate
+<alloc::vec::Vec<f32>>::push_mut
+<alloc::raw_vec::RawVec<f32>>::grow_one
+<f32 as alloc::vec::spec_from_elem::SpecFromElem>::from_elem::<alloc::alloc::Global>
+<core::iter::adapters::enumerate::Enumerate<core::slice::iter::ChunksExactMut<u8>> as core::iter::traits::iterator::Iterator>::next
+<core::slice::iter::ChunksExactMut<u8> as core::iter::traits::iterator::Iterator>::next
+kindle_imaging::resize::accumulate_vertical_f32
+<core::iter::adapters::zip::Zip<core::slice::iter::Iter<kindle_imaging::resize::HorizontalSample>, core::slice::iter::IterMut<u8>> as core::iter::adapters::zip::ZipImpl<core::slice::iter::Iter<kindle_imaging::resize::HorizontalSample>, core::slice::iter::IterMut<u8>>>::new
+<core::slice::iter::IterMut<u8> as core::iter::adapters::zip::TrustedRandomAccessNoCoerce>::size
+kindle_imaging::resize::horizontal_pixel
+<core::slice::iter::Iter<f32> as core::iter::traits::iterator::Iterator>::zip::<&[f32]>
+<core::iter::adapters::zip::Zip<core::slice::iter::Iter<f32>, core::slice::iter::Iter<f32>> as core::iter::adapters::zip::ZipImpl<core::slice::iter::Iter<f32>, core::slice::iter::Iter<f32>>>::new
+core::ptr::drop_glue::<alloc::vec::Vec<f32>>
+<alloc::raw_vec::RawVec<f32> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_imaging::resize::HorizontalSample> as core::ops::drop::Drop>::drop
+aidoku_kindle::imaging::apply_contrast
+aidoku_kindle::imaging::quantize_raster
+aidoku_kindle::imaging::spatial_dither::apply
+kindle_imaging::spatial_dither::apply_spatial_dither_with_cancel::<anyhow::Error, aidoku_kindle::imaging::decode_scheduler::check_decode_cancelled>
+core::ptr::drop_glue::<core::option::Option<aidoku_kindle::imaging::reader_raster::PostLuts>>
+<kindle_imaging::decode_scheduler::DecodePermit as core::ops::drop::Drop>::drop
+<kindle_eink_ui::types::GrayImageRef>::from_vec
+<kindle_eink_ui::types::GrayImageRef as core::clone::Clone>::clone
+<hashbrown::map::HashMap<alloc::string::String, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>>::contains_key::<alloc::string::String>
+<alloc::collections::vec_deque::VecDeque<alloc::string::String>>::push_back_mut
+<alloc::collections::vec_deque::VecDeque<alloc::string::String>>::grow
+<hashbrown::map::HashMap<alloc::string::String, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>>::insert
+<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&alloc::string::String>
+<std::hash::random::DefaultHasher as core::hash::Hasher>::write_str
+<core::hash::sip::Hasher<core::hash::sip::Sip13Rounds> as core::hash::Hasher>::write
+<core::hash::sip::Sip13Rounds as core::hash::sip::Sip>::c_rounds
+core::hash::sip::u8to64_le
+<std::hash::random::DefaultHasher as core::hash::Hasher>::finish
+<hashbrown::raw::RawTable<(alloc::string::String, kindle_eink_ui::types::GrayImageRef)>>::reserve::<hashbrown::map::make_hasher<alloc::string::String, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>::{closure#0}>
+<hashbrown::raw::RawTableInner>::fallible_with_capacity::<alloc::alloc::Global>
+<hashbrown::raw::RawTableInner>::new_uninitialized::<alloc::alloc::Global>
+<hashbrown::raw::TableLayout>::calculate_layout_for
+core::intrinsics::typed_swap_nonoverlapping::<hashbrown::raw::RawTableInner>
+core::ptr::drop_glue::<hashbrown::scopeguard::ScopeGuard<hashbrown::raw::RawTableInner, <hashbrown::raw::RawTableInner>::prepare_resize<alloc::alloc::Global>::{closure#0}>>
+<hashbrown::raw::RawTableInner>::find_or_find_insert_index_inner
+<hashbrown::control::bitmask::BitMaskIter as core::iter::traits::iterator::Iterator>::next
+<hashbrown::raw::RawTableInner>::find_insert_index_in_group
+<hashbrown::raw::RawTableInner>::fix_insert_index
+core::ptr::drop_glue::<core::option::Option<kindle_eink_ui::types::GrayImageRef>>
+core::ptr::drop_glue::<alloc::sync::Arc<[u8]>>
+<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&str>
+<hashbrown::raw::RawTable<(alloc::string::String, kindle_eink_ui::types::GrayImageRef)>>::find::<hashbrown::map::equivalent_key<alloc::string::String, alloc::string::String, kindle_eink_ui::types::GrayImageRef>::{closure#0}>
+<hashbrown::raw::RawTable<(alloc::string::String, kindle_eink_ui::types::GrayImageRef)>>::reserve_rehash::<hashbrown::map::make_hasher<alloc::string::String, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>::{closure#0}>::{closure#0}
+<hashbrown::raw::RawTableInner>::find_insert_index
+<str as hashbrown::Equivalent<alloc::string::String>>::equivalent
+<kindle_eink_ui::runtime::EinkRuntime<aidoku_kindle::eink_ui::state::AidokuEinkApp, kindle_eink_ui::runtime::linux_fb::KindleFbBackend>>::new
+<kindle_eink_ui::arena::FrameArena<aidoku_kindle::eink_ui::state::Action>>::new
+<kindle_eink_ui::display_list::DisplayList>::new
+<kindle_eink_ui::diff::TileDiffer>::new
+core::ptr::drop_glue::<kindle_eink_ui::font::FontRegistry>
+core::ptr::drop_glue::<alloc::sync::Arc<dyn kindle_eink_ui::font::FontFaceEngine>>
+<alloc::vec::Vec<core::option::Option<kindle_hw::weighted_lru::Node<kindle_eink_ui::font::GlyphKey, kindle_eink_ui::font::GlyphBitmap>>> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<core::option::Option<kindle_hw::weighted_lru::Node<kindle_eink_ui::font::GlyphKey, kindle_eink_ui::font::GlyphBitmap>>> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<usize> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTable<(kindle_eink_ui::font::GlyphKey, usize)> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTableInner>::drop_inner_table::<(kindle_eink_ui::font::GlyphKey, usize), alloc::alloc::Global>
+<kindle_eink_ui::runtime::EinkRuntime<aidoku_kindle::eink_ui::state::AidokuEinkApp, kindle_eink_ui::runtime::linux_fb::KindleFbBackend>>::render_frame
+<kindle_eink_ui::surface::SurfaceGeometry>::logical_size
+<kindle_eink_ui::diff::TileDiffer>::resize
+<kindle_eink_ui::arena::FrameArena<aidoku_kindle::eink_ui::state::Action>>::begin
+<kindle_eink_ui::arena::FrameArena<aidoku_kindle::eink_ui::state::Action>>::clear
+<aidoku_kindle::eink_ui::state::AidokuEinkApp as kindle_eink_ui::runtime::EinkApp>::view
+aidoku_kindle::eink_ui::views::view_library
+<usize>::div_ceil
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::zstack::<aidoku_kindle::eink_ui::views::view_library::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<aidoku_kindle::eink_ui::views::view_library::{closure#0}>
+<kindle_eink_ui::arena::FrameArena<aidoku_kindle::eink_ui::state::Action>>::push_node
+<alloc::vec::Vec<u32>>::push_mut
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::panel::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}>
+kindle_eink_ui::widgets::page_header::<aidoku_kindle::eink_ui::state::Action>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::page_header<aidoku_kindle::eink_ui::state::Action>::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::page_header<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}>
+kindle_eink_ui::widgets::icon_button::<aidoku_kindle::eink_ui::state::Action>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::icon_button<aidoku_kindle::eink_ui::state::Action>::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::icon
+<alloc::vec::Vec<kindle_eink_ui::arena::TouchBinding<aidoku_kindle::eink_ui::state::Action>>>::push_mut
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::text_with_layout
+<kindle_eink_ui::arena::FrameArena<aidoku_kindle::eink_ui::state::Action>>::intern_str
+<alloc::vec::Vec<(&str, aidoku_kindle::eink_ui::state::Action)> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<(&str, aidoku_kindle::eink_ui::state::Action), core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<alloc::string::String>>, aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#0}>>>::from_iter
+<alloc::vec::Vec<(&str, aidoku_kindle::eink_ui::state::Action)>>::extend_trusted::<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<alloc::string::String>>, aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#0}>>
+<alloc::vec::Vec<(&str, aidoku_kindle::eink_ui::state::Action)>>::reserve
+<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<alloc::string::String>>, aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#0}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<(&str, aidoku_kindle::eink_ui::state::Action), <alloc::vec::Vec<(&str, aidoku_kindle::eink_ui::state::Action)>>::extend_trusted<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::Iter<alloc::string::String>>, aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#0}>>::{closure#0}>::{closure#0}>
+kindle_eink_ui::widgets::tab_strip::<aidoku_kindle::eink_ui::state::Action>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::tab_strip<aidoku_kindle::eink_ui::state::Action>::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::tab_strip<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::tab_strip<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::tab_strip<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::tab_strip<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}::{closure#0}::{closure#1}>
+<aidoku_kindle::eink_ui::state::Action as core::clone::Clone>::clone
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::panel::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#1}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#1}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::hstack::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#1}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#1}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::hstack::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#1}::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#1}::{closure#0}::{closure#0}>
+kindle_eink_ui::widgets::filter_chip::<aidoku_kindle::eink_ui::state::Action>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::filter_chip<aidoku_kindle::eink_ui::state::Action>::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::filter_chip<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::vstack::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#2}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#2}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::grid_with_gaps::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#2}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<aidoku_kindle::eink_ui::views::view_library::{closure#0}::{closure#0}::{closure#2}::{closure#0}>
+kindle_eink_ui::widgets::cover_card::<aidoku_kindle::eink_ui::state::Action>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::cover_card<aidoku_kindle::eink_ui::state::Action>::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::cover_card<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::image
+core::ptr::drop_glue::<aidoku_kindle::eink_ui::state::Action>
+kindle_eink_ui::widgets::page_bar::<aidoku_kindle::eink_ui::state::Action>
+<usize as core::cmp::Ord>::clamp
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::page_bar<aidoku_kindle::eink_ui::state::Action>::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::page_bar<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}>
+kindle_eink_ui::widgets::action_button::<aidoku_kindle::eink_ui::state::Action>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::action_button<aidoku_kindle::eink_ui::state::Action>::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::action_button<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}>
+kindle_eink_ui::widgets::bottom_nav::<aidoku_kindle::eink_ui::state::Action>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::bottom_nav<aidoku_kindle::eink_ui::state::Action>::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::bottom_nav<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::bottom_nav<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::bottom_nav<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}::{closure#0}::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<kindle_eink_ui::widgets::bottom_nav<aidoku_kindle::eink_ui::state::Action>::{closure#0}::{closure#0}::{closure#0}::{closure#1}>
+core::ptr::drop_glue::<[(kindle_eink_ui::icons::IconId, &str, aidoku_kindle::eink_ui::state::Action); 4]>
+<alloc::vec::Vec<(&str, aidoku_kindle::eink_ui::state::Action)> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<[(&str, aidoku_kindle::eink_ui::state::Action)]>
+<alloc::raw_vec::RawVec<(&str, aidoku_kindle::eink_ui::state::Action)> as core::ops::drop::Drop>::drop
+aidoku_kindle::eink_ui::views::render_toast_overlay
+core::ptr::drop_glue::<alloc::vec::Vec<u32>>
+<alloc::raw_vec::RawVec<u32> as core::ops::drop::Drop>::drop
+kindle_eink_ui::layout::compute_layout::<aidoku_kindle::eink_ui::state::Action>
+<alloc::vec::Vec<(i32, i32)>>::resize
+<alloc::vec::Vec<(i32, i32)>>::extend_with
+<alloc::vec::Vec<(i32, i32)>>::reserve
+<alloc::vec::Vec<kindle_eink_ui::types::RectI32>>::resize
+<alloc::vec::Vec<kindle_eink_ui::types::RectI32>>::extend_with
+<alloc::vec::Vec<kindle_eink_ui::types::RectI32>>::reserve
+kindle_eink_ui::layout::measure_node::<aidoku_kindle::eink_ui::state::Action>
+<alloc::vec::Vec<u32> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<u32, kindle_eink_ui::arena::ChildIter<aidoku_kindle::eink_ui::state::Action>>>::from_iter
+<kindle_eink_ui::arena::ChildIter<aidoku_kindle::eink_ui::state::Action> as core::iter::traits::iterator::Iterator>::next
+<alloc::vec::Vec<u32>>::extend_desugared::<kindle_eink_ui::arena::ChildIter<aidoku_kindle::eink_ui::state::Action>>
+<alloc::vec::Vec<u32>>::reserve
+kindle_eink_ui::layout::resolve_size_constraint
+<kindle_eink_ui::arena::FrameArena<aidoku_kindle::eink_ui::state::Action>>::text_slice
+<kindle_eink_ui::font::FontRegistry>::measure_text
+<kindle_eink_ui::font::skrifa_impl::SkrifaFace as kindle_eink_ui::font::FontFaceEngine>::advance
+<kindle_eink_ui::font::skrifa_impl::SkrifaFace>::lookup_advance
+<kindle_eink_ui::font::skrifa_impl::SkrifaFace>::lookup_glyph_id
+<read_fonts::FontRef as skrifa::provider::MetadataProvider>::charmap
+<skrifa::charmap::Charmap>::new
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::expect_table::<read_fonts::tables::cmap::Cmap>
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::expect_data_for_tag
+<read_fonts::FontRef>::table_data
+<read_fonts::FontRef>::table_data::{closure#0}
+<read_fonts::font_data::FontData>::slice::<core::ops::range::Range<usize>>
+<[u8]>::get::<(core::ops::range::Bound<usize>, core::ops::range::Bound<usize>)>
+<read_fonts::tables::cmap::Cmap as read_fonts::read::FontRead>::read
+<read_fonts::tables::cmap::Cmap>::encoding_records
+<read_fonts::tables::cmap::Cmap>::encoding_records_byte_range
+<read_fonts::tables::cmap::Cmap>::num_tables
+<read_fonts::font_data::FontData>::read_array::<read_fonts::tables::cmap::EncodingRecord>
+<read_fonts::tables::cmap::EncodingRecord>::platform_id
+<read_fonts::tables::cmap::EncodingRecord>::encoding_id
+<skrifa::charmap::SupportedSubtable>::from_cmap_record
+<read_fonts::tables::cmap::EncodingRecord>::subtable
+<read_fonts::tables::cmap::EncodingRecord>::subtable_offset
+<font_types::offset::Offset32 as font_types::raw::Scalar>::from_raw
+<font_types::offset::Offset32 as read_fonts::offset::ResolveOffset>::resolve::<read_fonts::tables::cmap::CmapSubtable>
+<read_fonts::tables::cmap::CmapSubtable as read_fonts::read::FontRead>::read
+<read_fonts::tables::cmap::CmapIterLimits>::default_for_font
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::expect_table::<read_fonts::tables::maxp::Maxp>
+<read_fonts::tables::maxp::Maxp>::num_glyphs
+<skrifa::charmap::CodepointSubtable>::map
+<skrifa::charmap::CodepointSubtable>::map_impl
+<read_fonts::tables::cmap::Cmap4>::map_codepoint::<u32>
+<read_fonts::tables::cmap::Cmap4>::seg_count_x2
+<read_fonts::tables::cmap::Cmap4>::start_code
+<read_fonts::tables::cmap::Cmap4>::start_code_byte_range
+<read_fonts::tables::cmap::Cmap4>::reserved_pad_byte_range
+<read_fonts::tables::cmap::Cmap4>::end_code_byte_range
+<read_fonts::font_data::FontData>::read_array::<font_types::raw::BigEndian<u16>>
+<read_fonts::tables::cmap::Cmap4>::end_code
+<read_fonts::tables::cmap::Cmap4>::lookup_glyph_id
+<read_fonts::tables::cmap::Cmap4>::id_delta
+<read_fonts::tables::cmap::Cmap4>::id_delta_byte_range
+<read_fonts::font_data::FontData>::read_array::<font_types::raw::BigEndian<i16>>
+<read_fonts::tables::cmap::Cmap4>::id_range_offsets
+<read_fonts::tables::cmap::Cmap4>::id_range_offsets_byte_range
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::data_for_tag
+<read_fonts::tables::maxp::Maxp as read_fonts::read::FontRead>::read
+<read_fonts::tables::head::Head as read_fonts::read::FontRead>::read
+<read_fonts::tables::head::Head>::units_per_em
+<skrifa::instance::Size>::fixed_linear_scale
+<font_types::fixed::Fixed as core::ops::arith::Div>::div
+<skrifa::instance::LocationRef>::effective_coords
+<skrifa::instance::LocationRef>::is_default
+<read_fonts::tables::hhea::Hhea as read_fonts::read::FontRead>::read
+<read_fonts::tables::hhea::Hhea>::number_of_h_metrics
+<read_fonts::tables::hmtx::Hmtx>::read
+<read_fonts::tables::hmtx::Hmtx>::h_metrics
+<read_fonts::tables::hmtx::Hmtx>::left_side_bearings
+<read_fonts::tables::hmtx::Hmtx>::left_side_bearings_byte_range
+<read_fonts::tables::head::Head>::index_to_loc_format
+<skrifa::metrics::GlyphMetrics>::advance_width
+<read_fonts::tables::hmtx::LongMetric>::advance
+<font_types::fixed::Fixed>::mul_div
+<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&(u16, u32)>
+<std::hash::random::DefaultHasher as core::hash::Hasher>::write
+<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&char>
+<read_fonts::tables::cmap::Cmap4>::glyph_id_array
+<read_fonts::tables::cmap::Cmap4>::glyph_id_array_byte_range
+kindle_eink_ui::layout::arrange_node::<aidoku_kindle::eink_ui::state::Action>
+kindle_eink_ui::layout::arrange_linear::<aidoku_kindle::eink_ui::state::Action>
+<core::iter::adapters::zip::Zip<core::slice::iter::Iter<u32>, core::slice::iter::Iter<(i32, i32)>> as core::iter::adapters::zip::ZipImpl<core::slice::iter::Iter<u32>, core::slice::iter::Iter<(i32, i32)>>>::new
+<core::slice::iter::Iter<u32> as core::iter::adapters::zip::TrustedRandomAccessNoCoerce>::size
+<alloc::raw_vec::RawVec<(i32, i32)> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<kindle_eink_ui::arena::HitBox<aidoku_kindle::eink_ui::state::Action>>>::reserve
+<kindle_eink_ui::types::RectI32>::expand_to_min_clamped
+<kindle_eink_ui::display_list::DisplayList>::build_from_arena::<aidoku_kindle::eink_ui::state::Action>
+<kindle_eink_ui::display_list::DisplayList>::clear
+kindle_eink_ui::display_list::emit_node::<aidoku_kindle::eink_ui::state::Action>
+<kindle_eink_ui::types::RectI32>::intersect
+<alloc::vec::Vec<kindle_eink_ui::display_list::TaggedCmd>>::push_mut
+<kindle_eink_ui::display_list::DisplayList>::intern_str
+kindle_imaging::fit::plan_image_fit
+<kindle_eink_ui::runtime::EinkRuntime<aidoku_kindle::eink_ui::state::AidokuEinkApp, kindle_eink_ui::runtime::linux_fb::KindleFbBackend>>::resolve_policy_intent
+<kindle_eink_ui::diff::TileDiffer>::diff
+<kindle_eink_ui::surface::PhysicalSurface>::render_display_list
+<kindle_eink_ui::surface::PhysicalSurface>::fill_rect
+kindle_eink_ui::icons::draw_icon
+<kindle_eink_ui::icons::IconPainter>::circle_stroke
+<kindle_eink_ui::icons::IconPainter>::put_cov
+<kindle_eink_ui::icons::IconPainter>::line
+<kindle_eink_ui::surface::PhysicalSurface>::draw_text
+<kindle_eink_ui::font::skrifa_impl::SkrifaFace as kindle_eink_ui::font::FontFaceEngine>::metrics
+<read_fonts::tables::head::Head>::x_min
+<read_fonts::tables::head::Head>::y_min
+<read_fonts::tables::head::Head>::x_max
+<read_fonts::tables::head::Head>::y_max
+<read_fonts::tables::post::Post as read_fonts::read::FontRead>::read
+<read_fonts::tables::post::Post>::is_fixed_pitch
+<read_fonts::tables::post::Post>::italic_angle
+<read_fonts::tables::post::Post>::underline_position
+<read_fonts::tables::post::Post>::underline_thickness
+<read_fonts::tables::hhea::Hhea>::advance_width_max
+<read_fonts::tables::os2::Os2 as read_fonts::read::FontRead>::read
+<read_fonts::tables::os2::Os2>::fs_selection
+<read_fonts::font_data::FontData>::read_at::<read_fonts::tables::os2::SelectionFlags>
+<read_fonts::tables::os2::Os2>::x_avg_char_width
+<read_fonts::tables::os2::Os2>::s_cap_height
+<read_fonts::tables::os2::Os2>::s_cap_height_byte_range
+<read_fonts::tables::os2::Os2>::sx_height_byte_range
+<read_fonts::tables::os2::Os2>::ul_code_page_range_2_byte_range
+<read_fonts::tables::os2::Os2>::ul_code_page_range_1_byte_range
+<read_fonts::tables::os2::Os2>::version
+<read_fonts::tables::os2::Os2>::sx_height
+<read_fonts::tables::os2::Os2>::y_strikeout_position
+<read_fonts::tables::os2::Os2>::y_strikeout_size
+<read_fonts::tables::hhea::Hhea>::ascender
+<read_fonts::tables::hhea::Hhea>::descender
+<read_fonts::tables::hhea::Hhea>::line_gap
+<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&u16>
+<kindle_eink_ui::font::GlyphAtlas>::get_or_rasterize
+<kindle_eink_ui::font::skrifa_impl::SkrifaFace as kindle_eink_ui::font::FontFaceEngine>::rasterize
+<read_fonts::FontRef as skrifa::provider::MetadataProvider>::outline_glyphs
+<skrifa::outline::OutlineGlyphCollection>::new
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::expect_table::<read_fonts::tables::varc::Varc>
+<skrifa::outline::glyf::Outlines>::new
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::expect_table::<read_fonts::tables::head::Head>
+<read_fonts::tables::head::Head>::flags
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::loca::<core::option::Option<bool>>
+<skrifa::outline::cff::Outlines>::new
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::expect_table::<read_fonts::ps::cff::v2::Cff2>
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::expect_table::<read_fonts::ps::cff::v1::Cff>
+<read_fonts::ps::cff::v1::Cff as read_fonts::read::FontRead>::read
+<read_fonts::ps::cff::v1::CffHeader>::trailing_data
+<read_fonts::ps::cff::v1::CffHeader>::trailing_data_byte_range
+<read_fonts::ps::cff::v1::CffHeader>::_padding_byte_range
+<read_fonts::ps::cff::v1::CffHeader>::hdr_size
+<read_fonts::ps::cff::v1::Index>::size_in_bytes
+<read_fonts::ps::cff::v1::Index>::count
+<read_fonts::ps::cff::v1::Index>::offsets
+<read_fonts::ps::cff::v1::Index>::offsets_byte_range
+<read_fonts::ps::cff::v1::Index>::off_size
+<read_fonts::ps::cff::v1::Index>::get_offset
+read_fonts::ps::cff::index::read_offset
+<skrifa::outline::metrics::GlyphHMetrics>::new
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::hmtx
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::expect_table::<read_fonts::tables::hhea::Hhea>
+<read_fonts::FontRef as read_fonts::table_provider::TableProvider>::expect_table::<read_fonts::tables::hvar::Hvar>
+<read_fonts::ps::cff::v1::Cff>::top_dicts
+<read_fonts::ps::cff::v1::Index>::get
+<read_fonts::ps::cff::v1::Index>::data
+<read_fonts::ps::cff::v1::Index>::data_byte_range
+<read_fonts::ps::cff::v1::Cff>::offset_data
+<skrifa::outline::cff::TopDict>::new
+read_fonts::ps::cff::dict::entries
+<core::iter::sources::from_fn::FromFn<read_fonts::ps::cff::dict::entries::{closure#0}> as core::iter::traits::iterator::Iterator>::next
+<read_fonts::font_data::Cursor>::remaining_bytes
+read_fonts::ps::cff::dict::parse_token
+<read_fonts::font_data::Cursor>::read::<u8>
+<read_fonts::font_data::FontData>::read_at::<u8>
+read_fonts::ps::num::parse_int
+<read_fonts::ps::cff::stack::Stack>::push::<read_fonts::ps::cff::stack::Number>
+<read_fonts::ps::cff::stack::Stack>::push_impl
+read_fonts::ps::cff::dict::parse_entry
+<read_fonts::font_data::Cursor>::position
+<read_fonts::ps::cff::stack::Stack>::pop_i32
+<read_fonts::ps::cff::stack::Stack>::get_i32
+<read_fonts::ps::cff::stack::Stack>::pop_fixed
+<read_fonts::font_data::Cursor>::read::<i16>
+<read_fonts::font_data::FontData>::read_at::<i16>
+<read_fonts::ps::num::BcdComponents>::parse
+<read_fonts::ps::num::BcdComponents>::value
+<read_fonts::font_data::Cursor>::read::<i32>
+<read_fonts::font_data::FontData>::read_at::<i32>
+<read_fonts::ps::cff::v1::FdSelect as read_fonts::read::FontRead>::read
+<read_fonts::ps::cff::index::Index>::new
+<read_fonts::ps::cff::v1::Cff>::global_subrs
+<skrifa::outline::OutlineGlyphCollection>::get
+<skrifa::outline::cff::Outlines as core::clone::Clone>::clone
+<skrifa::outline::cff::Outlines>::subfont_index
+<read_fonts::ps::cff::v1::FdSelect>::font_index
+<read_fonts::ps::cff::v1::FdSelectFormat3>::ranges
+<read_fonts::ps::cff::v1::FdSelectFormat3>::ranges_byte_range
+<read_fonts::ps::cff::v1::FdSelectFormat3>::n_ranges
+<read_fonts::font_data::FontData>::read_array::<read_fonts::ps::cff::v1::FdSelectRange3>
+<skrifa::outline::hint::HintingInstance>::new::<skrifa::instance::LocationRef, skrifa::outline::hint::HintingOptions>
+<skrifa::outline::hint::HintingInstance>::reconfigure::<skrifa::instance::LocationRef, skrifa::outline::hint::HintingOptions>
+<skrifa::outline::hint::Engine>::resolve_auto_fallback
+<skrifa::outline::cff::Outlines>::subfont_count
+<read_fonts::ps::cff::index::Index>::count
+<skrifa::outline::cff::Outlines>::subfont
+<read_fonts::ps::cff::index::Index>::get
+<read_fonts::font_data::FontData>::read_array::<u8>
+<skrifa::outline::cff::hint::HintParams as core::default::Default>::default
+<read_fonts::ps::hinting::Blues as core::default::Default>::default
+<[(font_types::fixed::Fixed, font_types::fixed::Fixed); 7] as core::default::Default>::default
+<read_fonts::ps::hinting::Blues>::values
+<[skrifa::outline::cff::hint::BlueZone; 12] as core::ops::index::IndexMut<core::ops::range::RangeTo<usize>>>::index_mut
+core::ptr::drop_glue::<skrifa::outline::hint::HinterKind>
+core::ptr::drop_glue::<core::option::Option<skrifa::outline::hint::HintingInstance>>
+<skrifa::outline::DrawSettings>::hinted
+<skrifa::outline::OutlineGlyph>::draw::<skrifa::outline::DrawSettings, kindle_eink_ui::font::skrifa_impl::YFlipPen>
+<skrifa::outline::hint::HintingInstance>::is_enabled
+<skrifa::outline::cff::Outlines>::draw::<kindle_eink_ui::font::skrifa_impl::YFlipPen>
+<read_fonts::font_data::FontData>::read_at::<font_types::uint24::Uint24>
+<font_types::uint24::Uint24 as font_types::raw::Scalar>::read
+<font_types::uint24::Uint24>::from_be_bytes
+<skrifa::outline::cff::Subfont>::subrs
+<skrifa::outline::cff::Subfont>::blend_state
+<skrifa::outline::cff::hint::HintingSink<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>>>::new
+<skrifa::outline::cff::hint::HintMap>::new
+<skrifa::outline::cff::CharstringEvaluator>::evaluate::<skrifa::outline::cff::hint::HintingSink<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>>>
+<read_fonts::ps::cs::Evaluator<skrifa::outline::cff::hint::HintingSink<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>>>>::evaluate_impl
+<read_fonts::ps::cs::Operator>::read
+<read_fonts::ps::cs::Evaluator<skrifa::outline::cff::hint::HintingSink<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>>>>::evaluate_operator
+<(&[u8], &read_fonts::ps::cff::index::Index, &read_fonts::ps::cff::index::Index, &read_fonts::ps::cff::index::Index) as read_fonts::ps::cs::CharstringContext>::subr
+<read_fonts::ps::cff::index::Index>::subr_bias
+<read_fonts::ps::cff::stack::Stack>::get_fixed
+<skrifa::outline::cff::hint::HintingSink<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>> as read_fonts::ps::cs::CommandSink>::move_to
+skrifa::outline::cff::hint::trunc
+<skrifa::outline::cff::hint::HintMap>::build
+<skrifa::outline::cff::hint::HintMap>::insert
+<skrifa::outline::cff::hint::HintMap>::adjust
+<skrifa::outline::cff::hint::HintMap>::transform
+<read_fonts::ps::cs::Evaluator<skrifa::outline::cff::hint::HintingSink<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>>>>::emit_line
+<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>>::flush_pending
+<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>> as read_fonts::ps::cs::CommandSink>::close
+<kindle_eink_ui::raster::BoundedRasterizer>::rasterize
+kindle_eink_ui::raster::eink_gamma_lut
+<core::iter::adapters::take::Take<core::iter::adapters::enumerate::Enumerate<core::slice::iter::IterMut<u8>>> as core::iter::traits::iterator::Iterator>::nth
+<alloc::sync::Arc<[u8]> as core::convert::From<alloc::vec::Vec<u8>>>::from
+core::ptr::drop_glue::<std::sync::poison::mutex::MutexGuard<kindle_eink_ui::font::skrifa_impl::SkrifaCache>>
+<hashbrown::map::HashMap<kindle_eink_ui::font::GlyphKey, usize, std::hash::random::RandomState>>::remove::<kindle_eink_ui::font::GlyphKey>
+<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&kindle_eink_ui::font::GlyphKey>
+<kindle_eink_ui::surface::PhysicalSurface>::blit_glyph
+<read_fonts::ps::cs::Evaluator<skrifa::outline::cff::hint::HintingSink<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>>>>::emit_curves::<3>
+<skrifa::outline::cff::hint::HintingSink<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>> as read_fonts::ps::cs::CommandSink>::curve_to
+<kindle_eink_ui::raster::BoundedRasterizer>::flatten_cubic
+core::ptr::drop_glue::<skrifa::outline::hint::HintingOptions>
+<read_fonts::ps::cs::Evaluator<skrifa::outline::cff::hint::HintingSink<read_fonts::ps::cs::NopFilterSink<skrifa::outline::cff::PenSink<kindle_eink_ui::font::skrifa_impl::YFlipPen>>>>>::read_width
+<kindle_hw::weighted_lru::WeightedLru<kindle_eink_ui::font::GlyphKey, kindle_eink_ui::font::GlyphBitmap>>::unlink
+<read_fonts::ps::cff::stack::Stack>::fixed_array::<2>
+<kindle_eink_ui::surface::PhysicalSurface>::stroke_rect
+<(&[u8], &read_fonts::ps::cff::index::Index, &read_fonts::ps::cff::index::Index, &read_fonts::ps::cff::index::Index) as read_fonts::ps::cs::CharstringContext>::global_subr
+<kindle_eink_ui::surface::PhysicalSurface>::blit_image
+core::unicode::unicode_data::white_space::lookup
+<kindle_eink_ui::icons::IconPainter>::polyline
+<kindle_eink_ui::icons::IconPainter>::rect_stroke
+<kindle_eink_ui::icons::IconPainter>::dot
+<kindle_eink_ui::runtime::linux_fb::KindleFbBackend as kindle_eink_ui::runtime::DisplayBackend>::present
+<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::invoke_abi
+<kindle_eink_ui::runtime::linux_fb::KindleFbBackend as kindle_eink_ui::runtime::DisplayBackend>::wait_for_complete
+<core::option::Option<alloc::string::String>>::unwrap_or_else::<aidoku_kindle::demo::primary_id>
+<kindle_eink_ui::runtime::EinkRuntime<aidoku_kindle::eink_ui::state::AidokuEinkApp, kindle_eink_ui::runtime::linux_fb::KindleFbBackend>>::dispatch
+<aidoku_kindle::eink_ui::state::AidokuEinkApp as kindle_eink_ui::runtime::EinkApp>::update
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::open_reader
+<core::result::Result<core::option::Option<aidoku_kindle::domain::Book>, anyhow::Error>>::ok
+<aidoku_kindle::store::Store>::chapters
+<rusqlite::statement::Statement>::query_map::<alloc::string::String, [&str; 1], aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>
+core::iter::adapters::try_process::<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#1}>, aidoku_kindle::domain::Chapter, core::result::Result<core::convert::Infallible, anyhow::Error>, <core::result::Result<alloc::vec::Vec<aidoku_kindle::domain::Chapter>, anyhow::Error> as core::iter::traits::collect::FromIterator<core::result::Result<aidoku_kindle::domain::Chapter, anyhow::Error>>>::from_iter<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#1}>>::{closure#0}, alloc::vec::Vec<aidoku_kindle::domain::Chapter>>
+<alloc::vec::Vec<aidoku_kindle::domain::Chapter> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<aidoku_kindle::domain::Chapter, core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>>::from_iter
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::next
+<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold::<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::Chapter, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>>
+<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#1}> as core::iter::traits::iterator::Iterator>::try_fold::<(), <core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>> as core::iter::traits::iterator::Iterator>::try_fold<(), core::iter::traits::iterator::Iterator::try_for_each::call<aidoku_kindle::domain::Chapter, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>::Break>::{closure#0}, core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>>::{closure#0}, core::ops::control_flow::ControlFlow<core::ops::control_flow::ControlFlow<aidoku_kindle::domain::Chapter>>>
+<&mut aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0} as core::ops::function::FnOnce<(&rusqlite::row::Row,)>>::call_once
+<alloc::vec::Vec<aidoku_kindle::domain::Chapter>>::extend_desugared::<core::iter::adapters::GenericShunt<core::iter::adapters::map::Map<rusqlite::row::MappedRows<aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#0}>, aidoku_kindle::store::query_documents<aidoku_kindle::domain::Chapter, [&str; 1]>::{closure#1}>, core::result::Result<core::convert::Infallible, anyhow::Error>>>
+<core::result::Result<alloc::vec::Vec<aidoku_kindle::domain::Chapter>, anyhow::Error>>::unwrap_or_default
+<aidoku_kindle::store::Store>::progress
+<rusqlite::statement::Statement>::query_row::<aidoku_kindle::domain::Progress, [&str; 1], aidoku_kindle::store::read_progress>
+aidoku_kindle::store::read_progress
+<core::result::Result<aidoku_kindle::domain::Progress, rusqlite::error::Error> as rusqlite::OptionalExtension<aidoku_kindle::domain::Progress>>::optional
+<alloc::vec::Vec<aidoku_kindle::domain::Chapter> as core::ops::index::Index<usize>>::index
+<aidoku_kindle::store::Store>::has_bookmark
+<rusqlite::statement::Statement>::query_row::<bool, &[&dyn rusqlite::types::to_sql::ToSql], <aidoku_kindle::store::Store>::has_bookmark::{closure#0}>
+<rusqlite::statement::Statement>::query::<&[&dyn rusqlite::types::to_sql::ToSql]>
+<core::result::Result<bool, anyhow::Error>>::unwrap_or
+core::ptr::drop_glue::<core::option::Option<aidoku_kindle::eink_ui::state::Screen>>
+core::ptr::drop_glue::<core::option::Option<aidoku_kindle::eink_ui::state::ReaderSession>>
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::prepare_current_reader_page
+<core::option::Option<&aidoku_kindle::domain::Page>>::cloned
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::reader_fit
+<aidoku_kindle::imaging::reader_fit::ReaderFit>::from_key
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::spatial_dither
+<aidoku_kindle::domain::Preferences>::normalized_dither_method
+<aidoku_kindle::imaging::reader_fit::ReaderFit>::key
+<aidoku_kindle::eink_ui::imaging_bridge::MangaImageCache>::get_cached_page
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::read_page_bytes
+std::fs::read::<&std::path::PathBuf>
+aidoku_kindle::eink_ui::imaging_bridge::prepare_manga_page_preencoded
+aidoku_kindle::imaging::reader_fit::decode
+aidoku_kindle::imaging::contrast_table
+kindle_imaging::png_luma::decode_png_direct_luma_with_cancel::<aidoku_kindle::imaging::try_decode_reader_png_grayscale::{closure#0}>
+aidoku_kindle::imaging::try_decode_reader_png_grayscale::{closure#0}
+core::ptr::drop_glue::<core::result::Result<(), anyhow::Error>>
+<alloc::boxed::Box<[u8]>>::new_uninit_slice
+<png::decoder::read_decoder::ReadDecoder<core::io::cursor::Cursor<&[u8]>>>::decode_next_without_image_data
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::output_line_size
+<kindle_imaging::pool::PixelBufferPool>::take_overwrite
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::next_row
+<png::decoder::Reader<core::io::cursor::Cursor<&[u8]>>>::next_interlaced_row
+<png::decoder::unfiltering_buffer::UnfilteringBuffer>::as_mut_vec
+<png::decoder::unfiltering_buffer::UnfilteringBuffer>::unfilter_curr_row
+<png::decoder::zlib::ZlibStream>::reset
+core::ptr::drop_glue::<png::decoder::read_decoder::ReadDecoder<core::io::cursor::Cursor<&[u8]>>>
+core::ptr::drop_glue::<alloc::io::buffered::bufreader::buffer::Buffer>
+<core::option::Option<image::images::buffer::ImageBuffer<image::color::Luma<u8>, alloc::vec::Vec<u8>>> as anyhow::Context<image::images::buffer::ImageBuffer<image::color::Luma<u8>, alloc::vec::Vec<u8>>, core::convert::Infallible>>::context::<&str>
+aidoku_kindle::imaging::white_border_crop
+<alloc::vec::Vec<u8> as core::ops::index::Index<core::ops::range::RangeTo<usize>>>::index
+aidoku_kindle::imaging::white_border_crop::{closure#0}
+<core::slice::iter::ChunksExact<u8> as core::iter::traits::iterator::Iterator>::size_hint
+<core::ops::range::RangeFrom<usize> as core::slice::index::SliceIndex<[u8]>>::index
+aidoku_kindle::imaging::bounded_crop
+aidoku_kindle::imaging::reader_fit::geometry
+<aidoku_kindle::imaging::reader_raster::Axis>::range
+aidoku_kindle::imaging::reader_raster::plan_bytes
+<alloc::vec::Vec<aidoku_kindle::imaging::reader_raster::HorizontalColumn>>::try_reserve_exact
+<alloc::vec::Vec<f32>>::try_reserve_exact
+<aidoku_kindle::imaging::reader_raster::Axis>::append_weights
+aidoku_kindle::imaging::cover_kernels::available
+<std::sync::once::Once>::call_once_force::<<std::sync::once_lock::OnceLock<core::option::Option<aidoku_kindle::imaging::cover_kernels::Kernels>>>::initialize<<std::sync::once_lock::OnceLock<core::option::Option<aidoku_kindle::imaging::cover_kernels::Kernels>>>::get_or_init<aidoku_kindle::imaging::cover_kernels::available::{closure#0}>::{closure#0}, !>::{closure#0}>::{closure#0}
+<alloc::vec::Vec<u32>>::with_capacity
+<alloc::vec::Vec<u16>>::with_capacity
+<aidoku_kindle::imaging::reader_raster::HorizontalPlan>::weights
+<alloc::vec::Vec<f32> as core::ops::index::Index<core::ops::range::Range<usize>>>::index
+aidoku_kindle::imaging::reader_raster::quantize_weights_q8
+<alloc::vec::Vec<u16>>::push
+<alloc::raw_vec::RawVec<u16>>::grow_one
+aidoku_kindle::imaging::reader_raster::trim_zero_weights_q8
+<alloc::vec::Vec<u16>>::extend_from_slice
+<alloc::vec::Vec<u16> as alloc::vec::spec_extend::SpecExtend<&u16, core::slice::iter::Iter<u16>>>::spec_extend
+<alloc::vec::Vec<u16>>::reserve
+<alloc::vec::Vec<u16> as core::ops::index::Index<usize>>::index
+<alloc::vec::Vec<u16> as core::ops::index::IndexMut<usize>>::index_mut
+<core::iter::adapters::zip::Zip<core::slice::iter::Iter<u32>, core::slice::iter::Iter<u16>> as core::iter::adapters::zip::ZipImpl<core::slice::iter::Iter<u32>, core::slice::iter::Iter<u16>>>::new
+<alloc::vec::Vec<u16> as core::ops::index::Index<core::ops::range::Range<usize>>>::index
+<image::images::buffer::ImageBuffer<image::color::Luma<u8>, alloc::vec::Vec<u8>>>::new
+kindle_imaging::decode_scheduler::current_work_context
+<core::ops::range::RangeTo<usize> as core::slice::index::SliceIndex<[u8]>>::index_mut
+<alloc::vec::Vec<(usize, &mut [u8])> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<(usize, &mut [u8]), core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::ChunksMut<u8>>, aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#2}>>>::from_iter
+<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::ChunksMut<u8>>, aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#2}> as core::iter::traits::iterator::Iterator>::size_hint
+<alloc::vec::Vec<(usize, &mut [u8])>>::extend_trusted::<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::ChunksMut<u8>>, aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#2}>>
+<alloc::vec::Vec<(usize, &mut [u8])>>::reserve
+<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::ChunksMut<u8>>, aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#2}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<(usize, &mut [u8]), <alloc::vec::Vec<(usize, &mut [u8])>>::extend_trusted<core::iter::adapters::map::Map<core::iter::adapters::enumerate::Enumerate<core::slice::iter::ChunksMut<u8>>, aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#2}>>::{closure#0}>::{closure#0}>
+std::thread::scoped::scope::<aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#3}, core::result::Result<(), anyhow::Error>>
+<std::thread::scoped::Scope>::spawn::<aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#3}::{closure#0}, core::result::Result<(), anyhow::Error>>
+<std::thread::builder::Builder>::spawn_scoped::<aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#3}::{closure#0}, core::result::Result<(), anyhow::Error>>
+std::thread::lifecycle::spawn_unchecked::<aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#3}::{closure#0}, core::result::Result<(), anyhow::Error>>
+<alloc::vec::into_iter::IntoIter<(usize, &mut [u8])> as core::ops::drop::Drop>::drop
+<<alloc::vec::into_iter::IntoIter<_, _> as core::ops::drop::Drop>::drop::DropGuard<(usize, &mut [u8]), alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<(usize, &mut [u8])> as core::ops::drop::Drop>::drop
+aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#1}
+<alloc::vec::Vec<u16>>::try_reserve_exact
+<core::result::Result<(), alloc::collections::TryReserveError> as anyhow::Context<(), alloc::collections::TryReserveError>>::context::<&str>
+<alloc::vec::Vec<u16>>::resize
+<alloc::vec::Vec<u16>>::extend_with
+<aidoku_kindle::imaging::reader_raster::Axis>::weights
+<alloc::vec::Vec<u16> as core::ops::index::IndexMut<core::ops::range::RangeTo<usize>>>::index_mut
+<alloc::vec::Vec<u8> as core::ops::index::Index<core::ops::range::Range<usize>>>::index
+<aidoku_kindle::imaging::reader_raster::PostLuts>::row_tables_8
+<alloc::vec::Vec<u32> as core::ops::index::Index<core::ops::range::Range<usize>>>::index
+<[&[u8; 256]; 8]>::try_map::<core::ops::try_trait::NeverShortCircuit<*const u8>, <core::ops::try_trait::NeverShortCircuit<*const u8>>::wrap_mut_1<&[u8; 256], <aidoku_kindle::imaging::cover_kernels::Kernels>::horiz_q8_tri2_lut8::{closure#0}>::{closure#0}>
+<std::thread::lifecycle::spawn_unchecked<aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#3}::{closure#0}, core::result::Result<(), anyhow::Error>>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+std::sys::backtrace::__rust_begin_short_backtrace::<std::thread::lifecycle::spawn_unchecked<aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#3}::{closure#0}, core::result::Result<(), anyhow::Error>>::{closure#1}::{closure#0}::{closure#0}, ()>
+std::sys::backtrace::__rust_begin_short_backtrace::<aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#3}::{closure#0}, core::result::Result<(), anyhow::Error>>
+kindle_imaging::decode_scheduler::with_work_context::<(), anyhow::Error, aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#3}::{closure#0}::{closure#0}>
+<std::thread::local::LocalKey<core::cell::RefCell<kindle_imaging::decode_scheduler::WorkContext>>>::with::<kindle_imaging::decode_scheduler::with_work_context<(), anyhow::Error, aidoku_kindle::imaging::reader_raster::resize_region_with_plan_budget::{closure#3}::{closure#0}::{closure#0}>::{closure#0}, kindle_imaging::decode_scheduler::WorkContext>
+<kindle_imaging::decode_scheduler::WORK_CONTEXT::{K#0}::{closure#0} as core::ops::function::FnOnce<(core::option::Option<&mut core::option::Option<core::cell::RefCell<kindle_imaging::decode_scheduler::WorkContext>>>,)>>::call_once
+<std::thread::scoped::ScopedJoinHandle<core::result::Result<(), anyhow::Error>>>::join
+<std::thread::lifecycle::JoinInner<core::result::Result<(), anyhow::Error>>>::join
+<kindle_imaging::decode_scheduler::ContextGuard as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<core::option::Option<core::result::Result<core::result::Result<(), anyhow::Error>, alloc::boxed::Box<dyn core::any::Any + core::marker::Send>>>>
+core::ptr::drop_glue::<alloc::sync::Arc<std::thread::lifecycle::Packet<core::result::Result<(), anyhow::Error>>>>
+std::sys::thread_local::native::eager::destroy::<core::cell::RefCell<kindle_imaging::decode_scheduler::WorkContext>>
+core::ptr::drop_glue::<core::option::Option<kindle_imaging::decode_scheduler::DecodeCancellation>>
+core::ptr::drop_glue::<std::thread::thread::Thread>
+<alloc::sync::Arc<std::thread::lifecycle::Packet<core::result::Result<(), anyhow::Error>>>>::drop_slow
+<std::thread::lifecycle::Packet<core::result::Result<(), anyhow::Error>> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<core::result::Result<(), alloc::boxed::Box<dyn core::any::Any + core::marker::Send>>>
+core::ptr::drop_glue::<alloc::sync::Arc<std::thread::scoped::ScopeData>>
+<alloc::sync::Weak<std::thread::lifecycle::Packet<core::result::Result<(), anyhow::Error>>, &alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<&alloc::alloc::Global as core::alloc::Allocator>::deallocate
+<alloc::vec::into_iter::IntoIter<std::thread::scoped::ScopedJoinHandle<core::result::Result<(), anyhow::Error>>> as core::ops::drop::Drop>::drop
+<<alloc::vec::into_iter::IntoIter<_, _> as core::ops::drop::Drop>::drop::DropGuard<std::thread::scoped::ScopedJoinHandle<core::result::Result<(), anyhow::Error>>, alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<std::thread::scoped::ScopedJoinHandle<core::result::Result<(), anyhow::Error>>> as core::ops::drop::Drop>::drop
+<alloc::sync::Arc<std::thread::scoped::ScopeData>>::drop_slow
+<alloc::sync::Weak<std::thread::scoped::ScopeData, &alloc::alloc::Global> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<core::option::Option<aidoku_kindle::imaging::reader_raster::HorizontalTriQ8>>
+core::ptr::drop_glue::<core::option::Option<aidoku_kindle::imaging::reader_raster::HorizontalPlan>>
+core::ptr::drop_glue::<aidoku_kindle::imaging::reader_raster::HorizontalPlan>
+<alloc::raw_vec::RawVec<aidoku_kindle::imaging::reader_raster::HorizontalColumn> as core::ops::drop::Drop>::drop
+aidoku_kindle::eink_ui::imaging_bridge::preencode_upright_gray_image
+<alloc::vec::Vec<u8> as core::ops::index::Index<usize>>::index
+<alloc::vec::Vec<u8> as core::ops::index::IndexMut<usize>>::index_mut
+<alloc::sync::Arc<[u8]>>::allocate_for_layout::<<alloc::sync::Arc<[u8]>>::allocate_for_slice_in::{closure#0}, <alloc::sync::Arc<[u8]>>::allocate_for_slice_in::{closure#1}>
+<alloc::raw_vec::RawVec<u8, &alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVecInner<&alloc::alloc::Global>>::deallocate
+<core::result::Result<kindle_eink_ui::types::GrayImageRef, anyhow::Error>>::ok
+<aidoku_kindle::eink_ui::imaging_bridge::MangaImageCache>::insert_page
+<hashbrown::map::HashMap<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>>::contains_key::<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>
+<alloc::collections::vec_deque::VecDeque<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>>::push_back_mut
+<alloc::collections::vec_deque::VecDeque<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>>::grow
+<alloc::raw_vec::RawVec<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>>::grow_one
+<hashbrown::map::HashMap<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>>::insert
+<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>
+<std::hash::random::DefaultHasher as core::hash::Hasher>::write_usize
+<u32 as core::hash::Hash>::hash::<std::hash::random::DefaultHasher>
+<std::hash::random::DefaultHasher as core::hash::Hasher>::write_u32
+<bool as core::hash::Hash>::hash::<std::hash::random::DefaultHasher>
+<hashbrown::raw::RawTable<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef)>>::reserve::<hashbrown::map::make_hasher<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>::{closure#0}>
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::persist_reader_progress
+aidoku_kindle::eink_ui::state::unix_now_secs
+<anyhow::Error as core::ops::drop::Drop>::drop
+anyhow::error::object_drop::<anyhow::wrapper::MessageError<&str>>
+core::ptr::drop_glue::<core::option::Option<std::backtrace::Backtrace>>
+<alloc::boxed::Box<anyhow::error::ErrorImpl<anyhow::wrapper::MessageError<&str>>> as core::ops::drop::Drop>::drop
+<aidoku_kindle::store::Store>::record_book_open
+<alloc::collections::vec_deque::VecDeque<aidoku_kindle::eink_ui::state::Action>>::pop_front
+aidoku_kindle::eink_ui::views::view_reader
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::zstack::<aidoku_kindle::eink_ui::views::view_reader::{closure#0}>
+<kindle_eink_ui::arena::Ui<aidoku_kindle::eink_ui::state::Action>>::container::<aidoku_kindle::eink_ui::views::view_reader::{closure#0}>
+<kindle_hw::refresh_policy::RefreshScheduler>::plan
+<kindle_hw::refresh_policy::RefreshScheduler>::plan_with_scene
+<kindle_eink_ui::surface::PhysicalSurface>::map_rect_to_fb
+core::ptr::drop_glue::<kindle_eink_ui::runtime::AppContext<aidoku_kindle::eink_ui::state::Action>>
+<alloc::collections::vec_deque::VecDeque<aidoku_kindle::eink_ui::state::Action> as core::ops::drop::Drop>::drop
+<alloc::collections::vec_deque::VecDeque<aidoku_kindle::eink_ui::state::Action>>::slice_ranges::<core::ops::range::RangeFull>
+core::slice::index::range::<core::ops::range::RangeFull>
+core::slice::index::into_slice_range
+core::ptr::drop_glue::<[aidoku_kindle::eink_ui::state::Action]>
+<alloc::collections::vec_deque::Dropper<aidoku_kindle::eink_ui::state::Action> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<aidoku_kindle::eink_ui::state::Action> as core::ops::drop::Drop>::drop
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::prewarm_reader_pages
+<alloc::vec::Vec<(usize, aidoku_kindle::domain::Page)> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<(usize, aidoku_kindle::domain::Page), core::iter::adapters::filter_map::FilterMap<core::ops::range::RangeInclusive<usize>, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::prewarm_reader_pages::{closure#0}>>>::from_iter
+<core::iter::adapters::filter_map::FilterMap<core::ops::range::RangeInclusive<usize>, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::prewarm_reader_pages::{closure#0}> as core::iter::traits::iterator::Iterator>::next
+core::iter::traits::iterator::Iterator::find_map::check::<usize, (usize, aidoku_kindle::domain::Page), &mut <aidoku_kindle::eink_ui::state::AidokuEinkApp>::prewarm_reader_pages::{closure#0}>::{closure#0}
+<&mut <aidoku_kindle::eink_ui::state::AidokuEinkApp>::prewarm_reader_pages::{closure#0} as core::ops::function::FnMut<(usize,)>>::call_mut
+<core::iter::adapters::filter_map::FilterMap<core::ops::range::RangeInclusive<usize>, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::prewarm_reader_pages::{closure#0}> as core::iter::traits::iterator::Iterator>::size_hint
+<alloc::vec::Vec<(usize, aidoku_kindle::domain::Page)>>::extend_desugared::<core::iter::adapters::filter_map::FilterMap<core::ops::range::RangeInclusive<usize>, <aidoku_kindle::eink_ui::state::AidokuEinkApp>::prewarm_reader_pages::{closure#0}>>
+<alloc::vec::Vec<(usize, aidoku_kindle::domain::Page)>>::reserve
+<hashbrown::raw::RawTable<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef)>>::find::<hashbrown::map::equivalent_key<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef>::{closure#0}>
+<hashbrown::raw::RawTable<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef)>>::reserve_rehash::<hashbrown::map::make_hasher<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>::{closure#0}>::{closure#0}
+<alloc::collections::vec_deque::VecDeque<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>>::pop_front
+<hashbrown::map::HashMap<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>>::remove::<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>
+<hashbrown::map::HashMap<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef, std::hash::random::RandomState>>::remove_entry::<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>
+<hashbrown::raw::RawTable<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef)>>::remove_entry::<hashbrown::map::equivalent_key<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef>::{closure#0}>
+hashbrown::map::equivalent_key::<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef>::{closure#0}
+<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey as hashbrown::Equivalent<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>>::equivalent
+<hashbrown::raw::RawTable<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef)>>::remove
+<hashbrown::raw::RawTable<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef)>>::erase_no_drop
+<hashbrown::raw::RawTableInner>::erase
+<alloc::vec::into_iter::IntoIter<(usize, aidoku_kindle::domain::Page)> as core::ops::drop::Drop>::drop
+<<alloc::vec::into_iter::IntoIter<_, _> as core::ops::drop::Drop>::drop::DropGuard<(usize, aidoku_kindle::domain::Page), alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<(usize, aidoku_kindle::domain::Page)> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<aidoku_kindle::eink_ui::bench::PageTurnSample>>::with_capacity
+<core::ops::range::RangeInclusive<usize> as core::iter::traits::iterator::Iterator>::next
+<aidoku_kindle::eink_ui::state::AidokuEinkApp>::step_reader_page
+<kindle_eink_ui::runtime::AppContext<aidoku_kindle::eink_ui::state::Action>>::request_refresh
+<alloc::sync::Arc<[u8]>>::drop_slow
+<kindle_hw::refresh::RefreshWaveform as core::fmt::Debug>::fmt
+<alloc::vec::Vec<aidoku_kindle::eink_ui::bench::PageTurnSample>>::push
+<alloc::vec::Vec<f64> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<f64, core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::slice::iter::Iter<aidoku_kindle::eink_ui::bench::PageTurnSample>, aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::{closure#2}>, aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::{closure#3}>>>::from_iter
+<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::slice::iter::Iter<aidoku_kindle::eink_ui::bench::PageTurnSample>, aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::{closure#2}>, aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::{closure#3}> as core::iter::traits::iterator::Iterator>::next
+<alloc::vec::Vec<f64>>::extend_desugared::<core::iter::adapters::map::Map<core::iter::adapters::filter::Filter<core::slice::iter::Iter<aidoku_kindle::eink_ui::bench::PageTurnSample>, aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::{closure#2}>, aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::{closure#3}>>
+<alloc::vec::Vec<f64>>::reserve
+core::slice::sort::shared::smallsort::insertion_sort_shift_left::<f64, <[f64]>::sort_by<aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::{closure#4}>::{closure#0}>
+core::slice::sort::shared::smallsort::insert_tail::<f64, <[f64]>::sort_by<aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::{closure#4}>::{closure#0}>
+<f64>::total_cmp
+<alloc::vec::Vec<f64> as core::ops::index::Index<usize>>::index
+<kindle_eink_ui::surface::SurfaceGeometry>::canvas_size
+<kindle_hw::profile::DeviceProfile>::id
+std::fs::create_dir_all::<&std::path::Path>
+serde_json::ser::to_vec_pretty::<aidoku_kindle::eink_ui::bench::PerfBenchReport>
+<aidoku_kindle::eink_ui::bench::PerfBenchReport as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::Serializer>::serialize_map
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, alloc::string::String>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeMap>::serialize_key::<str>
+<serde_json::ser::PrettyFormatter as serde_json::ser::Formatter>::begin_object_key::<&mut alloc::vec::Vec<u8>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::Serializer>::serialize_str
+serde_json::ser::format_escaped_str::<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter>
+serde_json::ser::format_escaped_str_contents::<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter>
+<serde_json::ser::PrettyFormatter as serde_json::ser::Formatter>::begin_object_value::<&mut alloc::vec::Vec<u8>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, [u32; 2]>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::Serializer>::serialize_seq
+<serde_json::ser::PrettyFormatter as serde_json::ser::Formatter>::begin_array_value::<&mut alloc::vec::Vec<u8>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeSeq>::end
+<serde_json::ser::PrettyFormatter as serde_json::ser::Formatter>::end_array::<&mut alloc::vec::Vec<u8>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, u64>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::Serializer>::serialize_u64
+<itoa::Buffer>::format::<u64>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, f64>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, alloc::vec::Vec<aidoku_kindle::eink_ui::bench::PageTurnSample>>
+<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::Serializer>::collect_seq::<&alloc::vec::Vec<aidoku_kindle::eink_ui::bench::PageTurnSample>>
+<aidoku_kindle::eink_ui::bench::PageTurnSample as serde_core::ser::Serialize>::serialize::<&mut serde_json::ser::Serializer<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter>>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, usize>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeMap>::serialize_entry::<str, bool>
+<serde_json::ser::Compound<&mut alloc::vec::Vec<u8>, serde_json::ser::PrettyFormatter> as serde_core::ser::SerializeMap>::end
+<serde_json::ser::PrettyFormatter as serde_json::ser::Formatter>::end_object::<&mut alloc::vec::Vec<u8>>
+std::fs::write::<&std::path::Path, alloc::vec::Vec<u8>>
+<core::result::Result<(), core::io::error::Error> as anyhow::Context<(), core::io::error::Error>>::with_context::<alloc::string::String, aidoku_kindle::eink_ui::bench::run_perf_bench_on_backend<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>::{closure#5}>
+core::ptr::drop_glue::<alloc::vec::Vec<f64>>
+<alloc::raw_vec::RawVec<f64> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<kindle_eink_ui::runtime::EinkRuntime<aidoku_kindle::eink_ui::state::AidokuEinkApp, kindle_eink_ui::runtime::linux_fb::KindleFbBackend>>
+core::ptr::drop_glue::<aidoku_kindle::eink_ui::state::AidokuEinkApp>
+core::ptr::drop_glue::<rusqlite::Connection>
+<hashbrown::table::HashTable<core::ptr::non_null::NonNull<hashlink::linked_hash_map::Node<alloc::sync::Arc<str>, rusqlite::raw_statement::RawStatement>>>>::clear
+<rusqlite::inner_connection::InnerConnection>::close
+<std::sync::poison::mutex::Mutex<*mut libsqlite3_sys::bindings::sqlite3>>::lock
+core::ptr::drop_glue::<std::sync::poison::mutex::MutexGuard<*mut libsqlite3_sys::bindings::sqlite3>>
+<alloc::sync::Arc<std::sync::poison::mutex::Mutex<*mut libsqlite3_sys::bindings::sqlite3>>>::drop_slow
+<alloc::sync::Weak<std::sync::poison::mutex::Mutex<*mut libsqlite3_sys::bindings::sqlite3>, &alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTableInner>::drop_inner_table::<core::ptr::non_null::NonNull<hashlink::linked_hash_map::Node<alloc::sync::Arc<str>, rusqlite::raw_statement::RawStatement>>, hashbrown::raw::alloc::inner::Global>
+core::ptr::drop_glue::<core::option::Option<aidoku_kindle::sources::SourceManager>>
+core::ptr::drop_glue::<core::option::Option<aidoku_kindle::eink_ui::fonts::FontLoadInfo>>
+core::ptr::drop_glue::<aidoku_kindle::domain::Preferences>
+core::ptr::drop_glue::<alloc::vec::Vec<aidoku_kindle::domain::SourceConfig>>
+<alloc::vec::Vec<aidoku_kindle::domain::SourceConfig> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<kindle_ime::PinyinInput>
+core::ptr::drop_glue::<core::option::Option<aidoku_kindle::domain::Book>>
+core::ptr::drop_glue::<alloc::vec::Vec<(aidoku_kindle::domain::Progress, core::option::Option<aidoku_kindle::domain::Book>, core::option::Option<aidoku_kindle::domain::Chapter>)>>
+<alloc::vec::Vec<(aidoku_kindle::domain::Progress, core::option::Option<aidoku_kindle::domain::Book>, core::option::Option<aidoku_kindle::domain::Chapter>)> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<(aidoku_kindle::domain::Progress, core::option::Option<aidoku_kindle::domain::Book>, core::option::Option<aidoku_kindle::domain::Chapter>)> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<alloc::vec::Vec<aidoku_kindle::domain::DownloadJob>>
+<alloc::vec::Vec<aidoku_kindle::domain::DownloadJob> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<aidoku_kindle::domain::DownloadJob> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTable<(alloc::string::String, kindle_eink_ui::types::GrayImageRef)> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTableInner>::drop_inner_table::<(alloc::string::String, kindle_eink_ui::types::GrayImageRef), alloc::alloc::Global>
+<hashbrown::raw::RawTableInner>::drop_elements::<(alloc::string::String, kindle_eink_ui::types::GrayImageRef)>
+<hashbrown::raw::RawIterRange<(alloc::string::String, kindle_eink_ui::types::GrayImageRef)>>::next_impl::<false>
+<alloc::sync::Weak<[u8], &alloc::alloc::Global> as core::ops::drop::Drop>::drop
+<alloc::collections::vec_deque::VecDeque<alloc::string::String> as core::ops::drop::Drop>::drop
+<alloc::collections::vec_deque::VecDeque<alloc::string::String>>::slice_ranges::<core::ops::range::RangeFull>
+core::ptr::drop_glue::<[alloc::string::String]>
+<alloc::collections::vec_deque::Dropper<alloc::string::String> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTable<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef)> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTableInner>::drop_inner_table::<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef), alloc::alloc::Global>
+<hashbrown::raw::RawTableInner>::drop_elements::<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef)>
+<hashbrown::raw::RawIterRange<(aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey, kindle_eink_ui::types::GrayImageRef)>>::next_impl::<false>
+<alloc::collections::vec_deque::VecDeque<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey> as core::ops::drop::Drop>::drop
+<alloc::collections::vec_deque::VecDeque<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey>>::slice_ranges::<core::ops::range::RangeFull>
+core::ptr::drop_glue::<[aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey]>
+<alloc::collections::vec_deque::Dropper<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<aidoku_kindle::eink_ui::imaging_bridge::PageCacheKey> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<kindle_eink_ui::runtime::linux_fb::KindleFbBackend>
+<kindle_eink_ui::runtime::linux_fb::KindleFbBackend as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<std::sys::fd::unix::FileDesc>
+core::ptr::drop_glue::<kindle_eink_ui::font::skrifa_impl::SkrifaFace>
+<kindle_eink_ui::font::skrifa_impl::MmapFont as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTable<(char, core::option::Option<font_types::glyph_id::GlyphId>)> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTableInner>::drop_inner_table::<(char, core::option::Option<font_types::glyph_id::GlyphId>), alloc::alloc::Global>
+<hashbrown::raw::RawTable<((u16, u32), f32)> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTableInner>::drop_inner_table::<((u16, u32), f32), alloc::alloc::Global>
+<hashbrown::raw::RawTable<(u16, kindle_eink_ui::font::FontMetrics)> as core::ops::drop::Drop>::drop
+<hashbrown::raw::RawTableInner>::drop_inner_table::<(u16, kindle_eink_ui::font::FontMetrics), alloc::alloc::Global>
+<alloc::raw_vec::RawVec<font_types::fixed::F2Dot14> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<skrifa::outline::cff::Subfont> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_eink_ui::raster::Segment> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<kindle_eink_ui::arena::FrameArena<aidoku_kindle::eink_ui::state::Action>>
+<alloc::raw_vec::RawVec<kindle_eink_ui::arena::Node> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<kindle_eink_ui::types::GrayImageRef> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_eink_ui::types::GrayImageRef> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<kindle_eink_ui::arena::TextPagePayload> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_eink_ui::arena::TextPagePayload> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<kindle_eink_ui::arena::TouchBinding<aidoku_kindle::eink_ui::state::Action>> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_eink_ui::arena::TouchBinding<aidoku_kindle::eink_ui::state::Action>> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_eink_ui::types::RectI32> as core::ops::drop::Drop>::drop
+<alloc::vec::Vec<kindle_eink_ui::arena::HitBox<aidoku_kindle::eink_ui::state::Action>> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_eink_ui::arena::HitBox<aidoku_kindle::eink_ui::state::Action>> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<kindle_eink_ui::display_list::DisplayList>
+<alloc::vec::Vec<kindle_eink_ui::display_list::TaggedCmd> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_eink_ui::display_list::TaggedCmd> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<kindle_eink_ui::diff::TileDiffer>
+<alloc::raw_vec::RawVec<u64> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<kindle_eink_ui::types::SurfaceClass> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<bool> as core::ops::drop::Drop>::drop
+core::ptr::drop_glue::<aidoku_kindle::eink_ui::fonts::FontLoadInfo>
+<alloc::vec::Vec<aidoku_kindle::eink_ui::bench::PageTurnSample> as core::ops::drop::Drop>::drop
+<alloc::raw_vec::RawVec<aidoku_kindle::eink_ui::bench::PageTurnSample> as core::ops::drop::Drop>::drop
