@@ -1,6 +1,8 @@
-//! Offline Pinyin input backed by `kindle-ime` with the shared `.rodata.cold_deferred`
-//! bundled dictionary (`third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv`, Apache-2.0).
+//! Offline Pinyin input backed by `kindle-ime`, loading the shared Pinyin
+//! dictionary lazily from `/var/local/kindle-shared/pinyin/dictionary.tsv`
+//! (without embedding the 1.3 MB TSV inside the application binary).
 
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub use kindle_ime::{Candidate, InputIntent, InputLanguage};
@@ -8,16 +10,24 @@ pub use kindle_ime::{Candidate, InputIntent, InputLanguage};
 pub fn bundled_dictionary() -> &'static kindle_ime::Dictionary {
     static DICTIONARY: OnceLock<kindle_ime::Dictionary> = OnceLock::new();
     DICTIONARY.get_or_init(|| {
-        let text = std::str::from_utf8(kindle_fonts::cold_deferred_bytes!(
-            "../third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv"
-        ))
-        .expect("Bundled Pinyin dictionary must be valid UTF-8");
-        kindle_ime::Dictionary::from_tsv(text)
+        let mut candidates: Vec<PathBuf> = Vec::with_capacity(4);
+        if let Some(override_path) = std::env::var_os("AIDOKU_PINYIN_DICTIONARY") {
+            candidates.push(PathBuf::from(override_path));
+        }
+        candidates.push(PathBuf::from(kindle_ime::DEFAULT_SHARED_DICTIONARY_PATH));
+        candidates.push(PathBuf::from("/mnt/us/aidoku/pinyin/dictionary.tsv"));
+        // Host/development checkout fallback on disk (not embedded in the ELF binary).
+        candidates.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv"),
+        );
+        let refs: Vec<&Path> = candidates.iter().map(PathBuf::as_path).collect();
+        kindle_ime::Dictionary::load_shared_or_embedded(&refs, None)
     })
 }
 
-/// Thin Aidoku wrapper binding [`kindle_ime::PinyinInput`] to Aidoku's bundled
-/// `.rodata.cold_deferred` dictionary with 8-candidate pages.
+/// Thin Aidoku wrapper binding [`kindle_ime::PinyinInput`] to Aidoku's shared
+/// Pinyin dictionary with 8-candidate pages.
 #[derive(Clone, Debug, Default)]
 pub struct PinyinInput {
     inner: kindle_ime::PinyinInput,

@@ -53,12 +53,52 @@ pub struct RenderKey {
     pub dither: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hardware_dither: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "spatial_dither_serde"
+    )]
     pub spatial_dither: Option<crate::imaging::SpatialDither>,
     pub contrast: i32,
     pub vertical: bool,
     pub offset: u32,
     pub zoom_milli: u32,
+}
+
+mod spatial_dither_serde {
+    use crate::imaging::SpatialDither;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(val: &Option<SpatialDither>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match val {
+            Some(SpatialDither::Off) => serializer.serialize_some("off"),
+            Some(SpatialDither::Bayer8) => serializer.serialize_some("bayer8_v1"),
+            Some(SpatialDither::FloydSteinberg) => serializer.serialize_some("floyd_steinberg_v1"),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<SpatialDither>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        match raw.as_deref() {
+            None => Ok(None),
+            Some("off") | Some("Off") | Some("none") => Ok(Some(SpatialDither::Off)),
+            Some("bayer8") | Some("bayer8_v1") | Some("Bayer8") => Ok(Some(SpatialDither::Bayer8)),
+            Some("floyd_steinberg")
+            | Some("floyd_steinberg_v1")
+            | Some("FloydSteinberg")
+            | Some("fs") => Ok(Some(SpatialDither::FloydSteinberg)),
+            Some(other) => Err(serde::de::Error::custom(format!(
+                "unknown spatial dither: {other}"
+            ))),
+        }
+    }
 }
 
 fn is_false(value: &bool) -> bool {

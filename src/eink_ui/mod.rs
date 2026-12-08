@@ -1,10 +1,12 @@
 //! Zero-Slint native Kindle E-ink manga frontend (`aidoku-eink`) built on
-//! `kindle-eink-ui`, `SharedAssetStore`, and `aidokuForKindle`'s core library,
-//! local CBZ/EPUB importer, WASM source runtime, and imaging pipeline.
+//! `kindle-eink-ui`, `kindle-comic-kit`, `SharedFontBundle`, and
+//! `aidokuForKindle`'s core library, local CBZ/EPUB importer, WASM source
+//! runtime, and `kindle-imaging` pipeline.
 
 pub mod bench;
 pub mod fonts;
 pub mod imaging_bridge;
+pub mod source_worker;
 pub mod state;
 pub mod views;
 
@@ -20,6 +22,8 @@ pub use bench::{PageTurnSample, PerfBenchReport, run_headless_perf_bench};
 pub use bench::run_kindle_perf_bench;
 pub use fonts::{FontLoadInfo, load_shared_fonts};
 pub use imaging_bridge::{MangaImageCache, prepare_manga_page_preencoded};
+pub use kindle_comic_kit::ReadingMode;
+pub use source_worker::SourceWorker;
 pub use state::{
     Action, AidokuEinkApp, LibrarySort, ReaderSubPanel, Screen, SearchTarget,
 };

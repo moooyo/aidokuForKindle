@@ -16,7 +16,6 @@ pub(crate) mod native_query;
 pub mod pairing;
 pub mod reader;
 pub mod reader_timing;
-pub mod render_cache;
 pub mod sources;
 pub mod startup_options;
 pub mod startup_style;

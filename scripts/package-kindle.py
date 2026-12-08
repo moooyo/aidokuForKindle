@@ -75,8 +75,8 @@ def main() -> None:
             parser.error(f"Refusing to package staging tree built with non-release profile '{marked}'")
     if not arm_elf_check.is_arm32_le_elf(staging / "aidoku/app/aidoku"):
         parser.error("The staging directory must contain a 32-bit little-endian ARM ELF")
-    if not arm_elf_check.is_arm32_le_elf(staging / "aidoku/app/aidoku-native-query"):
-        parser.error("The staging directory must contain the native query helper")
+    if not arm_elf_check.is_arm32_le_elf(staging / "aidoku/app/aidoku-launcher"):
+        parser.error("The staging directory must contain the native launcher")
     output = arguments.output.resolve()
     if output.is_relative_to(staging):
         parser.error("The output archive must be outside the staging directory")
@@ -86,8 +86,6 @@ def main() -> None:
         output,
         executable_paths=(
             "aidoku/app/aidoku",
-            "aidoku/app/aidoku-native-query",
-            "aidoku/app/aidoku-startup-portrait",
             "aidoku/app/aidoku-launcher",
             "aidoku/native-catalog/aidoku-library-dispatch",
             "aidoku/native-catalog/aidoku-catalog-client",

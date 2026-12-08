@@ -85,14 +85,18 @@ fn unchanged_merged_metadata_keeps_the_existing_file() {
 }
 
 #[test]
-fn the_global_permit_serializes_complete_wasm_instance_lifetimes() {
+fn the_per_source_permit_serializes_same_source_without_blocking_other_sources() {
     use std::sync::mpsc::{self, RecvTimeoutError};
 
     let active = fixture(&search_result());
-    assert!(matches!(
-        super::EXECUTION.try_lock(),
-        Err(std::sync::TryLockError::WouldBlock)
-    ));
+    assert!(super::is_source_locked(&active.config.id));
+    assert!(
+        !super::is_source_locked("en.other-source"),
+        "Per-source locking must not block unrelated sources"
+    );
+    let _other_permit = super::execution_lock_for("en.other-source")
+        .expect("Distinct source must acquire permit concurrently");
+
     let (attempting_sender, attempting_receiver) = mpsc::channel();
     let (entered_sender, entered_receiver) = mpsc::channel();
     let second = thread::spawn(move || {

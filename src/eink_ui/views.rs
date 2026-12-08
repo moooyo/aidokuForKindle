@@ -1,7 +1,8 @@
 //! Screen views for `aidoku-eink` built exclusively with `kindle-eink-ui`
-//! widgets, responsive to Kindle Scribe (`930x1240`) and Kindle Paperwhite 6
-//! (`632x840`).
+//! widgets, localized via `crate::tr` (Simplified Chinese default) and
+//! responsive to Kindle Scribe (`930x1240`) and Kindle Paperwhite 6 (`632x840`).
 
+use kindle_comic_kit::ReadingMode;
 use kindle_eink_ui::{
     Align, BoxStyle, CatalogEntry, Edges, Gray, IconId, ImageFit, Justify, LayoutStyle,
     PopoverItem, PressStyle, Size, TextAlign, TextStyle, Ui, action_button, bottom_nav,
@@ -12,21 +13,51 @@ use kindle_eink_ui::{
 
 use crate::imaging::{ReaderFit, SpatialDither};
 use crate::input::bundled_dictionary;
-use crate::reader::ReadingDirection;
+use crate::tr;
 
 use super::state::{Action, AidokuEinkApp, LibrarySort, ReaderSubPanel, Screen};
 
-fn nav_items() -> [(IconId, &'static str, Action); 4] {
-    [
-        (IconId::Book, "Library", Action::Navigate(Screen::Library)),
-        (IconId::Grid, "Browse", Action::Navigate(Screen::Browse)),
-        (IconId::List, "History", Action::Navigate(Screen::History)),
-        (
-            IconId::Settings,
-            "Settings",
-            Action::Navigate(Screen::Settings),
-        ),
-    ]
+struct NavLabels {
+    library: String,
+    browse: String,
+    history: String,
+    settings: String,
+}
+
+impl NavLabels {
+    fn load() -> Self {
+        Self {
+            library: tr("library"),
+            browse: tr("browse"),
+            history: tr("history"),
+            settings: tr("settings"),
+        }
+    }
+
+    fn items(&self) -> [(IconId, &str, Action); 4] {
+        [
+            (
+                IconId::Book,
+                self.library.as_str(),
+                Action::Navigate(Screen::Library),
+            ),
+            (
+                IconId::Grid,
+                self.browse.as_str(),
+                Action::Navigate(Screen::Browse),
+            ),
+            (
+                IconId::List,
+                self.history.as_str(),
+                Action::Navigate(Screen::History),
+            ),
+            (
+                IconId::Settings,
+                self.settings.as_str(),
+                Action::Navigate(Screen::Settings),
+            ),
+        ]
+    }
 }
 
 fn render_toast_overlay(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
@@ -48,6 +79,7 @@ fn render_toast_overlay(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
 /// filter chips, sort popover, page bar, and bottom nav.
 pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let t = *ui.theme();
+    let nav = NavLabels::load();
     let cols = app.library_grid_cols() as u16;
     let page_size = app.library_page_size().max(1);
     let filtered = app.filtered_library_books();
@@ -56,11 +88,16 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let start = current_page * page_size;
     let slice = &filtered[start..(start + page_size).min(filtered.len())];
 
+    let title_library = tr("library");
+    let lbl_unread = tr("unread");
+    let lbl_downloaded = tr("downloaded");
+    let sort_label = format!("{}: {}", tr("sort"), app.sort.label());
+
     ui.zstack(LayoutStyle::fill(), |ui| {
         ui.panel(LayoutStyle::fill(), BoxStyle::solid(t.palette.paper), |ui| {
             page_header(
                 ui,
-                "Library",
+                &title_library,
                 Some((IconId::Search, Action::Navigate(Screen::Search))),
                 Some((IconId::Sliders, Action::ToggleSortPopover)),
             );
@@ -94,19 +131,18 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                                 |ui| {
                                     filter_chip(
                                         ui,
-                                        "Unread",
+                                        &lbl_unread,
                                         app.filter_unread,
                                         Action::ToggleUnreadFilter,
                                     );
                                     filter_chip(
                                         ui,
-                                        "Downloaded",
+                                        &lbl_downloaded,
                                         app.filter_downloaded,
                                         Action::ToggleDownloadedFilter,
                                     );
                                 },
                             );
-                            let sort_label = format!("Sort: {}", app.sort.label());
                             filter_chip(
                                 ui,
                                 &sort_label,
@@ -120,16 +156,18 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
 
             // Cover grid body.
             ui.vstack(
-                LayoutStyle::fill()
-                    .with_padding(Edges::vh(t.gap_md, t.margin)),
+                LayoutStyle::fill().with_padding(Edges::vh(t.gap_md, t.margin)),
                 |ui| {
                     if slice.is_empty() {
+                        let empty_t = tr("empty_library");
+                        let empty_h = tr("empty_library_help");
+                        let browse_s = tr("browse_sources");
                         empty_state(
                             ui,
                             IconId::Book,
-                            "Library is Empty",
-                            Some("Browse sources or import CBZ/EPUB manga in Settings."),
-                            Some(("Browse Sources", Action::Navigate(Screen::Browse))),
+                            &empty_t,
+                            Some(&empty_h),
+                            Some((&browse_s, Action::Navigate(Screen::Browse))),
                         );
                     } else {
                         ui.grid_with_gaps(
@@ -141,9 +179,9 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                                 for book in slice {
                                     let cover = app.images.get_cached_cover(&book.id);
                                     let badge = if book.unread > 0 {
-                                        format!("{} unread", book.unread)
+                                        format!("{} {}", book.unread, lbl_unread)
                                     } else {
-                                        "Up to date".to_owned()
+                                        tr("finished_reading")
                                     };
                                     let subtitle = if book.author.is_empty() {
                                         None
@@ -172,25 +210,28 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                 (current_page > 0).then_some(Action::LibraryPrevPage),
                 (current_page + 1 < total_pages).then_some(Action::LibraryNextPage),
             );
-            bottom_nav(ui, &nav_items(), 0);
+            bottom_nav(ui, &nav.items(), 0);
         });
 
         // Sort popover overlay.
         if app.sort_popover_open {
+            let lbl_recent = tr("sort_recent");
+            let lbl_title = tr("sort_title");
+            let lbl_sort = tr("sort");
             ui.vstack(
                 LayoutStyle::fill()
                     .with_padding(Edges::new(t.header_height + t.gap_sm, t.margin, 0, t.margin))
                     .with_align(Align::End),
                 |ui| {
                     let items = [
-                        PopoverItem::new("Recently Read", Action::SetLibrarySort(LibrarySort::Recent))
+                        PopoverItem::new(&lbl_recent, Action::SetLibrarySort(LibrarySort::Recent))
                             .with_checked(app.sort == LibrarySort::Recent),
-                        PopoverItem::new("Title (A-Z)", Action::SetLibrarySort(LibrarySort::Title))
+                        PopoverItem::new(&lbl_title, Action::SetLibrarySort(LibrarySort::Title))
                             .with_checked(app.sort == LibrarySort::Title),
-                        PopoverItem::new("Unread Count", Action::SetLibrarySort(LibrarySort::Unread))
+                        PopoverItem::new(&lbl_unread, Action::SetLibrarySort(LibrarySort::Unread))
                             .with_checked(app.sort == LibrarySort::Unread),
                     ];
-                    popover_menu(ui, Some("Sort Library"), &items);
+                    popover_menu(ui, Some(&lbl_sort), &items);
                 },
             );
         }
@@ -202,6 +243,7 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
 /// Browse screen: installed WASM + local sources list, or active source catalog grid.
 pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let t = *ui.theme();
+    let nav = NavLabels::load();
     ui.zstack(LayoutStyle::fill(), |ui| {
         ui.panel(LayoutStyle::fill(), BoxStyle::solid(t.palette.paper), |ui| {
             if let Some(ref source_id) = app.active_source_id {
@@ -223,18 +265,27 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                 let total_pages = app.browse_books.len().div_ceil(page_size).max(1);
                 let current_page = app.browse_page.min(total_pages.saturating_sub(1));
                 let start = current_page * page_size;
-                let slice = &app.browse_books[start..(start + page_size).min(app.browse_books.len())];
+                let slice =
+                    &app.browse_books[start..(start + page_size).min(app.browse_books.len())];
 
+                let in_lib_str = tr("in_library");
                 ui.vstack(
                     LayoutStyle::fill().with_padding(Edges::vh(t.gap_md, t.margin)),
                     |ui| {
                         if slice.is_empty() {
+                            let empty_t = if app.browse_loading {
+                                tr("loading")
+                            } else {
+                                tr("empty_catalog")
+                            };
+                            let empty_h = tr("offline_help");
+                            let back_lbl = tr("source_list");
                             empty_state(
                                 ui,
                                 IconId::Grid,
-                                "No Catalog Entries",
-                                Some("Connect to Wi-Fi or enable demo mode to browse this source."),
-                                Some(("Back to Sources", Action::BackFromSourceCatalog)),
+                                &empty_t,
+                                Some(&empty_h),
+                                Some((&back_lbl, Action::BackFromSourceCatalog)),
                             );
                         } else {
                             ui.grid_with_gaps(
@@ -245,15 +296,12 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                                 |ui| {
                                     for book in slice {
                                         let cover = app.images.get_cached_cover(&book.id);
-                                        let prog = if book.in_library {
-                                            Some("In Library")
-                                        } else {
-                                            None
-                                        };
+                                        let prog = book.in_library.then_some(in_lib_str.as_str());
                                         cover_card(
                                             ui,
                                             &book.title,
-                                            (!book.author.is_empty()).then_some(book.author.as_str()),
+                                            (!book.author.is_empty())
+                                                .then_some(book.author.as_str()),
                                             cover,
                                             prog,
                                             Action::OpenBookDetail(book.id.clone()),
@@ -272,9 +320,10 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     (current_page + 1 < total_pages).then_some(Action::BrowseNextPage),
                 );
             } else {
+                let title_sources = tr("source_list");
                 page_header(
                     ui,
-                    "Sources",
+                    &title_sources,
                     None,
                     Some((IconId::Search, Action::Navigate(Screen::Search))),
                 );
@@ -284,21 +333,30 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                         .with_gap(t.gap_sm),
                     |ui| {
                         if app.sources.is_empty() {
+                            let empty_t = tr("empty_catalog");
+                            let empty_h = tr("empty_library_help");
+                            let settings_lbl = tr("settings");
                             empty_state(
                                 ui,
                                 IconId::Grid,
-                                "No Sources Installed",
-                                Some("Install Aidoku WASM sources or import local CBZ/EPUB files."),
-                                Some(("Open Settings", Action::Navigate(Screen::Settings))),
+                                &empty_t,
+                                Some(&empty_h),
+                                Some((&settings_lbl, Action::Navigate(Screen::Settings))),
                             );
                         } else {
                             let row_h = (t.row_height + 10).max(t.touch);
+                            let enabled_lbl = tr("setting_enabled");
+                            let disabled_lbl = tr("offline");
                             for src in app.sources.iter().take(8) {
                                 let meta = format!(
                                     "{} · v{} · {}",
                                     src.kind.to_uppercase(),
                                     src.version,
-                                    if src.enabled { "Enabled" } else { "Disabled" }
+                                    if src.enabled {
+                                        enabled_lbl.as_str()
+                                    } else {
+                                        disabled_lbl.as_str()
+                                    }
                                 );
                                 let row = ui.panel(
                                     LayoutStyle::fill_width()
@@ -357,7 +415,7 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     },
                 );
             }
-            bottom_nav(ui, &nav_items(), 1);
+            bottom_nav(ui, &nav.items(), 1);
         });
         render_toast_overlay(app, ui);
     });
@@ -367,25 +425,26 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
 /// and paged search results.
 pub fn view_search(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let t = *ui.theme();
+    let nav = NavLabels::load();
     let per_page = if app.ime.is_open() { 3 } else { 6 };
     let total_pages = app.search_results.len().div_ceil(per_page).max(1);
     let current_page = app.search_page.min(total_pages.saturating_sub(1));
     let start = current_page * per_page;
     let slice = &app.search_results[start..(start + per_page).min(app.search_results.len())];
 
+    let title_search = tr("search");
     ui.zstack(LayoutStyle::fill(), |ui| {
         ui.panel(LayoutStyle::fill(), BoxStyle::solid(t.palette.paper), |ui| {
             page_header(
                 ui,
-                "Search",
+                &title_search,
                 Some((IconId::Back, Action::Navigate(Screen::Library))),
                 None,
             );
 
             // Search input bar + submit button.
             ui.panel(
-                LayoutStyle::fill_width()
-                    .with_padding(Edges::vh(t.gap_sm, t.margin)),
+                LayoutStyle::fill_width().with_padding(Edges::vh(t.gap_sm, t.margin)),
                 BoxStyle::bordered(Some(t.palette.paper), t.palette.weak_line, t.rule_width),
                 |ui| {
                     ui.hstack(
@@ -408,7 +467,7 @@ pub fn view_search(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                             );
                             action_button(
                                 ui,
-                                "Go",
+                                &title_search,
                                 None,
                                 true,
                                 true,
@@ -426,28 +485,28 @@ pub fn view_search(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     .with_gap(t.gap_sm),
                 |ui| {
                     if slice.is_empty() {
-                        empty_state(
-                            ui,
-                            IconId::Search,
-                            if app.search_input.is_empty() {
-                                "Search Manga"
-                            } else {
-                                "No Results Found"
-                            },
-                            Some("Use the Pinyin / English keyboard to search library and sources."),
-                            None,
-                        );
+                        let empty_t = if app.search_loading {
+                            tr("searching")
+                        } else if app.search_input.is_empty() {
+                            tr("empty_search")
+                        } else {
+                            tr("no_results")
+                        };
+                        let hint = tr("search_hint");
+                        empty_state(ui, IconId::Search, &empty_t, Some(&hint), None);
                     } else {
                         let row_h = (t.row_height + 8).max(t.touch);
+                        let ch_unit = tr("chapters_unit");
                         for book in slice {
                             let meta = format!(
-                                "{} · {} chapters",
+                                "{} · {} {}",
                                 if book.author.is_empty() {
-                                    "Unknown Author"
+                                    "-"
                                 } else {
                                     book.author.as_str()
                                 },
-                                book.chapter_count
+                                book.chapter_count,
+                                ch_unit
                             );
                             let row = ui.panel(
                                 LayoutStyle::fill_width()
@@ -512,7 +571,7 @@ pub fn view_search(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     (current_page > 0).then_some(Action::SearchPrevPage),
                     (current_page + 1 < total_pages).then_some(Action::SearchNextPage),
                 );
-                bottom_nav(ui, &nav_items(), 0);
+                bottom_nav(ui, &nav.items(), 0);
             }
         });
         render_toast_overlay(app, ui);
@@ -526,11 +585,12 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     ui.zstack(LayoutStyle::fill(), |ui| {
         ui.panel(LayoutStyle::fill(), BoxStyle::solid(t.palette.paper), |ui| {
             let back_screen = app.prev_screen.clone().unwrap_or(Screen::Library);
+            let fallback_title = tr("library");
             let title = app
                 .detail_book
                 .as_ref()
                 .map(|b| b.title.as_str())
-                .unwrap_or("Manga Detail");
+                .unwrap_or(fallback_title.as_str());
             page_header(
                 ui,
                 title,
@@ -596,18 +656,19 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                                         LayoutStyle::fill_width(),
                                     );
                                     let author = if book.author.is_empty() {
-                                        "Unknown Author"
+                                        "-"
                                     } else {
                                         book.author.as_str()
                                     };
+                                    let status = if book.status.is_empty() {
+                                        tr("ongoing")
+                                    } else {
+                                        book.status.clone()
+                                    };
                                     let info_line = format!(
-                                        "{author} · {} · {} ch",
-                                        if book.status.is_empty() {
-                                            "Ongoing"
-                                        } else {
-                                            book.status.as_str()
-                                        },
-                                        app.detail_chapters.len()
+                                        "{author} · {status} · {} {}",
+                                        app.detail_chapters.len(),
+                                        tr("chapters_unit")
                                     );
                                     ui.text_with_layout(
                                         &info_line,
@@ -615,8 +676,13 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                                         LayoutStyle::fill_width(),
                                     );
                                     if !book.tags.is_empty() {
-                                        let tags_str =
-                                            book.tags.iter().take(4).cloned().collect::<Vec<_>>().join(" · ");
+                                        let tags_str = book
+                                            .tags
+                                            .iter()
+                                            .take(4)
+                                            .cloned()
+                                            .collect::<Vec<_>>()
+                                            .join(" · ");
                                         ui.text_with_layout(
                                             &tags_str,
                                             TextStyle::new(t.meta_size, t.palette.muted),
@@ -636,6 +702,13 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                         );
 
                         // Primary actions bar.
+                        let lbl_read = tr("start_reading");
+                        let lbl_lib = if book.in_library {
+                            tr("in_library")
+                        } else {
+                            tr("add_to_library")
+                        };
+                        let lbl_dl = tr("download");
                         ui.hstack(
                             LayoutStyle::fill_width()
                                 .with_align(Align::Center)
@@ -643,7 +716,7 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                             |ui| {
                                 action_button(
                                     ui,
-                                    "Read",
+                                    &lbl_read,
                                     Some(IconId::Book),
                                     true,
                                     true,
@@ -655,7 +728,7 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                                 );
                                 action_button(
                                     ui,
-                                    if book.in_library { "In Library" } else { "Add" },
+                                    &lbl_lib,
                                     Some(IconId::Bookmark),
                                     false,
                                     true,
@@ -663,7 +736,7 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                                 );
                                 action_button(
                                     ui,
-                                    "Download",
+                                    &lbl_dl,
                                     Some(IconId::Download),
                                     false,
                                     true,
@@ -682,22 +755,32 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                 let slice = &app.detail_chapters
                     [start..(start + per_page).min(app.detail_chapters.len())];
 
+                let dl_tag = tr("downloaded");
+                let read_tag = tr("finished_reading");
+                let unread_tag = tr("unread");
                 ui.vstack(LayoutStyle::fill(), |ui| {
                     if slice.is_empty() {
-                        empty_state(
-                            ui,
-                            IconId::Toc,
-                            "No Chapters",
-                            Some("Tap Read to start a local preview chapter."),
-                            None,
-                        );
+                        let empty_t = if app.detail_loading {
+                            tr("loading")
+                        } else {
+                            tr("chapters_empty")
+                        };
+                        empty_state(ui, IconId::Toc, &empty_t, None, None);
                     } else {
                         let row_h = t.row_height.max(t.touch);
                         for ch in slice {
                             let meta = format!(
                                 "{}{}",
-                                if ch.downloaded { "DL · " } else { "" },
-                                if ch.read { "Read" } else { "Unread" }
+                                if ch.downloaded {
+                                    format!("{dl_tag} · ")
+                                } else {
+                                    String::new()
+                                },
+                                if ch.read {
+                                    read_tag.as_str()
+                                } else {
+                                    unread_tag.as_str()
+                                }
                             );
                             let row = ui.panel(
                                 LayoutStyle::fill_width()
@@ -758,12 +841,14 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     (current_page + 1 < total_pages).then_some(Action::DetailNextChapterPage),
                 );
             } else {
+                let empty_t = tr("chapters_empty");
+                let back_lbl = tr("return_library");
                 empty_state(
                     ui,
                     IconId::Book,
-                    "Manga Not Found",
-                    Some("Return to library to select a title."),
-                    Some(("Back to Library", Action::Navigate(Screen::Library))),
+                    &empty_t,
+                    None,
+                    Some((&back_lbl, Action::Navigate(Screen::Library))),
                 );
             }
         });
@@ -771,35 +856,26 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     });
 }
 
-/// Unified ZStack Manga Reader:
-/// - Bottom layer: full-screen `GrayImageRef` (`SurfaceClass::PhotoRaw`,
-///   pre-encoded `FrameRenderSpec` matching exact framebuffer scanout).
-/// - Center tap toggles `reader_header` + `reader_toolbar` overlay (partial
-///   dirty < 25%, center manga pixels untouched).
-/// - Sub-panels: `Chapters` (`catalog_shell`), `Settings` (RTL/LTR, Fit Mode,
-///   Spatial Dither, Crop Borders), `Frontlight` (`frontlight_panel`), and
-///   `RefreshPolicy` (`refresh_policy_panel`).
+/// Unified ZStack Manga Reader powered by `kindle-comic-kit`.
 pub fn view_reader(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let t = *ui.theme();
     ui.zstack(LayoutStyle::fill(), |ui| {
         // Layer 0: full-screen pre-encoded manga page (`SurfaceClass::PhotoRaw`).
         if let Some(ref session) = app.reader {
             if let Some(ref img) = session.current_image {
-                // `ImageFit::Stretch` maps `dst = (0,0,canvas_w,canvas_h)` and
-                // `src_crop = (0,0,fb_w,fb_h)` across all 4 rotations so
-                // `PhysicalSurface::blit_image` always executes its zero-copy
-                // scanline fast path!
                 ui.image(img.clone(), ImageFit::Stretch, LayoutStyle::fill());
             } else {
                 ui.panel(LayoutStyle::fill(), BoxStyle::solid(Gray::WHITE), |_| {});
             }
         } else {
+            let empty_t = tr("chapters_empty");
+            let back_lbl = tr("return_library");
             empty_state(
                 ui,
                 IconId::Book,
-                "No Active Chapter",
-                Some("Select a manga from Library to begin reading."),
-                Some(("Library", Action::Navigate(Screen::Library))),
+                &empty_t,
+                None,
+                Some((&back_lbl, Action::Navigate(Screen::Library))),
             );
             return;
         }
@@ -817,9 +893,10 @@ pub fn view_reader(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     let cur_page = app.reader_chapter_page.min(total_pages.saturating_sub(1));
                     let start = cur_page * per_page;
                     let end = (start + per_page).min(session.chapters.len());
+                    let page_unit = tr("pages_unit");
                     let metas: Vec<String> = session.chapters[start..end]
                         .iter()
-                        .map(|c| format!("{}p", c.page_count.max(1)))
+                        .map(|c| format!("{}{page_unit}", c.page_count.max(1)))
                         .collect();
                     let entries: Vec<CatalogEntry<'_, Action>> = session.chapters[start..end]
                         .iter()
@@ -834,9 +911,10 @@ pub fn view_reader(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                             }
                         })
                         .collect();
+                    let toc_title = tr("table_of_contents");
                     catalog_shell(
                         ui,
-                        "Chapters",
+                        &toc_title,
                         &entries,
                         cur_page + 1,
                         total_pages,
@@ -883,28 +961,32 @@ pub fn view_reader(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
             let total = session.pages.len().max(1);
             let page_label = format!("{} / {}", session.page_idx + 1, total);
             let ratio = ((session.page_idx + 1) as f32) / (total as f32);
+            let lbl_toc = tr("table_of_contents");
+            let lbl_mode = tr("reader_mode");
+            let lbl_light = tr("brightness");
+            let lbl_refresh = tr("screen_refresh");
             let toolbar_items = [
                 (
                     IconId::Toc,
-                    "Chapters",
+                    lbl_toc.as_str(),
                     false,
                     Action::ToggleReaderPanel(ReaderSubPanel::Chapters),
                 ),
                 (
                     IconId::Sliders,
-                    "Reading",
+                    lbl_mode.as_str(),
                     false,
                     Action::ToggleReaderPanel(ReaderSubPanel::Settings),
                 ),
                 (
                     IconId::Light,
-                    "Light",
+                    lbl_light.as_str(),
                     false,
                     Action::ToggleReaderPanel(ReaderSubPanel::Frontlight),
                 ),
                 (
                     IconId::Refresh,
-                    "Refresh",
+                    lbl_refresh.as_str(),
                     false,
                     Action::ToggleReaderPanel(ReaderSubPanel::RefreshPolicy),
                 ),
@@ -931,9 +1013,12 @@ pub fn view_reader(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
 
 fn view_reader_settings_panel(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let t = *ui.theme();
-    let dir_idx = match app.reading_direction() {
-        ReadingDirection::LeftToRight => 1,
-        _ => 0,
+    let mode_idx = match app.reading_mode() {
+        ReadingMode::RightToLeft => 0,
+        ReadingMode::LeftToRight => 1,
+        ReadingMode::VerticalStrip => 2,
+        ReadingMode::DoubleSpread => 3,
+        ReadingMode::PanelSplit => 4,
     };
     let fit_idx = match app.reader_fit() {
         ReaderFit::Page => 0,
@@ -946,11 +1031,32 @@ fn view_reader_settings_panel(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         SpatialDither::Bayer8 => 1,
         SpatialDither::FloydSteinberg => 2,
     };
+    let zoom_pct = app
+        .reader
+        .as_ref()
+        .map_or(100u16, |s| (s.controller.zoom_pan.zoom * 100.0).round() as u16);
+    let zoom_idx = if zoom_pct >= 250 {
+        3
+    } else if zoom_pct >= 175 {
+        2
+    } else if zoom_pct >= 125 {
+        1
+    } else {
+        0
+    };
+
+    let lbl_title = tr("setting_reading_display");
+    let lbl_mode = tr("reader_mode");
+    let lbl_zoom = tr("zoom");
+    let lbl_fit = tr("layout");
+    let lbl_dither = tr("dither");
+    let lbl_crop = tr("crop_borders");
+    let lbl_night = tr("night_mode");
 
     ui.panel(
         LayoutStyle::fill_width()
             .with_padding(Edges::all(t.margin))
-            .with_gap(t.gap_md),
+            .with_gap(t.gap_sm),
         BoxStyle::bordered(Some(t.palette.paper), t.palette.ink, t.popup_border),
         |ui| {
             ui.hstack(
@@ -959,53 +1065,59 @@ fn view_reader_settings_panel(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     .with_justify(Justify::SpaceBetween),
                 |ui| {
                     ui.text(
-                        "Reader Settings",
+                        &lbl_title,
                         TextStyle::new(t.heading_size, t.palette.ink).with_bold(true),
                     );
                     icon_button(ui, IconId::Close, false, Action::CloseReaderPanel);
                 },
             );
 
-            ui.text(
-                "Reading Direction",
-                TextStyle::new(t.caption_size, t.palette.secondary),
-            );
+            ui.text(&lbl_mode, TextStyle::new(t.caption_size, t.palette.secondary));
             segmented_control(
                 ui,
                 &[
-                    (
-                        "RTL (Manga)",
-                        Action::SetReadingDirection(ReadingDirection::RightToLeft),
-                    ),
-                    (
-                        "LTR",
-                        Action::SetReadingDirection(ReadingDirection::LeftToRight),
-                    ),
+                    ("右→左", Action::SetReadingMode(ReadingMode::RightToLeft)),
+                    ("左→右", Action::SetReadingMode(ReadingMode::LeftToRight)),
+                    ("条漫", Action::SetReadingMode(ReadingMode::VerticalStrip)),
+                    ("双页", Action::SetReadingMode(ReadingMode::DoubleSpread)),
+                    ("分镜", Action::SetReadingMode(ReadingMode::PanelSplit)),
                 ],
-                dir_idx,
+                mode_idx,
             );
 
-            ui.text("Fit Mode", TextStyle::new(t.caption_size, t.palette.secondary));
+            ui.text(&lbl_zoom, TextStyle::new(t.caption_size, t.palette.secondary));
             segmented_control(
                 ui,
                 &[
-                    ("Page", Action::SetReaderFit(ReaderFit::Page)),
-                    ("Width", Action::SetReaderFit(ReaderFit::Width)),
-                    ("Height", Action::SetReaderFit(ReaderFit::Height)),
-                    ("Original", Action::SetReaderFit(ReaderFit::Original)),
+                    ("1.0x", Action::ZoomReset),
+                    ("1.5x", Action::SetZoomLevel(150)),
+                    ("2.0x", Action::SetZoomLevel(200)),
+                    ("3.0x", Action::SetZoomLevel(300)),
+                ],
+                zoom_idx,
+            );
+
+            ui.text(&lbl_fit, TextStyle::new(t.caption_size, t.palette.secondary));
+            segmented_control(
+                ui,
+                &[
+                    ("整页", Action::SetReaderFit(ReaderFit::Page)),
+                    ("适宽", Action::SetReaderFit(ReaderFit::Width)),
+                    ("适高", Action::SetReaderFit(ReaderFit::Height)),
+                    ("原图", Action::SetReaderFit(ReaderFit::Original)),
                 ],
                 fit_idx,
             );
 
             ui.text(
-                "Spatial Dither",
+                &lbl_dither,
                 TextStyle::new(t.caption_size, t.palette.secondary),
             );
             segmented_control(
                 ui,
                 &[
-                    ("Off", Action::SetSpatialDither(SpatialDither::Off)),
-                    ("Bayer 8x8", Action::SetSpatialDither(SpatialDither::Bayer8)),
+                    ("关闭", Action::SetSpatialDither(SpatialDither::Off)),
+                    ("Bayer 8×8", Action::SetSpatialDither(SpatialDither::Bayer8)),
                     (
                         "Floyd-Steinberg",
                         Action::SetSpatialDither(SpatialDither::FloydSteinberg),
@@ -1016,10 +1128,17 @@ fn view_reader_settings_panel(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
 
             toggle_row(
                 ui,
-                "Crop White Borders",
-                Some("Automatically trim scanner margins"),
+                &lbl_crop,
+                None,
                 app.prefs.crop_borders,
                 Action::ToggleCropBorders,
+            );
+            toggle_row(
+                ui,
+                &lbl_night,
+                None,
+                app.prefs.night_mode,
+                Action::ToggleDarkMode,
             );
         },
     );
@@ -1028,30 +1147,34 @@ fn view_reader_settings_panel(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
 /// History screen: reading progress timeline with quick resume and clear action.
 pub fn view_history(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let t = *ui.theme();
+    let nav = NavLabels::load();
     let per_page = if t.scribe { 10 } else { 7 };
     let total_pages = app.history_entries.len().div_ceil(per_page).max(1);
     let current_page = app.history_page.min(total_pages.saturating_sub(1));
     let start = current_page * per_page;
-    let slice =
-        &app.history_entries[start..(start + per_page).min(app.history_entries.len())];
+    let slice = &app.history_entries[start..(start + per_page).min(app.history_entries.len())];
 
+    let title_history = tr("reading_history");
+    let page_unit = tr("pages_unit");
     ui.zstack(LayoutStyle::fill(), |ui| {
         ui.panel(LayoutStyle::fill(), BoxStyle::solid(t.palette.paper), |ui| {
             page_header(
                 ui,
-                "History",
+                &title_history,
                 None,
                 (!app.history_entries.is_empty()).then_some((IconId::Trash, Action::ClearHistory)),
             );
 
             ui.vstack(LayoutStyle::fill(), |ui| {
                 if slice.is_empty() {
+                    let empty_t = tr("empty_history");
+                    let back_lbl = tr("return_library");
                     empty_state(
                         ui,
                         IconId::List,
-                        "No Reading History",
-                        Some("Recently opened manga chapters will appear here."),
-                        Some(("Open Library", Action::Navigate(Screen::Library))),
+                        &empty_t,
+                        None,
+                        Some((&back_lbl, Action::Navigate(Screen::Library))),
                     );
                 } else {
                     let row_h = (t.row_height + 8).max(t.touch);
@@ -1063,9 +1186,9 @@ pub fn view_history(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                         let ch_title = ch_opt
                             .as_ref()
                             .map(|c| c.title.as_str())
-                            .unwrap_or("Chapter");
+                            .unwrap_or("-");
                         let meta = format!(
-                            "{ch_title} · Page {} / {}",
+                            "{ch_title} · {} / {} {page_unit}",
                             prog.page + 1,
                             prog.total.max(1)
                         );
@@ -1129,7 +1252,7 @@ pub fn view_history(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                 (current_page > 0).then_some(Action::HistoryPrevPage),
                 (current_page + 1 < total_pages).then_some(Action::HistoryNextPage),
             );
-            bottom_nav(ui, &nav_items(), 2);
+            bottom_nav(ui, &nav.items(), 2);
         });
         render_toast_overlay(app, ui);
     });
@@ -1144,28 +1267,34 @@ pub fn view_downloads(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let start = current_page * per_page;
     let slice = &app.downloads[start..(start + per_page).min(app.downloads.len())];
 
+    let title_dl = tr("downloads");
+    let page_unit = tr("pages_unit");
+    let lbl_pause = tr("pause_download");
+    let lbl_resume = tr("resume_download");
     ui.zstack(LayoutStyle::fill(), |ui| {
         ui.panel(LayoutStyle::fill(), BoxStyle::solid(t.palette.paper), |ui| {
             page_header(
                 ui,
-                "Downloads",
+                &title_dl,
                 Some((IconId::Back, Action::Navigate(Screen::Settings))),
                 None,
             );
             ui.vstack(LayoutStyle::fill(), |ui| {
                 if slice.is_empty() {
+                    let empty_t = tr("no_downloads");
+                    let back_lbl = tr("return_library");
                     empty_state(
                         ui,
                         IconId::Download,
-                        "Download Queue Empty",
-                        Some("Open a manga detail page to queue offline chapters."),
-                        Some(("Back to Library", Action::Navigate(Screen::Library))),
+                        &empty_t,
+                        None,
+                        Some((&back_lbl, Action::Navigate(Screen::Library))),
                     );
                 } else {
                     let row_h = (t.row_height + 10).max(t.touch);
                     for job in slice {
                         let status = format!(
-                            "{} · {} / {} pages",
+                            "{} · {} / {} {page_unit}",
                             job.state,
                             job.completed,
                             job.total.max(1)
@@ -1204,9 +1333,9 @@ pub fn view_downloads(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                                         action_button(
                                             ui,
                                             if job.state == "paused" {
-                                                "Resume"
+                                                &lbl_resume
                                             } else {
-                                                "Pause"
+                                                &lbl_pause
                                             },
                                             None,
                                             false,
@@ -1241,14 +1370,24 @@ pub fn view_downloads(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
 }
 
 /// Settings screen: local CBZ/EPUB import, downloads link, frontlight & refresh
-/// policy, shared font store, and Kindle device diagnostics.
+/// policy, dark mode, shared font store, and Kindle device diagnostics.
 pub fn view_settings(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let t = *ui.theme();
+    let nav = NavLabels::load();
+    let title_settings = tr("settings");
+    let lbl_dl = tr("downloads");
+    let lbl_import = tr("import_local");
+    let lbl_light = tr("frontlight_warmth");
+    let lbl_refresh = tr("screen_refresh");
+    let lbl_crop = tr("crop_borders");
+    let lbl_night = tr("night_mode");
+    let lbl_device = tr("device");
+
     ui.zstack(LayoutStyle::fill(), |ui| {
         ui.panel(LayoutStyle::fill(), BoxStyle::solid(t.palette.paper), |ui| {
             page_header(
                 ui,
-                "Settings",
+                &title_settings,
                 None,
                 Some((IconId::Power, Action::Quit)),
             );
@@ -1258,62 +1397,68 @@ pub fn view_settings(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     .with_padding(Edges::vh(t.gap_md, t.margin))
                     .with_gap(t.gap_sm),
                 |ui| {
-                    // Action rows.
                     settings_action_row(
                         ui,
                         IconId::Download,
-                        "Downloads",
-                        &format!("{} queued / active job(s)", app.downloads.len()),
+                        &lbl_dl,
+                        &format!("{} {}任务", app.downloads.len(), tr("queued")),
                         Action::Navigate(Screen::Downloads),
                     );
                     settings_action_row(
                         ui,
                         IconId::Plus,
-                        "Import Local CBZ / EPUB",
-                        "Scan data/import/ and add comics to library",
+                        &lbl_import,
+                        &tr("local_formats"),
                         Action::ImportLocalDirectory,
                     );
                     settings_action_row(
                         ui,
                         IconId::Light,
-                        "Frontlight",
+                        &lbl_light,
                         &format!(
-                            "Brightness {} / 24 · Warmth {} / 24",
-                            app.prefs.brightness, app.prefs.warmth
+                            "{} {} / 24 · {} {} / 24",
+                            tr("brightness"),
+                            app.prefs.brightness,
+                            tr("warmth"),
+                            app.prefs.warmth
                         ),
                         Action::OpenSettingsFrontlight,
                     );
                     settings_action_row(
                         ui,
                         IconId::Refresh,
-                        "E-Ink Refresh Policy",
-                        &format!(
-                            "Full refresh every {} pages",
-                            app.full_refresh_every
-                        ),
+                        &lbl_refresh,
+                        &format!("{}: {} {}", tr("refresh_interval"), app.full_refresh_every, tr("pages_unit")),
                         Action::OpenSettingsRefresh,
                     );
 
                     toggle_row(
                         ui,
-                        "Crop White Borders",
-                        Some("Default border cropping for manga pages"),
+                        &lbl_crop,
+                        None,
                         app.prefs.crop_borders,
                         Action::ToggleCropBorders,
+                    );
+                    toggle_row(
+                        ui,
+                        &lbl_night,
+                        None,
+                        app.prefs.night_mode,
+                        Action::ToggleDarkMode,
                     );
 
                     // Storage & device info panel.
                     let font_summary = if let Some(ref fi) = app.font_info {
                         format!(
-                            "Shared fonts: {} ({} KiB mmap)",
+                            "共享字体: {} ({} KiB mmap)",
                             fi.store_root.display(),
                             fi.mmap_bytes / 1024
                         )
                     } else {
-                        "Shared fonts: Fallback bitmap".to_owned()
+                        "共享字体: 内置回退字形".to_owned()
                     };
                     let device_summary = format!(
-                        "{} · {}x{} logical / {}x{} physical",
+                        "{} · {}×{} 逻辑 / {}×{} 物理",
                         app.device.name(),
                         t.logical_width,
                         t.logical_height,
@@ -1321,16 +1466,12 @@ pub fn view_settings(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                         t.physical_height
                     );
                     let stats_summary = format!(
-                        "Library: {} titles · Sources: {} · Mode: {}",
+                        "{}: {} {} · {}: {}",
+                        tr("library"),
                         app.library_books.len(),
-                        app.sources.len(),
-                        if app.demo {
-                            "Demo"
-                        } else if app.offline {
-                            "Offline"
-                        } else {
-                            "Online"
-                        }
+                        tr("books_unit"),
+                        tr("source_list"),
+                        app.sources.len()
                     );
 
                     ui.panel(
@@ -1340,7 +1481,7 @@ pub fn view_settings(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                         BoxStyle::bordered(Some(t.palette.pale), t.palette.line, t.rule_width),
                         |ui| {
                             ui.text(
-                                "Device & Storage",
+                                &lbl_device,
                                 TextStyle::new(t.caption_size, t.palette.ink).with_bold(true),
                             );
                             ui.text(
@@ -1360,7 +1501,7 @@ pub fn view_settings(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                 },
             );
 
-            bottom_nav(ui, &nav_items(), 3);
+            bottom_nav(ui, &nav.items(), 3);
         });
 
         if let Some(sub) = app.settings_sub_panel {

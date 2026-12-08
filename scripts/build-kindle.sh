@@ -72,10 +72,6 @@ KINDLE_TRACE_SYMBOLS="$REPO_ROOT/packaging/kindle/startup-trace-symbols.txt" \
 KINDLE_RODATA_SCRIPT="$RODATA_BUCKETS_LD" \
     sh "$REPO_ROOT/third_party/kindle-dev-kit/linker/build-ordered.sh" "$REPO_ROOT"
 
-NATIVE_QUERY_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-native-query
-sh "$SCRIPT_DIR/build-native-query.sh" "$NATIVE_QUERY_HELPER"
-STARTUP_PORTRAIT_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-startup-portrait
-sh "$SCRIPT_DIR/build-startup-portrait.sh" "$STARTUP_PORTRAIT_HELPER"
 NATIVE_LAUNCHER_HELPER=$CARGO_TARGET_DIR/native-launcher/aidoku-launcher
 sh "$SCRIPT_DIR/build-native-launcher.sh" "$NATIVE_LAUNCHER_HELPER"
 NATIVE_CATALOG_DIR=$CARGO_TARGET_DIR/native-catalog
@@ -92,9 +88,8 @@ mkdir -p "$STAGING_ROOT/aidoku/app" "$STAGING_ROOT/aidoku/assets" \
     "$STAGING_ROOT/aidoku/licenses/icons" "$STAGING_ROOT/aidoku/licenses/demo" \
     "$STAGING_ROOT/extensions/aidoku" "$STAGING_ROOT/documents" "$STAGING_ROOT/aidoku/native-catalog"
 kindle_stage_binary "$PROFILE_DIR/aidoku" "$STAGING_ROOT/aidoku/app/aidoku"
-kindle_stage_binary "$NATIVE_QUERY_HELPER" "$STAGING_ROOT/aidoku/app/aidoku-native-query"
-kindle_stage_binary "$STARTUP_PORTRAIT_HELPER" "$STAGING_ROOT/aidoku/app/aidoku-startup-portrait"
 kindle_stage_binary "$NATIVE_LAUNCHER_HELPER" "$STAGING_ROOT/aidoku/app/aidoku-launcher"
+install -m 644 third_party/kindle-dev-kit/sh/kindle-launcher-lib.sh "$STAGING_ROOT/aidoku/app/kindle-launcher-lib.sh"
 install -m 755 packaging/kindle/launch.sh "$STAGING_ROOT/aidoku/launch.sh"
 install -m 755 packaging/kindle/install-catalog-entry.sh "$STAGING_ROOT/aidoku/install-catalog-entry.sh"
 kindle_stage_binary "$NATIVE_CATALOG_DIR/aidoku-library-dispatch" "$STAGING_ROOT/aidoku/native-catalog/aidoku-library-dispatch"
@@ -138,8 +133,6 @@ if [ "$CARGO_PROFILE" = "release" ]; then
         --staging "$STAGING_ROOT" \
         --require-notices-dir aidoku/licenses/kindle-dev-kit \
         --static-arm aidoku/app/aidoku \
-        --static-arm aidoku/app/aidoku-native-query \
-        --static-arm aidoku/app/aidoku-startup-portrait \
         --static-arm aidoku/app/aidoku-launcher \
         --dynamic-arm aidoku/native-catalog/aidoku-library-dispatch \
         --dynamic-arm aidoku/native-catalog/aidoku-catalog-client

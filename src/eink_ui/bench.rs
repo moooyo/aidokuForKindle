@@ -1,17 +1,20 @@
-//! Performance benchmark harness (`--bench-perf <json>`) measuring:
+//! Honest continuous-turn performance benchmark harness (`--bench-perf <json>`)
+//! built on `kindle_bench::{measure_continuous_turns, percentile_ms}` measuring:
 //! 1. First-screen display time (process entry -> initial Library frame presented
 //!    and EPDC wait complete).
-//! 2. Six non-flashing full-screen manga page turns (using pre-encoded
-//!    `FrameRenderSpec` `PhotoRaw` buffers decoded through `crate::imaging`).
-//!
-//! Works identically on `HeadlessBackend` (CI / `test-env`) and real
-//! `KindleFbBackend` (`--kindle` on physical Kindle Scribe / Paperwhite 6).
+//! 2. Continuous non-flashing manga page turns starting from reset caches
+//!    (`prewarmed_before_bench: false` — zero bench-only prewarming before turn 0),
+//!    reporting honest P50 / P95 / max latency and `warm_hit_count` vs
+//!    `cold_miss_count` produced by the live `ComicPrefetchPipeline`.
 
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use kindle_bench::{
+    ContinuousTurnOutcome, TurnCacheStatus, measure_continuous_turns, percentile_ms,
+};
 use kindle_eink_ui::{
     DisplayBackend, EinkRuntime, FontRegistry, HeadlessBackend, RefreshIntent, Rotation,
     ThemeMetrics,
@@ -31,6 +34,7 @@ pub struct PageTurnSample {
     pub elapsed_us: u64,
     pub elapsed_ms: f64,
     pub flashing: bool,
+    pub cache_status: String,
     pub waveform: String,
     pub dirty_rects: usize,
 }
@@ -44,6 +48,9 @@ pub struct PerfBenchReport {
     pub physical_size: [u32; 2],
     pub first_screen_us: u64,
     pub first_screen_ms: f64,
+    pub prewarmed_before_bench: bool,
+    pub warm_hit_count: usize,
+    pub cold_miss_count: usize,
     pub page_turns: Vec<PageTurnSample>,
     pub non_flashing_turn_count: usize,
     pub page_turn_min_ms: f64,
@@ -54,7 +61,7 @@ pub struct PerfBenchReport {
     pub fast_page_turn_waveform: String,
 }
 
-/// Run the full benchmark against any [`DisplayBackend`] (headless or real `/dev/fb0`).
+/// Run the honest benchmark against any [`DisplayBackend`] (headless or real `/dev/fb0`).
 pub fn run_perf_bench_on_backend<B: DisplayBackend>(
     backend_name: &str,
     backend: B,
@@ -93,8 +100,6 @@ fn run_perf_bench_on_backend_with_info<B: DisplayBackend>(
     if let Some(info) = font_info {
         app.set_font_info(info);
     }
-    // Configure non-flashing policy for the 6 measured page turns so no full
-    // flash interferes with the 6-turn sample window.
     let mut policy = RefreshPolicyConfig::manga_default();
     policy.preset = RefreshPreset::Normal;
     policy.reader_full_every = 20;
@@ -131,9 +136,7 @@ fn run_perf_bench_on_backend_with_info<B: DisplayBackend>(
             .save_warm_cache(&root_dir.join("eink-glyph-cache.bin"), fp, 256);
     }
 
-    // 2. Open manga reader on the primary/first book and prewarm 6 pages into
-    // pre-encoded native `FrameRenderSpec` buffers (simulating steady-state
-    // background read-ahead).
+    // 2. Open manga reader on the primary/first book — NO bench-only prewarm!
     let book_id = runtime
         .app()
         .library_books
@@ -146,50 +149,69 @@ fn run_perf_bench_on_backend_with_info<B: DisplayBackend>(
         page: Some(0),
     })?;
     runtime.backend_mut().wait_for_complete()?;
-    runtime.app_mut().prewarm_reader_pages(6);
 
-    // 3. Measure 6 consecutive non-flashing full-screen manga page turns.
-    let mut samples = Vec::with_capacity(6);
-    for turn in 1..=6 {
-        let t0 = Instant::now();
-        let plan = runtime.dispatch(Action::ReaderNextPage { swipe: None })?;
-        runtime.backend_mut().wait_for_complete()?;
-        let elapsed_us = t0.elapsed().as_micros() as u64;
-        let page_index = runtime.app().reader.as_ref().map_or(0, |s| s.page_idx);
-        samples.push(PageTurnSample {
-            turn,
-            page_index,
-            elapsed_us,
-            elapsed_ms: (elapsed_us as f64) / 1000.0,
-            flashing: plan.flashing,
-            waveform: format!("{:?}", plan.waveform),
-            dirty_rects: plan.rect_count as usize,
-        });
+    // 3. Measure 6 continuous manga page turns via `kindle_bench::measure_continuous_turns`
+    //    which structurally resets caches before turn 0 (`prewarmed_before_bench = false`).
+    let mut samples: Vec<PageTurnSample> = Vec::with_capacity(6);
+    let mut turn_err: Option<anyhow::Error> = None;
+
+    let continuous = measure_continuous_turns(
+        "aidoku-manga-continuous",
+        6,
+        &mut runtime,
+        |rt| {
+            rt.app_mut().reset_reader_caches();
+        },
+        |rt, turn_index| {
+            let t0 = Instant::now();
+            match rt.dispatch(Action::ReaderNextPage { swipe: None }) {
+                Ok(plan) => {
+                    if let Err(err) = rt.backend_mut().wait_for_complete() {
+                        turn_err = Some(err.into());
+                    }
+                    let elapsed_us = t0.elapsed().as_micros() as u64;
+                    let warm = rt.app().last_page_turn_warm_hit;
+                    let cache_status = if warm {
+                        TurnCacheStatus::WarmHit
+                    } else {
+                        TurnCacheStatus::ColdMiss
+                    };
+                    let page_index = rt.app().reader.as_ref().map_or(0, |s| s.page_idx);
+                    samples.push(PageTurnSample {
+                        turn: turn_index + 1,
+                        page_index,
+                        elapsed_us,
+                        elapsed_ms: (elapsed_us as f64) / 1000.0,
+                        flashing: plan.flashing,
+                        cache_status: cache_status.as_str().to_owned(),
+                        waveform: format!("{:?}", plan.waveform),
+                        dirty_rects: plan.rect_count as usize,
+                    });
+                    ContinuousTurnOutcome {
+                        cache_status,
+                        is_full_refresh: plan.flashing,
+                    }
+                }
+                Err(err) => {
+                    turn_err = Some(err.into());
+                    ContinuousTurnOutcome::cold()
+                }
+            }
+        },
+    );
+    if let Some(err) = turn_err {
+        return Err(err);
     }
 
-    let mut non_flash_ms: Vec<f64> = samples
+    let non_flash_ms: Vec<f64> = samples
         .iter()
         .filter(|s| !s.flashing)
         .map(|s| s.elapsed_ms)
         .collect();
-    non_flash_ms.sort_by(|a, b| a.total_cmp(b));
-
-    let min_ms = non_flash_ms.first().copied().unwrap_or(0.0);
-    let max_ms = non_flash_ms.last().copied().unwrap_or(0.0);
-    let median_ms = if non_flash_ms.is_empty() {
-        0.0
-    } else if non_flash_ms.len() % 2 == 1 {
-        non_flash_ms[non_flash_ms.len() / 2]
-    } else {
-        let mid = non_flash_ms.len() / 2;
-        (non_flash_ms[mid - 1] + non_flash_ms[mid]) * 0.5
-    };
-    let p95_ms = if non_flash_ms.is_empty() {
-        0.0
-    } else {
-        let idx = ((non_flash_ms.len() as f64) * 0.95).ceil() as usize;
-        non_flash_ms[idx.saturating_sub(1).min(non_flash_ms.len() - 1)]
-    };
+    let min_ms = percentile_ms(&non_flash_ms, 0.0).unwrap_or(0.0);
+    let median_ms = continuous.p50_ms.unwrap_or(0.0);
+    let p95_ms = continuous.p95_ms.unwrap_or(0.0);
+    let max_ms = continuous.max_ms.unwrap_or(0.0);
 
     // 3b. Measure 6 consecutive Fast-mode (16-level GL16, non-flashing) turns.
     let mut fast_policy = RefreshPolicyConfig::manga_default();
@@ -206,15 +228,7 @@ fn run_perf_bench_on_backend_with_info<B: DisplayBackend>(
         fast_ms.push((t0.elapsed().as_micros() as f64) / 1000.0);
         fast_waveform = format!("{:?}", plan.waveform);
     }
-    fast_ms.sort_by(|a, b| a.total_cmp(b));
-    let fast_median_ms = if fast_ms.is_empty() {
-        0.0
-    } else if fast_ms.len() % 2 == 1 {
-        fast_ms[fast_ms.len() / 2]
-    } else {
-        let mid = fast_ms.len() / 2;
-        (fast_ms[mid - 1] + fast_ms[mid]) * 0.5
-    };
+    let fast_median_ms = percentile_ms(&fast_ms, 50.0).unwrap_or(0.0);
 
     let (lw, lh) = geom.logical_size();
     let (pw, ph) = geom.canvas_size();
@@ -225,7 +239,10 @@ fn run_perf_bench_on_backend_with_info<B: DisplayBackend>(
         physical_size: [pw, ph],
         first_screen_us,
         first_screen_ms: (first_screen_us as f64) / 1000.0,
-        non_flashing_turn_count: non_flash_ms.len(),
+        prewarmed_before_bench: continuous.prewarmed_before_bench,
+        warm_hit_count: continuous.warm_hit_count,
+        cold_miss_count: continuous.cold_miss_count,
+        non_flashing_turn_count: continuous.non_flashing_turns,
         page_turns: samples,
         page_turn_min_ms: min_ms,
         page_turn_median_ms: median_ms,
@@ -253,8 +270,15 @@ pub fn run_headless_perf_bench(
 ) -> Result<PerfBenchReport> {
     let backend = HeadlessBackend::new_for_profile(config.device, Rotation::Deg0, false);
     let (fonts, info) = load_shared_fonts(&config.data_dir);
-    let _ = info;
-    run_perf_bench_on_backend("headless", backend, config, fonts, process_start, output_path)
+    run_perf_bench_on_backend_with_info(
+        "headless",
+        backend,
+        config,
+        fonts,
+        Some(info),
+        process_start,
+        output_path,
+    )
 }
 
 /// Run the performance benchmark on the real Linux `/dev/fb0` [`kindle_eink_ui::KindleFbBackend`].

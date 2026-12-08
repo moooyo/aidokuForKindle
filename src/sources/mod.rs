@@ -296,7 +296,7 @@ impl SourceManager {
         key: &str,
         value: serde_json::Value,
     ) -> Result<SourceConfig> {
-        let _execution = wasm::execution_lock()?;
+        let _execution = wasm::execution_lock_for(source_id)?;
         settings::with_option(&self.data_dir, self.configuration(source_id)?, key, value)
     }
 

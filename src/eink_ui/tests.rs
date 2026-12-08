@@ -553,13 +553,96 @@ fn shared_fonts_local_cbz_import_and_perf_bench_report() {
         bench_cfg.offline = true;
         let report =
             run_headless_perf_bench(bench_cfg, Instant::now(), &bench_json).expect("run bench");
+        assert!(!report.prewarmed_before_bench);
         assert_eq!(report.page_turns.len(), 6);
         assert_eq!(report.non_flashing_turn_count, 6);
         assert!(report.first_screen_ms >= 0.0);
         let written = fs::read_to_string(&bench_json).expect("read bench JSON");
         assert!(written.contains("\"first_screen_ms\""));
         assert!(written.contains("\"page_turn_median_ms\""));
+        assert!(written.contains("\"prewarmed_before_bench\": false"));
     }
+}
+
+#[test]
+fn multi_mode_reader_vertical_strip_zoom_dark_mode_and_live_policies() {
+    use kindle_comic_kit::ReadingMode;
+
+    let (_dir, mut rt) =
+        create_demo_runtime(DeviceProfile::Scribe, Rotation::Deg0, false, Screen::Reader);
+    rt.render_frame(RefreshIntent::Auto).expect("render reader");
+
+    // Switch to VerticalStrip and verify horizontal SwipeLeft advances forward (never RTL-inverted).
+    rt.dispatch(Action::SetReadingMode(ReadingMode::VerticalStrip))
+        .expect("set vertical strip");
+    assert_eq!(rt.app().reading_mode(), ReadingMode::VerticalStrip);
+    let before_page = rt.app().reader.as_ref().unwrap().page_idx;
+    let _ = rt.handle_touch(TouchEvent::Down {
+        x: 700,
+        y: 600,
+        time_ms: 0,
+    });
+    let _ = rt.handle_touch(TouchEvent::Move {
+        x: 200,
+        y: 600,
+        time_ms: 40,
+    });
+    let _ = rt.handle_touch(TouchEvent::Up {
+        x: 200,
+        y: 600,
+        time_ms: 80,
+    });
+    let after_page = rt.app().reader.as_ref().unwrap().page_idx;
+    assert!(
+        after_page >= before_page,
+        "VerticalStrip must never invert SwipeLeft as RTL backward"
+    );
+
+    // Exercise DoubleSpread, PanelSplit, and Zoom/Reset without panics.
+    for mode in [
+        ReadingMode::DoubleSpread,
+        ReadingMode::PanelSplit,
+        ReadingMode::RightToLeft,
+    ] {
+        rt.dispatch(Action::SetReadingMode(mode))
+            .expect("switch reading mode");
+        assert_eq!(rt.app().reading_mode(), mode);
+    }
+
+    rt.dispatch(Action::SetZoomLevel(200)).expect("zoom 2x");
+    assert!(
+        rt.app()
+            .reader
+            .as_ref()
+            .unwrap()
+            .controller
+            .zoom_pan
+            .is_zoomed()
+    );
+    rt.dispatch(Action::ZoomQuadrant(1, 1))
+        .expect("quadrant jump");
+    rt.dispatch(Action::ZoomReset).expect("zoom reset");
+    assert!(
+        !rt.app()
+            .reader
+            .as_ref()
+            .unwrap()
+            .controller
+            .zoom_pan
+            .is_zoomed()
+    );
+
+    // Live frontlight command is queued for EventLoopCore -> FrontlightControl.
+    rt.dispatch(Action::SetBrightness(18))
+        .expect("set brightness");
+    assert_eq!(rt.take_frontlight_requests(), vec![(Some(18), None)]);
+
+    // Live dark mode toggle updates runtime theme.
+    assert!(!rt.theme().dark_surface);
+    rt.dispatch(Action::ToggleDarkMode)
+        .expect("toggle dark mode");
+    assert!(rt.theme().dark_surface);
+    assert!(rt.app().prefs.night_mode);
 }
 
 #[test]

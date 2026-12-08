@@ -1,10 +1,11 @@
 //! Executes current Aidoku `.aix` source packages without a JIT or Apple APIs.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, OnceLock},
+    time::UNIX_EPOCH,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -20,7 +21,155 @@ use super::{
 use crate::domain::{Book, Chapter, Page, SourceConfig, compound_id};
 
 const FUEL_PER_CALL: u64 = 80_000_000;
-static EXECUTION: Mutex<()> = Mutex::new(());
+const MAX_CACHED_MODULES: usize = 8;
+
+struct PerSourceLock {
+    busy: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl PerSourceLock {
+    fn new() -> Self {
+        Self {
+            busy: Mutex::new(false),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        self.busy.lock().map_or(true, |guard| *guard)
+    }
+}
+
+pub(super) struct SourceExecutionPermit {
+    lock: Arc<PerSourceLock>,
+}
+
+impl Drop for SourceExecutionPermit {
+    fn drop(&mut self) {
+        if let Ok(mut busy) = self.lock.busy.lock() {
+            *busy = false;
+        }
+        self.lock.changed.notify_one();
+    }
+}
+
+static SOURCE_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<PerSourceLock>>>> = OnceLock::new();
+
+fn source_lock_for(source_id: &str) -> Result<Arc<PerSourceLock>> {
+    let registry = SOURCE_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut guard = registry
+        .lock()
+        .map_err(|_| anyhow!("The source execution lock registry was poisoned"))?;
+    Ok(Arc::clone(
+        guard
+            .entry(source_id.to_owned())
+            .or_insert_with(|| Arc::new(PerSourceLock::new())),
+    ))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ModuleCacheKey {
+    source_id: String,
+    mtime_secs: u64,
+    mtime_nanos: u32,
+    file_len: u64,
+}
+
+struct CompiledModule {
+    engine: Engine,
+    module: Module,
+}
+
+struct CompiledModuleCache {
+    entries: VecDeque<(ModuleCacheKey, Arc<CompiledModule>)>,
+}
+
+impl CompiledModuleCache {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::with_capacity(MAX_CACHED_MODULES),
+        }
+    }
+
+    fn get(&mut self, key: &ModuleCacheKey) -> Option<Arc<CompiledModule>> {
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let (k, val) = self.entries.remove(pos)?;
+        let cloned = Arc::clone(&val);
+        self.entries.push_back((k, val));
+        Some(cloned)
+    }
+
+    fn insert(&mut self, key: ModuleCacheKey, value: Arc<CompiledModule>) {
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(pos);
+        }
+        while self.entries.len() >= MAX_CACHED_MODULES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((key, value));
+    }
+}
+
+static MODULE_CACHE: OnceLock<Mutex<CompiledModuleCache>> = OnceLock::new();
+
+fn compiled_module_cache() -> &'static Mutex<CompiledModuleCache> {
+    MODULE_CACHE.get_or_init(|| Mutex::new(CompiledModuleCache::new()))
+}
+
+fn load_or_compile_module(source_id: &str, wasm_path: &Path) -> Result<Arc<CompiledModule>> {
+    let meta = fs::metadata(wasm_path).context("Inspect the installed source module")?;
+    let file_len = meta.len();
+    ensure!(
+        file_len <= 32 * 1024 * 1024,
+        "The source module exceeds 32 MiB"
+    );
+    let (mtime_secs, mtime_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+    let key = ModuleCacheKey {
+        source_id: source_id.to_owned(),
+        mtime_secs,
+        mtime_nanos,
+        file_len,
+    };
+
+    if let Ok(mut cache) = compiled_module_cache().lock()
+        && let Some(hit) = cache.get(&key)
+    {
+        return Ok(hit);
+    }
+
+    let wasm = fs::read(wasm_path).context("Read the installed source module")?;
+    ensure!(
+        wasm.len() <= 32 * 1024 * 1024,
+        "The source module exceeds 32 MiB"
+    );
+    let mut engine_config = Config::default();
+    engine_config.consume_fuel(true);
+    let engine = Engine::new(&engine_config);
+    let module = Module::new(&engine, &wasm)
+        .context("Compile the source with the portable Wasmi interpreter")?;
+    let required = [
+        "get_search_manga_list",
+        "get_manga_update",
+        "get_page_list",
+        "free_result",
+    ];
+    for name in required {
+        ensure!(
+            module.exports().any(|export| export.name() == name),
+            "The source does not export {name}; legacy Aidoku source packages are not supported"
+        );
+    }
+    let compiled = Arc::new(CompiledModule { engine, module });
+    if let Ok(mut cache) = compiled_module_cache().lock() {
+        cache.insert(key, Arc::clone(&compiled));
+    }
+    Ok(compiled)
+}
 
 #[cfg(test)]
 thread_local! {
@@ -28,16 +177,34 @@ thread_local! {
     static AFTER_GUEST_CALL: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn execution_lock() -> Result<MutexGuard<'static, ()>> {
+pub(super) fn execution_lock_for(source_id: &str) -> Result<SourceExecutionPermit> {
     #[cfg(test)]
     EXECUTION_WAIT_SIGNAL.with(|signal| {
         if let Some(sender) = signal.borrow_mut().take() {
             let _ = sender.send(());
         }
     });
-    EXECUTION
+    let lock = source_lock_for(source_id)?;
+    let mut busy = lock
+        .busy
         .lock()
-        .map_err(|_| anyhow!("The source execution lock was poisoned"))
+        .map_err(|_| anyhow!("The per-source execution lock was poisoned"))?;
+    while *busy {
+        busy = lock
+            .changed
+            .wait(busy)
+            .map_err(|_| anyhow!("The per-source execution lock was poisoned"))?;
+    }
+    *busy = true;
+    drop(busy);
+    Ok(SourceExecutionPermit { lock })
+}
+
+#[cfg(test)]
+pub(super) fn is_source_locked(source_id: &str) -> bool {
+    source_lock_for(source_id)
+        .map(|lock| lock.is_busy())
+        .unwrap_or(false)
 }
 
 pub struct WasmSource {
@@ -47,18 +214,25 @@ pub struct WasmSource {
     directory: PathBuf,
     listings: Vec<abi::Listing>,
     dynamic_listings_loaded: bool,
-    // Keep the global permit for the complete instance lifetime, including
-    // initialization, exports, and final store destruction.
-    _execution: MutexGuard<'static, ()>,
+    // Keep the per-source permit for the complete instance lifetime, including
+    // initialization, exports, and final store destruction, while allowing
+    // distinct sources to execute concurrently without global contention.
+    _execution: SourceExecutionPermit,
+}
+
+impl Drop for WasmSource {
+    fn drop(&mut self) {
+        let _ = self.store.data().persist_defaults();
+    }
 }
 
 impl WasmSource {
     pub fn new(data_dir: &Path, config: &SourceConfig, client: Client) -> Result<Self> {
-        // A source may change its preferences during any export. Serializing
-        // executions keeps concurrent background jobs from losing those writes
-        // and bounds the number of active interpreter memories on Kindle.
+        // Serialize concurrent invocations of the *same* source so its
+        // preferences and metadata files stay consistent without blocking
+        // other sources on a process-global mutex.
         super::network::check_session()?;
-        let execution = execution_lock()?;
+        let execution = execution_lock_for(&config.id)?;
         super::network::check_session()?;
         ensure!(config.enabled, "The source is disabled");
         let package = config
@@ -79,11 +253,6 @@ impl WasmSource {
             .ok_or_else(|| {
                 anyhow!("The installed source has no main.wasm; reinstall its .aix package")
             })?;
-        let wasm = fs::read(&wasm_path).context("Read the installed source module")?;
-        ensure!(
-            wasm.len() <= 32 * 1024 * 1024,
-            "The source module exceeds 32 MiB"
-        );
         let manifest_path = package.join("source.json");
         let manifest: serde_json::Value = if manifest_path.exists() {
             let bytes = fs::read(manifest_path).context("Read the installed source manifest")?;
@@ -127,24 +296,10 @@ impl WasmSource {
             })
             .unwrap_or_default();
         let directory = super::settings::state_directory(data_dir, &config.id);
-        let mut engine_config = Config::default();
-        engine_config.consume_fuel(true);
-        let engine = Engine::new(&engine_config);
-        let module = Module::new(&engine, &wasm)
-            .context("Compile the source with the portable Wasmi interpreter")?;
-        let required = [
-            "get_search_manga_list",
-            "get_manga_update",
-            "get_page_list",
-            "free_result",
-        ];
-        for name in required {
-            ensure!(
-                module.exports().any(|export| export.name() == name),
-                "The source does not export {name}; legacy Aidoku source packages are not supported"
-            );
-        }
-        let mut linker = Linker::<Host>::new(&engine);
+        let compiled = load_or_compile_module(&config.id, &wasm_path)?;
+        let engine = &compiled.engine;
+        let module = &compiled.module;
+        let mut linker = Linker::<Host>::new(engine);
         let mut imports = std::collections::BTreeSet::new();
         for import in module.imports() {
             let module_name = import.module().to_owned();
@@ -179,11 +334,11 @@ impl WasmSource {
         }
         let mut host = Host::new(client, &directory, config)?;
         host.seed_defaults(super::settings::encoded_defaults(data_dir, config)?);
-        let mut store = Store::new(&engine, host);
+        let mut store = Store::new(engine, host);
         store.limiter(|state| &mut state.limits);
         store.set_fuel(FUEL_PER_CALL)?;
         let instance = linker
-            .instantiate(&mut store, &module)
+            .instantiate(&mut store, module)
             .context("Instantiate the source module")?
             .start(&mut store)
             .context("Start the source module")?;
@@ -370,14 +525,8 @@ impl WasmSource {
             "The source returned no pages for this chapter"
         );
         ensure!(pages.len() <= 5_000, "The source returned too many pages");
-        ensure!(
-            self.instance
-                .get_func(&self.store, "process_page_image")
-                .is_none(),
-            "This source requires canvas page processing, which the Kindle source runtime does not support"
-        );
         let mut output = Vec::with_capacity(pages.len());
-        for page in pages {
+        for (page_idx, page) in pages.into_iter().enumerate() {
             match page.content {
                 abi::PageContent::Url(url, context) => {
                     output.push(self.image_request(&url, context.as_ref())?)
@@ -386,9 +535,22 @@ impl WasmSource {
                 abi::PageContent::Text(_) => bail!(
                     "This source returned text content; the Kindle manga reader currently supports image pages"
                 ),
-                abi::PageContent::Image(_) => bail!(
-                    "This source returned a canvas image, which the Kindle source runtime does not support"
-                ),
+                abi::PageContent::Image(rid) => {
+                    let png_bytes = self.store.data_mut().take_canvas_image_png(rid)?;
+                    let canvas_dir = self.directory.join("canvas-pages");
+                    fs::create_dir_all(&canvas_dir).context("Create canvas page cache directory")?;
+                    let digest = Sha256::digest(&png_bytes);
+                    let path = canvas_dir.join(format!("{page_idx:04}-{digest:x}.png"));
+                    if !path.is_file() {
+                        super::settings::atomic_write_cached(&path, &png_bytes)
+                            .context("Write canvas page image")?;
+                    }
+                    output.push(Page {
+                        url: String::new(),
+                        headers: BTreeMap::new(),
+                        local_path: Some(path),
+                    });
+                }
             }
         }
         Ok(output)
@@ -446,13 +608,41 @@ impl WasmSource {
     }
 
     pub fn cover_request(&mut self, url: &str) -> Result<Page> {
-        ensure!(
-            self.instance
-                .get_func(&self.store, "process_cover_image")
-                .is_none(),
-            "This source requires canvas cover processing, which the Kindle source runtime does not support"
-        );
         self.image_request(url, None)
+    }
+
+    /// Run an Aidoku source's optional `process_page_image` export over raw
+    /// fetched image bytes (e.g. to unshuffle tile-scrambled manga pages via
+    /// the bounded `canvas.*` host API). Returns the original bytes unchanged
+    /// when the source does not export `process_page_image`.
+    pub fn process_page_image(
+        &mut self,
+        image_bytes: &[u8],
+        context: Option<&BTreeMap<String, String>>,
+    ) -> Result<Vec<u8>> {
+        if self
+            .instance
+            .get_func(&self.store, "process_page_image")
+            .is_none()
+        {
+            return Ok(image_bytes.to_vec());
+        }
+        let out_rid: i32 = self.with_arguments(|source, arguments| {
+            let img_rid = source.store.data_mut().put_canvas_image_bytes(image_bytes)?;
+            arguments.push(img_rid);
+            let ctx_rid = if let Some(ctx) = context {
+                let rid = source.store.data_mut().put_encoded(ctx)?;
+                arguments.push(rid);
+                rid
+            } else {
+                -1
+            };
+            source.call_result(
+                "process_page_image",
+                &[Val::I32(img_rid), Val::I32(ctx_rid)],
+            )
+        })?;
+        self.store.data_mut().take_canvas_image_png(out_rid)
     }
 
     fn update_manga(&mut self, book: &Book, details: bool, chapters: bool) -> Result<abi::Manga> {

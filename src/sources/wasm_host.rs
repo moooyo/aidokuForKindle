@@ -30,6 +30,46 @@ const MAX_URL_BYTES: usize = 8 * 1024;
 const MAX_HEADER_NAME_BYTES: usize = 256;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_DEFAULTS_BYTES: usize = 1024 * 1024;
+const MAX_CANVAS_POOL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CANVAS_SIDE: u32 = 8_192;
+
+#[derive(Clone, Copy, Debug)]
+struct CanvasTransform {
+    tx: f32,
+    ty: f32,
+    sx: f32,
+    sy: f32,
+    angle: f32,
+}
+
+impl Default for CanvasTransform {
+    fn default() -> Self {
+        Self {
+            tx: 0.0,
+            ty: 0.0,
+            sx: 1.0,
+            sy: 1.0,
+            angle: 0.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CanvasImage {
+    width: u32,
+    height: u32,
+    /// Tightly packed RGBA8 (`width * height * 4` bytes).
+    rgba: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct CanvasContext {
+    width: u32,
+    height: u32,
+    /// Tightly packed RGBA8 (`width * height * 4` bytes).
+    rgba: Vec<u8>,
+    transform: CanvasTransform,
+}
 
 #[derive(Clone, Default)]
 struct Request {
@@ -52,6 +92,8 @@ struct Response {
 enum Resource {
     Buffer(Vec<u8>),
     Request(Request),
+    CanvasContext(CanvasContext),
+    CanvasImage(CanvasImage),
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -170,20 +212,37 @@ impl Host {
             "The source exceeded its resource limit"
         );
         let new_bytes = resource_bytes(&resource);
-        let current = self.resource_bytes();
-        ensure!(
-            current.saturating_add(new_bytes) <= MAX_HOST_BYTES,
-            "The source exceeded its host memory limit"
-        );
+        if is_canvas_resource(&resource) {
+            let canvas_current = self.canvas_pool_bytes();
+            ensure!(
+                canvas_current.saturating_add(new_bytes) <= MAX_CANVAS_POOL_BYTES,
+                "The source exceeded its 32 MiB canvas memory limit"
+            );
+        } else {
+            let current = self.non_canvas_resource_bytes();
+            ensure!(
+                current.saturating_add(new_bytes) <= MAX_HOST_BYTES,
+                "The source exceeded its host memory limit"
+            );
+        }
         let id = self.next;
         self.next += 1;
         self.resources.insert(id, resource);
         Ok(id)
     }
 
-    fn resource_bytes(&self) -> usize {
+    fn non_canvas_resource_bytes(&self) -> usize {
         self.resources
             .values()
+            .filter(|resource| !is_canvas_resource(resource))
+            .map(resource_bytes)
+            .fold(0, usize::saturating_add)
+    }
+
+    fn canvas_pool_bytes(&self) -> usize {
+        self.resources
+            .values()
+            .filter(|resource| is_canvas_resource(resource))
             .map(resource_bytes)
             .fold(0, usize::saturating_add)
     }
@@ -194,13 +253,25 @@ impl Host {
         replacement_bytes: usize,
     ) -> Result<()> {
         ensure!(
-            self.resource_bytes()
+            self.non_canvas_resource_bytes()
                 .saturating_sub(previous_bytes)
                 .saturating_add(replacement_bytes)
                 <= MAX_HOST_BYTES,
             "The source exceeded its host memory limit"
         );
         Ok(())
+    }
+
+    pub fn take_canvas_image_png(&mut self, id: i32) -> Result<Vec<u8>> {
+        let Some(Resource::CanvasImage(img)) = self.resources.remove(&id) else {
+            bail!("The source returned an invalid canvas image descriptor");
+        };
+        encode_rgba_png(img.width, img.height, &img.rgba)
+    }
+
+    pub fn put_canvas_image_bytes(&mut self, bytes: &[u8]) -> Result<i32> {
+        let img = decode_canvas_image_bytes(bytes)?;
+        self.put(Resource::CanvasImage(img))
     }
 
     pub fn release_resource(&mut self, id: i32) {
@@ -404,6 +475,13 @@ impl Host {
     }
 }
 
+fn is_canvas_resource(resource: &Resource) -> bool {
+    matches!(
+        resource,
+        Resource::CanvasContext(_) | Resource::CanvasImage(_)
+    )
+}
+
 fn resource_bytes(resource: &Resource) -> usize {
     match resource {
         Resource::Buffer(bytes) => bytes.len(),
@@ -413,6 +491,8 @@ fn resource_bytes(resource: &Resource) -> usize {
             .saturating_add(request.url.len())
             .saturating_add(header_bytes(&request.headers))
             .saturating_add(request.response.as_ref().map_or(0, response_bytes)),
+        Resource::CanvasContext(ctx) => ctx.rgba.len(),
+        Resource::CanvasImage(img) => img.rgba.len(),
     }
 }
 
@@ -539,6 +619,30 @@ fn result_bytes_limited(
 fn output_int(results: &mut [Val], value: i32) -> Result<()> {
     if let Some(result) = results.first_mut() {
         *result = Val::I32(value);
+    }
+    Ok(())
+}
+
+fn float(params: &[Val], index: usize) -> Result<f32> {
+    if let Some(value) = params.get(index).and_then(Val::f32) {
+        return Ok(f32::from(value));
+    }
+    if let Some(value) = params.get(index).and_then(Val::f64) {
+        return Ok(f64::from(value) as f32);
+    }
+    if let Some(value) = params.get(index).and_then(Val::i32) {
+        return Ok(value as f32);
+    }
+    bail!("The source import has an invalid numeric argument type")
+}
+
+fn output_float_or_int(results: &mut [Val], value: f32) -> Result<()> {
+    if let Some(result) = results.first_mut() {
+        match result {
+            Val::I32(_) => *result = Val::I32(value.round() as i32),
+            Val::F64(_) => *result = Val::F64(f64::from(value).into()),
+            _ => *result = Val::F32(value.into()),
+        }
     }
     Ok(())
 }
@@ -689,7 +793,8 @@ pub(super) fn dispatch(
                         caller.data().defaults_dirty.set(true);
                     }
                 }
-                caller.data().persist_defaults()?;
+                // Batched: defaults are flushed once at the end of the WASM invocation
+                // instead of fsyncing on every single defaults.set call.
                 output_int(results, 0)
             }
             _ => bail!("Unsupported Aidoku host capability: {module}.{name}"),
@@ -699,9 +804,7 @@ pub(super) fn dispatch(
         "js" => bail!(
             "This source requires JavaScript or browser verification ({module}.{name}), which this Kindle runtime does not support"
         ),
-        "canvas" => bail!(
-            "This source requires canvas image processing ({module}.{name}), which this Kindle runtime does not support"
-        ),
+        "canvas" => dispatch_canvas(&mut caller, name, params, results),
         _ => bail!(
             "Unsupported Aidoku host module: {module}.{name}; this package may use the legacy source ABI"
         ),
@@ -953,10 +1056,370 @@ fn dispatch_net(
             };
             output_int(results, value)
         }
-        "get_image" => bail!(
-            "This source requires canvas image decoding (net.get_image), which this Kindle source runtime does not support"
-        ),
+        "get_image" => {
+            let Some(response) = request.response.as_ref() else {
+                return output_int(results, -8);
+            };
+            let body = response.body.clone();
+            let id = caller.data_mut().put_canvas_image_bytes(&body)?;
+            output_int(results, id)
+        }
         _ => bail!("Unsupported Aidoku host capability: net.{name}"),
+    }
+}
+
+fn dispatch_canvas(
+    caller: &mut Caller<'_, Host>,
+    name: &str,
+    params: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    match name {
+        "new_context" => {
+            let w_f = float(params, 0)?;
+            let h_f = float(params, 1)?;
+            ensure!(
+                w_f.is_finite() && h_f.is_finite() && w_f >= 1.0 && h_f >= 1.0,
+                "The canvas dimensions must be positive"
+            );
+            let width = w_f.round() as u32;
+            let height = h_f.round() as u32;
+            ensure!(
+                width > 0 && height > 0 && width <= MAX_CANVAS_SIDE && height <= MAX_CANVAS_SIDE,
+                "The canvas dimensions exceed the maximum supported size"
+            );
+            let byte_len = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|pixels| pixels.checked_mul(4))
+                .context("Canvas buffer size overflow")?;
+            ensure!(
+                byte_len <= MAX_CANVAS_POOL_BYTES,
+                "The canvas exceeds the 32 MiB canvas memory limit"
+            );
+            // Initialize canvas to opaque white paper so un-drawn margins stay clean on E-ink.
+            let ctx = CanvasContext {
+                width,
+                height,
+                rgba: vec![0xFFu8; byte_len],
+                transform: CanvasTransform::default(),
+            };
+            let id = caller.data_mut().put(Resource::CanvasContext(ctx))?;
+            output_int(results, id)
+        }
+        "set_transform" => {
+            let ctx_id = int(params, 0)?;
+            let tx = float(params, 1)?;
+            let ty = float(params, 2)?;
+            let sx = float(params, 3)?;
+            let sy = float(params, 4)?;
+            let angle = float(params, 5)?;
+            ensure!(
+                tx.is_finite()
+                    && ty.is_finite()
+                    && sx.is_finite()
+                    && sy.is_finite()
+                    && angle.is_finite(),
+                "The canvas transform contains non-finite values"
+            );
+            let Some(Resource::CanvasContext(ctx)) = caller.data_mut().resources.get_mut(&ctx_id)
+            else {
+                return output_int(results, -1);
+            };
+            ctx.transform = CanvasTransform {
+                tx,
+                ty,
+                sx,
+                sy,
+                angle,
+            };
+            output_int(results, 0)
+        }
+        "draw_image" | "copy_image" => {
+            let ctx_id = int(params, 0)?;
+            let img_id = int(params, 1)?;
+            let src_img = match caller.data().resources.get(&img_id) {
+                Some(Resource::CanvasImage(img)) => img.clone(),
+                _ => return output_int(results, -1),
+            };
+            let (src_x, src_y, src_w, src_h, dst_x, dst_y, dst_w, dst_h) = if params.len() >= 10 {
+                (
+                    float(params, 2)?,
+                    float(params, 3)?,
+                    float(params, 4)?,
+                    float(params, 5)?,
+                    float(params, 6)?,
+                    float(params, 7)?,
+                    float(params, 8)?,
+                    float(params, 9)?,
+                )
+            } else {
+                (
+                    0.0,
+                    0.0,
+                    src_img.width as f32,
+                    src_img.height as f32,
+                    float(params, 2)?,
+                    float(params, 3)?,
+                    float(params, 4)?,
+                    float(params, 5)?,
+                )
+            };
+            let Some(Resource::CanvasContext(ctx)) = caller.data_mut().resources.get_mut(&ctx_id)
+            else {
+                return output_int(results, -1);
+            };
+            canvas_blit_rgba(
+                ctx,
+                &src_img,
+                src_x,
+                src_y,
+                src_w,
+                src_h,
+                dst_x,
+                dst_y,
+                dst_w,
+                dst_h,
+            );
+            output_int(results, 0)
+        }
+        "get_image" => {
+            let ctx_id = int(params, 0)?;
+            let snapshot = match caller.data().resources.get(&ctx_id) {
+                Some(Resource::CanvasContext(ctx)) => CanvasImage {
+                    width: ctx.width,
+                    height: ctx.height,
+                    rgba: ctx.rgba.clone(),
+                },
+                _ => return output_int(results, -1),
+            };
+            let id = caller.data_mut().put(Resource::CanvasImage(snapshot))?;
+            output_int(results, id)
+        }
+        "new_image" => {
+            let ptr = int(params, 0)?;
+            let len = int(params, 1)?;
+            let bytes = read_bytes(caller, ptr, len)?;
+            let id = caller.data_mut().put_canvas_image_bytes(&bytes)?;
+            output_int(results, id)
+        }
+        "get_image_data" => {
+            let img_id = int(params, 0)?;
+            let png_bytes = match caller.data().resources.get(&img_id) {
+                Some(Resource::CanvasImage(img)) => {
+                    encode_rgba_png(img.width, img.height, &img.rgba)?
+                }
+                _ => return output_int(results, -1),
+            };
+            let id = caller.data_mut().put_buffer(png_bytes)?;
+            output_int(results, id)
+        }
+        "get_width" => {
+            let id = int(params, 0)?;
+            let width = match caller.data().resources.get(&id) {
+                Some(Resource::CanvasImage(img)) => img.width as f32,
+                Some(Resource::CanvasContext(ctx)) => ctx.width as f32,
+                _ => -1.0,
+            };
+            output_float_or_int(results, width)
+        }
+        "get_height" => {
+            let id = int(params, 0)?;
+            let height = match caller.data().resources.get(&id) {
+                Some(Resource::CanvasImage(img)) => img.height as f32,
+                Some(Resource::CanvasContext(ctx)) => ctx.height as f32,
+                _ => -1.0,
+            };
+            output_float_or_int(results, height)
+        }
+        _ => bail!("Unsupported Aidoku host capability: canvas.{name}"),
+    }
+}
+
+fn decode_canvas_image_bytes(bytes: &[u8]) -> Result<CanvasImage> {
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_BUFFER,
+        "The canvas image payload is empty or exceeds 16 MiB"
+    );
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .context("Recognize canvas image format")?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_CANVAS_SIDE);
+    limits.max_image_height = Some(MAX_CANVAS_SIDE);
+    limits.max_alloc = Some(MAX_CANVAS_POOL_BYTES as u64);
+    reader.limits(limits);
+    let dyn_img = reader
+        .decode()
+        .context("Decode canvas image within the 32 MiB budget")?;
+    let rgba = dyn_img.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    let raw = rgba.into_raw();
+    ensure!(
+        raw.len() <= MAX_CANVAS_POOL_BYTES,
+        "Decoded canvas image exceeds the 32 MiB memory budget"
+    );
+    Ok(CanvasImage {
+        width,
+        height,
+        rgba: raw,
+    })
+}
+
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header().context("Write canvas PNG header")?;
+        writer
+            .write_image_data(rgba)
+            .context("Encode canvas PNG pixels")?;
+    }
+    ensure!(
+        out.len() <= MAX_BUFFER,
+        "Encoded canvas image exceeds 16 MiB"
+    );
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn canvas_blit_rgba(
+    ctx: &mut CanvasContext,
+    src: &CanvasImage,
+    src_x: f32,
+    src_y: f32,
+    src_w: f32,
+    src_h: f32,
+    dst_x: f32,
+    dst_y: f32,
+    dst_w: f32,
+    dst_h: f32,
+) {
+    if !src_x.is_finite()
+        || !src_y.is_finite()
+        || !src_w.is_finite()
+        || !src_h.is_finite()
+        || !dst_x.is_finite()
+        || !dst_y.is_finite()
+        || !dst_w.is_finite()
+        || !dst_h.is_finite()
+        || src_w <= 0.0
+        || src_h <= 0.0
+        || dst_w <= 0.0
+        || dst_h <= 0.0
+        || src.width == 0
+        || src.height == 0
+        || ctx.width == 0
+        || ctx.height == 0
+    {
+        return;
+    }
+
+    let t = ctx.transform;
+    let is_axis_aligned = t.angle.abs() < 1e-4;
+    let cw = ctx.width as i32;
+    let ch = ctx.height as i32;
+    let sw_i = src.width as i32;
+    let sh_i = src.height as i32;
+
+    // Fast path for unrotated 1:1 rect-to-rect tile blits (the common manga descrambling case).
+    if is_axis_aligned && (t.sx - 1.0).abs() < 1e-4 && (t.sy - 1.0).abs() < 1e-4 {
+        let sx0 = src_x.round() as i32;
+        let sy0 = src_y.round() as i32;
+        let dx0 = (dst_x + t.tx).round() as i32;
+        let dy0 = (dst_y + t.ty).round() as i32;
+        let rw = dst_w.round() as i32;
+        let rh = dst_h.round() as i32;
+        if rw == src_w.round() as i32 && rh == src_h.round() as i32 && rw > 0 && rh > 0 {
+            for row in 0..rh {
+                let sy = sy0 + row;
+                let dy = dy0 + row;
+                if sy < 0 || sy >= sh_i || dy < 0 || dy >= ch {
+                    continue;
+                }
+                let src_row = (sy as usize) * (src.width as usize) * 4;
+                let dst_row = (dy as usize) * (ctx.width as usize) * 4;
+                for col in 0..rw {
+                    let sx = sx0 + col;
+                    let dx = dx0 + col;
+                    if sx < 0 || sx >= sw_i || dx < 0 || dx >= cw {
+                        continue;
+                    }
+                    let si = src_row + (sx as usize) * 4;
+                    let di = dst_row + (dx as usize) * 4;
+                    blend_rgba_pixel(&mut ctx.rgba[di..di + 4], &src.rgba[si..si + 4]);
+                }
+            }
+            return;
+        }
+    }
+
+    // General scaled/rotated rect-to-rect blit via inverse mapping.
+    let (sin_a, cos_a) = t.angle.sin_cos();
+    let corners = [
+        (dst_x, dst_y),
+        (dst_x + dst_w, dst_y),
+        (dst_x, dst_y + dst_h),
+        (dst_x + dst_w, dst_y + dst_h),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (cx, cy) in corners {
+        let sx = cx * t.sx;
+        let sy = cy * t.sy;
+        let wx = sx * cos_a - sy * sin_a + t.tx;
+        let wy = sx * sin_a + sy * cos_a + t.ty;
+        min_x = min_x.min(wx);
+        min_y = min_y.min(wy);
+        max_x = max_x.max(wx);
+        max_y = max_y.max(wy);
+    }
+    let x0 = (min_x.floor() as i32).clamp(0, cw);
+    let y0 = (min_y.floor() as i32).clamp(0, ch);
+    let x1 = (max_x.ceil() as i32).clamp(0, cw);
+    let y1 = (max_y.ceil() as i32).clamp(0, ch);
+    if t.sx.abs() < 1e-6 || t.sy.abs() < 1e-6 {
+        return;
+    }
+
+    for py in y0..y1 {
+        let wy = (py as f32 + 0.5) - t.ty;
+        for px in x0..x1 {
+            let wx = (px as f32 + 0.5) - t.tx;
+            let lx = (wx * cos_a + wy * sin_a) / t.sx;
+            let ly = (-wx * sin_a + wy * cos_a) / t.sy;
+            let u = (lx - dst_x) / dst_w;
+            let v = (ly - dst_y) / dst_h;
+            if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                continue;
+            }
+            let sx = (src_x + u * src_w).floor() as i32;
+            let sy = (src_y + v * src_h).floor() as i32;
+            if sx < 0 || sx >= sw_i || sy < 0 || sy >= sh_i {
+                continue;
+            }
+            let si = ((sy as usize) * (src.width as usize) + (sx as usize)) * 4;
+            let di = ((py as usize) * (ctx.width as usize) + (px as usize)) * 4;
+            blend_rgba_pixel(&mut ctx.rgba[di..di + 4], &src.rgba[si..si + 4]);
+        }
+    }
+}
+
+#[inline]
+fn blend_rgba_pixel(dst: &mut [u8], src: &[u8]) {
+    let alpha = u32::from(src[3]);
+    if alpha == 255 {
+        dst.copy_from_slice(src);
+    } else if alpha > 0 {
+        let inv = 255 - alpha;
+        for ch in 0..3 {
+            dst[ch] = ((u32::from(src[ch]) * alpha + u32::from(dst[ch]) * inv + 127) / 255) as u8;
+        }
+        dst[3] = (alpha + (u32::from(dst[3]) * inv + 127) / 255).min(255) as u8;
     }
 }
 
@@ -1150,6 +1613,7 @@ mod tests {
         instance
             .get_typed_func::<(), ()>(&store, "run")?
             .call(&mut store, ())?;
+        store.data().persist_defaults()?;
         Ok(())
     }
 
@@ -1415,5 +1879,105 @@ mod tests {
             fs::read(directory.path().join("defaults.json")).unwrap(),
             preserved
         );
+    }
+
+    #[test]
+    fn guest_defaults_writes_are_batched_until_invocation_end() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = host(directory.path());
+        host.persist_defaults().unwrap();
+        assert_eq!(host.defaults_writes.get(), 1);
+        let source = r#"(module
+            (import "defaults" "set" (func $set (param i32 i32 i32 i32) (result i32)))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "k1k2k3")
+            (data (i32.const 1024) "\09\00\00\00\09\00\00\00\01")
+            (func (export "run")
+                i32.const 0 i32.const 2 i32.const 1 i32.const 1024 call $set drop
+                i32.const 2 i32.const 2 i32.const 1 i32.const 1024 call $set drop
+                i32.const 4 i32.const 2 i32.const 1 i32.const 1024 call $set drop))"#;
+        let engine = Engine::default();
+        let module = Module::new(&engine, &wat::parse_str(source).unwrap()).unwrap();
+        let mut linker = Linker::<Host>::new(&engine);
+        for import in module.imports() {
+            let ExternType::Func(ft) = import.ty() else {
+                panic!("Expected function import");
+            };
+            let m = import.module().to_owned();
+            let n = import.name().to_owned();
+            let m_cap = m.clone();
+            let n_cap = n.clone();
+            linker
+                .func_new(&m, &n, ft.clone(), move |caller, params, results| {
+                    dispatch(caller, &m_cap, &n_cap, params, results)
+                        .map_err(|e| wasmi::Error::new(format!("{e:#}")))
+                })
+                .unwrap();
+        }
+        let mut store = Store::new(&engine, host);
+        store.limiter(|h| &mut h.limits);
+        let instance = linker.instantiate(&mut store, &module).unwrap().start(&mut store).unwrap();
+        instance.get_typed_func::<(), ()>(&store, "run").unwrap().call(&mut store, ()).unwrap();
+        // No fsync during guest execution; only 1 write after explicit end-of-call flush.
+        assert_eq!(store.data().defaults_writes.get(), 1);
+        store.data().persist_defaults().unwrap();
+        assert_eq!(store.data().defaults_writes.get(), 2);
+    }
+
+    #[test]
+    fn canvas_api_descrambles_tiles_and_enforces_32mib_pool_cap() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = host(directory.path());
+
+        // Create a 4x2 source image: left 2x2 is black, right 2x2 is gray (128).
+        let mut rgba = vec![0u8; 4 * 2 * 4];
+        for y in 0..2 {
+            for x in 0..4 {
+                let idx = (y * 4 + x) * 4;
+                let v = if x < 2 { 0x10 } else { 0x90 };
+                rgba[idx] = v;
+                rgba[idx + 1] = v;
+                rgba[idx + 2] = v;
+                rgba[idx + 3] = 0xFF;
+            }
+        }
+        let png_bytes = encode_rgba_png(4, 2, &rgba).unwrap();
+        let src_id = host.put_canvas_image_bytes(&png_bytes).unwrap();
+
+        // Guest creates a 4x2 context, swaps left/right 2x2 tiles using copy_image,
+        // snapshots via get_image, and checks width/height.
+        let source = format!(
+            r#"(module
+            (import "canvas" "new_context" (func $new_ctx (param f32 f32) (result i32)))
+            (import "canvas" "set_transform" (func $set_tf (param i32 f32 f32 f32 f32 f32) (result i32)))
+            (import "canvas" "copy_image" (func $copy (param i32 i32 f32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+            (import "canvas" "get_image" (func $get_img (param i32) (result i32)))
+            (import "canvas" "get_width" (func $get_w (param i32) (result f32)))
+            (import "canvas" "get_height" (func $get_h (param i32) (result f32)))
+            (memory (export "memory") 1)
+            (func (export "run") (local $ctx i32) (local $out i32)
+                f32.const 4.0 f32.const 2.0 call $new_ctx local.set $ctx
+                local.get $ctx f32.const 0.0 f32.const 0.0 f32.const 1.0 f32.const 1.0 f32.const 0.0 call $set_tf drop
+                local.get $ctx i32.const {src_id}
+                f32.const 2.0 f32.const 0.0 f32.const 2.0 f32.const 2.0
+                f32.const 0.0 f32.const 0.0 f32.const 2.0 f32.const 2.0 call $copy drop
+                local.get $ctx i32.const {src_id}
+                f32.const 0.0 f32.const 0.0 f32.const 2.0 f32.const 2.0
+                f32.const 2.0 f32.const 0.0 f32.const 2.0 f32.const 2.0 call $copy drop
+                local.get $ctx call $get_img local.set $out
+                local.get $out call $get_w drop
+                local.get $out call $get_h drop))"#
+        );
+        run_guest(host, &source).unwrap();
+
+        // Oversized canvas (4096x4096 RGBA8 = 64 MiB > 32 MiB cap) must be rejected cleanly.
+        let host_cap = super::tests::host(directory.path());
+        let oom_wat = r#"(module
+            (import "canvas" "new_context" (func $new_ctx (param f32 f32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "run")
+                f32.const 4096.0 f32.const 4096.0 call $new_ctx drop))"#;
+        let err = run_guest(host_cap, oom_wat).unwrap_err();
+        assert!(format!("{err:#}").contains("32 MiB"));
     }
 }

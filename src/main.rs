@@ -1,7 +1,8 @@
 //! Zero-Slint standalone Kindle E-ink manga client (`aidoku`).
 //!
 //! Fast zero-`clap` CLI entrypoint supporting:
-//! - `--kindle`: native `/dev/fb0` EPDC + `evdev` touch + `SupervisorSockEndpoint`
+//! - `--kindle`: native `/dev/fb0` EPDC + `evdev` touch/stylus + `SupervisorSockEndpoint` (`SCM_RIGHTS`)
+//! - `--preview [addr]`: live desktop HTTP previewer (`http://127.0.0.1:7878/`)
 //! - `--demo`: deterministic offline demo catalog
 //! - `--offline`: disable network operations
 //! - `--screen <library|browse|search|detail|reader|history|downloads|settings>`
@@ -16,23 +17,26 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use kindle_eink_ui::{
-    DisplayBackend, EinkRuntime, HeadlessBackend, RefreshIntent, Rotation, ThemeMetrics,
+    DisplayBackend, EinkRuntime, HeadlessBackend, PreviewConfig, RefreshIntent, Rotation,
+    ThemeMetrics, serve_preview,
 };
 use kindle_hw::profile::DeviceProfile;
 
 use aidoku_kindle::eink_ui::{
-    Action, AidokuEinkApp, EinkAppConfig, Screen, load_shared_fonts, run_headless_perf_bench,
+    AidokuEinkApp, EinkAppConfig, Screen, load_shared_fonts, run_headless_perf_bench,
 };
 
+#[cfg(target_os = "linux")]
 const EXIT_TIMER_ID: u64 = 0xE170_0001;
 
 #[derive(Clone, Debug)]
 struct CliArgs {
     kindle: bool,
+    preview_addr: Option<String>,
     demo: bool,
     offline: bool,
     screen: Screen,
@@ -50,6 +54,7 @@ impl Default for CliArgs {
     fn default() -> Self {
         Self {
             kindle: false,
+            preview_addr: None,
             demo: false,
             offline: false,
             screen: Screen::Library,
@@ -65,9 +70,10 @@ impl Default for CliArgs {
     }
 }
 
-fn parse_cli(mut args: impl Iterator<Item = OsString>) -> Result<CliArgs> {
+fn parse_cli(args: impl Iterator<Item = OsString>) -> Result<CliArgs> {
+    let mut iter = args.peekable();
     let mut parsed = CliArgs::default();
-    while let Some(arg) = args.next() {
+    while let Some(arg) = iter.next() {
         let Some(flag) = arg.to_str() else {
             bail!("non-UTF-8 CLI argument");
         };
@@ -77,40 +83,52 @@ fn parse_cli(mut args: impl Iterator<Item = OsString>) -> Result<CliArgs> {
                 return Ok(parsed);
             }
             "--kindle" => parsed.kindle = true,
+            "--preview" => {
+                let addr = if iter
+                    .peek()
+                    .and_then(|v| v.to_str())
+                    .is_some_and(|s| !s.starts_with('-'))
+                {
+                    next_str(&mut iter, "--preview")?
+                } else {
+                    "127.0.0.1:7878".to_owned()
+                };
+                parsed.preview_addr = Some(addr);
+            }
             "--demo" => parsed.demo = true,
             "--offline" => parsed.offline = true,
             "--screen" => {
-                let val = next_str(&mut args, "--screen")?;
+                let val = next_str(&mut iter, "--screen")?;
                 parsed.screen = Screen::parse(&val)
                     .with_context(|| format!("unsupported --screen value: {val}"))?;
             }
             "--device" => {
-                let val = next_str(&mut args, "--device")?;
+                let val = next_str(&mut iter, "--device")?;
                 parsed.device = DeviceProfile::parse(&val)
                     .with_context(|| format!("unsupported --device value: {val}"))?;
                 parsed.device_explicit = true;
             }
             "--data-dir" => {
-                let val = next_os(&mut args, "--data-dir")?;
+                let val = next_os(&mut iter, "--data-dir")?;
                 parsed.data_dir = Some(PathBuf::from(val));
             }
             "--capture" => {
-                let val = next_os(&mut args, "--capture")?;
+                let val = next_os(&mut iter, "--capture")?;
                 parsed.capture = Some(PathBuf::from(val));
             }
             "--bench-perf" => {
-                let val = next_os(&mut args, "--bench-perf")?;
+                let val = next_os(&mut iter, "--bench-perf")?;
                 parsed.bench_perf = Some(PathBuf::from(val));
             }
             "--exit-after-ms" => {
-                let val = next_str(&mut args, "--exit-after-ms")?;
+                let val = next_str(&mut iter, "--exit-after-ms")?;
                 parsed.exit_after_ms = Some(
                     val.parse::<u64>()
                         .with_context(|| format!("invalid --exit-after-ms value: {val}"))?,
                 );
             }
             "--import" => {
-                let val = next_os(&mut args, "--import")?;
+                let val = next_os(&mut iter, "--import")?;
                 parsed.import_path = Some(PathBuf::from(val));
             }
             "--resume" => {
@@ -157,14 +175,15 @@ fn print_usage() {
          Usage: aidoku [OPTIONS]\n\
          \n\
          Options:\n\
-           --kindle                 Run on native /dev/fb0 EPDC + evdev touch\n\
+           --kindle                 Run on native /dev/fb0 EPDC + evdev touch/stylus\n\
+           --preview [addr]         Launch interactive desktop HTTP previewer (default 127.0.0.1:7878)\n\
            --demo                   Seed and use isolated demo catalog\n\
            --offline                Disable network operations\n\
            --screen <name>          library|browse|search|detail|reader|history|downloads|settings\n\
            --device <profile>       scribe|pw6\n\
            --data-dir <dir>         Override application data directory\n\
            --capture <png>          Render initial screen and save 8-bit grayscale PNG\n\
-           --bench-perf <json>      Run first-screen + 6 non-flashing manga page-turn benchmark\n\
+           --bench-perf <json>      Run honest continuous-turn & first-screen benchmark\n\
            --exit-after-ms <ms>     Exit cleanly after <ms> milliseconds\n\
            --import <path>          Import local CBZ/EPUB or directory on startup\n\
            -h, --help               Print this help"
@@ -219,16 +238,35 @@ fn run(process_start: Instant) -> Result<()> {
             run_headless_perf_bench(config, process_start, bench_path)?
         };
         println!(
-            "aidoku bench ({}, {}): first_screen={:.2}ms gc16_median={:.2}ms fast_{}_median={:.2}ms ({}/{} non-flashing)",
+            "aidoku bench ({}, {}): first_screen={:.2}ms p50={:.2}ms p95={:.2}ms fast_{}_median={:.2}ms (warm={}, cold={}, {}/{} non-flashing)",
             report.backend,
             report.device,
             report.first_screen_ms,
             report.page_turn_median_ms,
+            report.page_turn_p95_ms,
             report.fast_page_turn_waveform,
             report.fast_page_turn_median_ms,
+            report.warm_hit_count,
+            report.cold_miss_count,
             report.non_flashing_turn_count,
             report.page_turns.len()
         );
+        return Ok(());
+    }
+
+    if let Some(bind_addr) = cli.preview_addr {
+        let preview_cfg = PreviewConfig {
+            bind_addr,
+            initial_profile: config.device,
+            initial_dark_mode: false,
+            initial_landscape: false,
+        };
+        let backend = HeadlessBackend::new_for_profile(config.device, Rotation::Deg0, false);
+        let geom = backend.geometry();
+        let (fonts, font_info) = load_shared_fonts(&config.data_dir);
+        let mut app = AidokuEinkApp::open(config, geom)?;
+        app.set_font_info(font_info);
+        serve_preview(app, fonts, preview_cfg).context("run desktop HTTP preview server")?;
         return Ok(());
     }
 
@@ -250,7 +288,8 @@ fn run(process_start: Instant) -> Result<()> {
     let mut app = AidokuEinkApp::open(config, geom)?;
     app.set_font_info(font_info);
     let policy = app.refresh_policy_config();
-    let theme = ThemeMetrics::for_profile(app.device, false);
+    let dark = app.prefs.night_mode;
+    let theme = ThemeMetrics::for_profile(app.device, dark);
     let mut runtime = EinkRuntime::new(app, backend, theme)
         .with_fonts(fonts)
         .with_refresh_policy(policy);
@@ -272,27 +311,32 @@ fn run_kindle_interactive(
     device_explicit: bool,
     exit_after_ms: Option<u64>,
 ) -> Result<()> {
-    use kindle_eink_ui::{
-        EventLoopCore, EvdevTouchReader, KindleFbBackend, run_kindle_event_loop,
-    };
-    use kindle_hw::supervisor_sock::SupervisorSockEndpoint;
+    use std::sync::Arc;
+    use std::time::Duration;
 
-    let backend = KindleFbBackend::open(2).context("open /dev/fb0 KindleFbBackend")?;
-    let obs = backend.observation();
-    if !device_explicit
-        && let Some(detected) = DeviceProfile::from_native_framebuffer(obs.xres, obs.yres)
-    {
-        config.device = detected;
+    use aidoku_kindle::eink_ui::Action;
+    use kindle_eink_ui::{
+        EventLoopCore, FrontlightControl, KindleRunConfig, SysfsFrontlightBackend,
+        open_hardware_with_supervisor, run_kindle_event_loop_with_stylus,
+    };
+
+    let run_cfg = KindleRunConfig::default();
+    let mut hw =
+        open_hardware_with_supervisor(&run_cfg).context("open Kindle hardware with supervisor")?;
+    if !device_explicit {
+        config.device = hw.profile;
     }
-    let geom = backend.geometry();
+
+    let geom = hw.backend.geometry();
     let (fonts, font_info) = load_shared_fonts(&config.data_dir);
     let mut app = AidokuEinkApp::open(config, geom)?;
     app.set_font_info(font_info);
     let policy = app.refresh_policy_config();
+    let dark = app.prefs.night_mode;
     let landscape = matches!(geom.rotation, Rotation::Deg90 | Rotation::Deg270);
-    let theme = ThemeMetrics::for_profile_oriented(app.device, landscape, false);
+    let theme = ThemeMetrics::for_profile_oriented(app.device, landscape, dark);
 
-    let runtime = EinkRuntime::new(app, backend, theme)
+    let runtime = EinkRuntime::new(app, hw.backend, theme)
         .with_fonts(fonts)
         .with_refresh_policy(policy);
 
@@ -309,6 +353,24 @@ fn run_kindle_interactive(
             Ok(true)
         });
 
+    if let Some(fl_backend) = SysfsFrontlightBackend::discover() {
+        let caps = fl_backend.capabilities();
+        if let Ok(fl_ctrl) = FrontlightControl::with_worker(caps, Arc::new(fl_backend)) {
+            core = core.with_frontlight(fl_ctrl);
+        }
+    }
+
+    // Wire non-blocking `SourceWorker` onto the main loop's `WakePipe` `AppProxy`.
+    let proxy = core.proxy();
+    core.runtime_mut().app_mut().attach_worker_proxy(proxy);
+
+    if let Some(ref hello) = hw.initial_hello
+        && let Some(reply) = core.handle_supervisor_message(hello)?
+        && let Some(ref sup) = hw.supervisor
+    {
+        let _ = sup.send(&reply);
+    }
+
     // Decode any uncached visible cover PNGs right after Frame #1 paints so
     // first-screen startup never blocks on synchronous image decompression.
     core.timers_mut()
@@ -319,9 +381,24 @@ fn run_kindle_interactive(
             .schedule_after(EXIT_TIMER_ID, Duration::from_millis(ms), Action::Quit);
     }
 
-    let mut touch = EvdevTouchReader::discover(obs.xres, obs.yres)?;
-    let supervisor = SupervisorSockEndpoint::from_env()?;
-    run_kindle_event_loop(&mut core, touch.as_mut(), supervisor.as_ref())?;
+    run_kindle_event_loop_with_stylus(
+        &mut core,
+        hw.touch.as_mut(),
+        hw.stylus.as_mut(),
+        hw.supervisor.as_ref(),
+    )?;
+
+    let root_dir = if core.runtime().app().demo {
+        core.runtime()
+            .app()
+            .data_dir
+            .parent()
+            .unwrap_or(&core.runtime().app().data_dir)
+            .to_path_buf()
+    } else {
+        core.runtime().app().data_dir.clone()
+    };
+
     if let Some(fp) = core
         .runtime()
         .app()
@@ -331,19 +408,22 @@ fn run_kindle_interactive(
         .filter(|&fp| fp != 0)
         && core.runtime().fonts().atlas().misses() > 0
     {
-        let root_dir = if core.runtime().app().demo {
-            core.runtime()
-                .app()
-                .data_dir
-                .parent()
-                .unwrap_or(&core.runtime().app().data_dir)
-        } else {
-            &core.runtime().app().data_dir
-        };
         let _ = core
             .runtime()
             .fonts()
             .save_warm_cache(&root_dir.join("eink-glyph-cache.bin"), fp, 256);
     }
+
+    // Record `KHOT0001` cold-boot hot pages so `aidoku-launcher` warms cold starts.
+    if std::env::var_os("AIDOKU_HOT_PAGES_PATH").is_some() {
+        aidoku_kindle::hot_pages::maybe_record(aidoku_kindle::hot_pages::FLAG_CJK);
+    } else {
+        let hp_cfg = kindle_hot_pages::RecordConfig {
+            requested_flags: aidoku_kindle::hot_pages::FLAG_CJK,
+            ..kindle_hot_pages::RecordConfig::default()
+        };
+        let _ = kindle_hot_pages::record_current_exe(&root_dir.join("hot-pages.v1"), None, &hp_cfg);
+    }
+
     Ok(())
 }
