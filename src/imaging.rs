@@ -246,7 +246,14 @@ fn decode_raster(
         } else {
             "cover_cpu_scalar_started"
         });
-        if let Some(decoded) = turbo_jpeg::try_decode_grayscale(bytes, false)? {
+        let (cover_target_w, cover_target_h) = if options.crop_borders {
+            (0, 0)
+        } else {
+            (options.width, options.height)
+        };
+        if let Some(decoded) =
+            turbo_jpeg::try_decode_grayscale_scaled(bytes, false, cover_target_w, cover_target_h)?
+        {
             crate::reader_timing::mark("cover_cpu_source_decoded");
             decoded
         } else {
@@ -1329,12 +1336,47 @@ mod tests {
         DynamicImage::ImageRgb8(rgb.clone())
             .write_to(&mut jpeg, ImageFormat::Jpeg)
             .unwrap();
-        for bytes in [png(rgb), png(rgba), jpeg.into_inner()] {
+        let jpeg_bytes = jpeg.into_inner();
+        for bytes in [png(rgb), png(rgba)] {
             for (w, h) in [(1, 1), (23, 31), (376, 514)] {
                 let options = ImageOptions { dither: true, ..options(w, h) };
                 assert_eq!(decode_local_cover(&bytes, &options).unwrap(), decode_page(&bytes, &options).unwrap());
             }
         }
+        // Unscaled JPEG cover (source smaller than target) matches decode_page bit-for-bit.
+        let unscaled_opts = ImageOptions { dither: true, ..options(376, 514) };
+        assert_eq!(
+            decode_local_cover(&jpeg_bytes, &unscaled_opts).unwrap(),
+            decode_page(&jpeg_bytes, &unscaled_opts).unwrap()
+        );
+        // Prescaled JPEG cover preserves exact fitted dimensions, native levels, and close tone.
+        for (w, h) in [(1, 1), (23, 31)] {
+            let opts = ImageOptions { dither: true, ..options(w, h) };
+            let cover = decode_local_cover(&jpeg_bytes, &opts).unwrap();
+            let reference = decode_page(&jpeg_bytes, &opts).unwrap();
+            assert_eq!(cover.dimensions(), reference.dimensions());
+            assert!(cover.as_raw().iter().all(|v| v % 17 == 0));
+        }
+        // Large JPEG cover exercises DCT-domain prescaling (e.g. 640x960 -> 200x300).
+        let large_rgb = image::RgbImage::from_fn(640, 960, |x, y| {
+            let v = ((x * 255 / 639 + y * 255 / 959) / 2) as u8;
+            image::Rgb([v, v, v])
+        });
+        let mut large_jpeg = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(large_rgb)
+            .write_to(&mut large_jpeg, ImageFormat::Jpeg)
+            .unwrap();
+        let large_opts = ImageOptions { dither: true, ..options(200, 300) };
+        let large_cover = decode_local_cover(large_jpeg.get_ref(), &large_opts).unwrap();
+        let large_ref = decode_page(large_jpeg.get_ref(), &large_opts).unwrap();
+        assert_eq!(large_cover.dimensions(), (200, 300));
+        assert_eq!(large_cover.dimensions(), large_ref.dimensions());
+        assert!(large_cover.as_raw().iter().all(|v| v % 17 == 0));
+        let mean_diff = (large_cover.as_raw().iter().map(|&v| f64::from(v)).sum::<f64>()
+            - large_ref.as_raw().iter().map(|&v| f64::from(v)).sum::<f64>())
+        .abs()
+            / (large_cover.as_raw().len() as f64);
+        assert!(mean_diff < 2.0, "prescaled cover mean tone diff {mean_diff} exceeded 2.0");
         assert!(decode_local_cover(b"not an image", &options(376, 514)).is_err());
         let cancel = DecodeCancellation::new();
         cancel.cancel();

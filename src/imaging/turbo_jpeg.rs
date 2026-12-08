@@ -21,13 +21,28 @@ fn neon_ready() -> bool {
 /// non-JPEG inputs or unsupported/malformed JPEG encodings so the existing
 /// `image` decoder handles fallback and error reporting uniformly.
 pub(super) fn try_decode_grayscale(bytes: &[u8], reader_luma: bool) -> Result<Option<GrayImage>> {
+    try_decode_grayscale_scaled(bytes, reader_luma, 0, 0)
+}
+
+/// Attempt to decode an 8-bit JPEG directly to a `GrayImage`, requesting
+/// DCT-domain prescaling when `target_w > 0 && target_h > 0` so oversized
+/// covers decode at the smallest `N/8` scale factor that still covers the
+/// target dimensions.
+pub(super) fn try_decode_grayscale_scaled(
+    bytes: &[u8],
+    reader_luma: bool,
+    target_w: u32,
+    target_h: u32,
+) -> Result<Option<GrayImage>> {
     if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 || !neon_ready() {
         return Ok(None);
     }
     super::check_decode_cancelled()?;
-    match kindle_imaging::decode_turbo_jpeg_gray_with_cancel(
+    match kindle_imaging::decode_jpeg_turbo_gray_scaled(
         bytes,
         super::page_admission_limits(),
+        target_w,
+        target_h,
         reader_luma,
         Some(&super::DECODE_BUFFER_POOL),
         || super::check_decode_cancelled().is_err(),
