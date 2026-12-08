@@ -288,7 +288,11 @@ fn prepare_bundled_fonts(output: &std::path::Path) {
 }
 
 fn main() {
-    if env::var_os("CARGO_FEATURE_KINDLE").is_some()
+    let has_slint_ui = env::var_os("CARGO_FEATURE_SLINT_UI").is_some();
+    let has_kindle_neon = env::var_os("CARGO_FEATURE_KINDLE").is_some()
+        || env::var_os("CARGO_FEATURE_EINK_NATIVE").is_some();
+
+    if has_kindle_neon
         && env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux")
         && env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|arch| arch == "arm")
     {
@@ -313,8 +317,10 @@ fn main() {
         println!("cargo:rerun-if-changed=assets/i18n/{locale}.json");
     }
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
-    prepare_bundled_fonts(&output);
-    prepare_startup_icons(&output);
+    if has_slint_ui {
+        prepare_bundled_fonts(&output);
+        prepare_startup_icons(&output);
+    }
     let mut i18n_tables = String::new();
     for (locale, const_name) in [
         ("zh-CN", "CATALOG_ZH_CN"),
@@ -350,27 +356,29 @@ fn main() {
         i18n_tables.as_bytes(),
     )
     .expect("Write generated static translation tables");
-    let labels: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(
-        &fs::read("assets/i18n/zh-CN.json").expect("Read interface translations"),
-    )
-    .expect("Parse interface translations");
-    let mut setters = String::from(
-        "pub fn apply_ui_labels(ui: &crate::ui::AppWindow) -> bool {\n\
-         use slint::ComponentHandle;\n\
-         let labels = ui.global::<crate::ui::Strings>();\n\
-         let code = language();\n\
-         if labels.get_locale_code().as_str() == code { return false; }\n",
-    );
-    for (key, value) in labels {
-        let _ = value.as_str().expect("Translation must be text");
-        setters.push_str(&format!(
-            "    labels.set_{key}(translate({key:?}).into());\n"
-        ));
+    if has_slint_ui {
+        let labels: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(
+            &fs::read("assets/i18n/zh-CN.json").expect("Read interface translations"),
+        )
+        .expect("Parse interface translations");
+        let mut setters = String::from(
+            "pub fn apply_ui_labels(ui: &crate::ui::AppWindow) -> bool {\n\
+             use slint::ComponentHandle;\n\
+             let labels = ui.global::<crate::ui::Strings>();\n\
+             let code = language();\n\
+             if labels.get_locale_code().as_str() == code { return false; }\n",
+        );
+        for (key, value) in labels {
+            let _ = value.as_str().expect("Translation must be text");
+            setters.push_str(&format!(
+                "    labels.set_{key}(translate({key:?}).into());\n"
+            ));
+        }
+        setters.push_str("    labels.set_locale_code(code.into());\n    true\n}\n");
+        kindle_fonts::build_support::write_if_changed(
+            &output.join("translation_setters.rs"),
+            setters.as_bytes(),
+        )
+        .expect("Write generated translation setters");
     }
-    setters.push_str("    labels.set_locale_code(code.into());\n    true\n}\n");
-    kindle_fonts::build_support::write_if_changed(
-        &output.join("translation_setters.rs"),
-        setters.as_bytes(),
-    )
-    .expect("Write generated translation setters");
 }

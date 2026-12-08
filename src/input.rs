@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 pub use kindle_ime::{Candidate, InputIntent, InputLanguage};
 
-fn bundled_dictionary() -> &'static kindle_ime::Dictionary {
+pub fn bundled_dictionary() -> &'static kindle_ime::Dictionary {
     static DICTIONARY: OnceLock<kindle_ime::Dictionary> = OnceLock::new();
     DICTIONARY.get_or_init(|| {
         let text = std::str::from_utf8(kindle_fonts::cold_deferred_bytes!(

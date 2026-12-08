@@ -55,6 +55,38 @@ ZIG_BIN=$(kindle_find_zig)
 export CARGO_TARGET_DIR CARGO_BUILD_JOBS
 cd "$REPO_ROOT"
 RODATA_BUCKETS_LD=$REPO_ROOT/third_party/kindle-dev-kit/linker/kindle-rodata-buckets.ld
+if [ "${AIDOKU_EINK_NATIVE:-0}" = "1" ]; then
+    EINK_STAGING_ROOT=${AIDOKU_EINK_STAGING_ROOT:-$REPO_ROOT/dist/kindle-eink}
+    PATH="$(dirname "$ZIG_BIN"):$PATH" \
+    KINDLE_WORK_DIR="$REPO_ROOT" \
+    KINDLE_TARGET="$TARGET" \
+    KINDLE_APP_FEATURES="eink-native" \
+    KINDLE_CARGO_EXTRA_ARGS="--bin aidoku-eink" \
+    KINDLE_CARGO_PROFILE="$CARGO_PROFILE" \
+    CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
+    KINDLE_CARGO_OFFLINE="${KINDLE_CARGO_OFFLINE:-1}" \
+    KINDLE_SYMBOL_ORDERING=0 \
+    KINDLE_RODATA_SCRIPT="$RODATA_BUCKETS_LD" \
+        sh "$REPO_ROOT/third_party/kindle-dev-kit/linker/build-ordered.sh" "$REPO_ROOT"
+    NATIVE_LAUNCHER_HELPER=$CARGO_TARGET_DIR/native-launcher/aidoku-launcher
+    sh "$SCRIPT_DIR/build-native-launcher.sh" "$NATIVE_LAUNCHER_HELPER"
+
+    kindle_prepare_stage_dir "$EINK_STAGING_ROOT" "$CARGO_PROFILE"
+    mkdir -p "$EINK_STAGING_ROOT/aidoku/app" "$EINK_STAGING_ROOT/aidoku/licenses/kindle-dev-kit"
+    kindle_stage_binary "$PROFILE_DIR/aidoku-eink" "$EINK_STAGING_ROOT/aidoku/app/aidoku-eink"
+    kindle_stage_binary "$NATIVE_LAUNCHER_HELPER" "$EINK_STAGING_ROOT/aidoku/app/aidoku-launcher"
+    install -m 644 LICENSE "$EINK_STAGING_ROOT/aidoku/LICENSE"
+    install -m 644 THIRD_PARTY_NOTICES.md "$EINK_STAGING_ROOT/aidoku/THIRD_PARTY_NOTICES.md"
+    kindle_stage_notices third_party/kindle-dev-kit "$EINK_STAGING_ROOT/aidoku/licenses/kindle-dev-kit"
+    python3 third_party/kindle-dev-kit/tools/arm_elf_check.py \
+        --require-hard-float --require-static \
+        "$EINK_STAGING_ROOT/aidoku/app/aidoku-eink"
+    python3 third_party/kindle-dev-kit/tools/arm_elf_check.py \
+        --require-hard-float --require-static \
+        "$EINK_STAGING_ROOT/aidoku/app/aidoku-launcher"
+    printf '%s\n' "Staged zero-Slint ARMv7 native frontend: $EINK_STAGING_ROOT"
+    exit 0
+fi
 USE_SYMBOL_ORDERING=0
 if [ "$CARGO_PROFILE" = "release" ] && [ "${AIDOKU_SYMBOL_ORDERING:-1}" = "1" ]; then
     USE_SYMBOL_ORDERING=1

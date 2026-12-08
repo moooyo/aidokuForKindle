@@ -1,0 +1,563 @@
+//! Dual-device KSC (`930x1240`/`1860x2480`) + KPW6 (`632x840`/`1272x1696`)
+//! `HeadlessBackend` verification suite for `aidoku-eink`.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::time::{Duration, Instant};
+
+use kindle_eink_ui::{
+    AdmissionPolicy, AdmissionRejectReason, DisplayBackend, EinkRuntime, EventLoopCore,
+    HeadlessBackend, KeyboardAction, LifecyclePhase, RefreshIntent, Rotation, SurfaceClass,
+    TextInputState, ThemeMetrics, TouchEvent,
+};
+use kindle_hw::orientation::NativePortraitOrientation;
+use kindle_hw::profile::DeviceProfile;
+use kindle_hw::refresh::RefreshWaveform;
+use kindle_hw::supervisor_protocol::{SnapshotEpdc, SnapshotPortrait};
+use kindle_hw::supervisor_sock::{IpcMessage, IpcMsgType, RecvOutcome, SupervisorSockEndpoint};
+use tempfile::TempDir;
+
+use super::bench::run_headless_perf_bench;
+use super::fonts::load_shared_fonts;
+use super::imaging_bridge::{make_synthetic_manga_page, prepare_manga_page_preencoded, spec_from_geometry};
+use super::state::{Action, AidokuEinkApp, ReaderSubPanel, Screen};
+use super::EinkAppConfig;
+use crate::imaging::{ReaderFit, SpatialDither};
+
+const DUAL_DEVICES: [DeviceProfile; 2] = [DeviceProfile::Scribe, DeviceProfile::Paperwhite6];
+
+fn create_demo_runtime(
+    profile: DeviceProfile,
+    rotation: Rotation,
+    inverted_gray8: bool,
+    screen: Screen,
+) -> (TempDir, EinkRuntime<AidokuEinkApp, HeadlessBackend>) {
+    let dir = TempDir::new().expect("create tempdir");
+    let backend = HeadlessBackend::new_for_profile(profile, rotation, inverted_gray8);
+    let geom = backend.geometry();
+    let (fonts, font_info) = load_shared_fonts(dir.path());
+    let mut cfg = EinkAppConfig::new(dir.path().to_path_buf(), profile);
+    cfg.demo = true;
+    cfg.offline = true;
+    cfg.initial_screen = screen;
+
+    let mut app = AidokuEinkApp::open(cfg, geom).expect("open AidokuEinkApp");
+    app.set_font_info(font_info);
+    let policy = app.refresh_policy_config();
+    let landscape = matches!(rotation, Rotation::Deg90 | Rotation::Deg270);
+    let theme = ThemeMetrics::for_profile_oriented(profile, landscape, false);
+    let runtime = EinkRuntime::new(app, backend, theme)
+        .with_fonts(fonts)
+        .with_refresh_policy(policy);
+    (dir, runtime)
+}
+
+#[test]
+fn all_screens_satisfy_min_touch_targets_on_ksc_and_kpw6() {
+    for profile in DUAL_DEVICES {
+        let min_touch = if profile.is_scribe() { 56 } else { 48 };
+        let (_dir, mut rt) = create_demo_runtime(profile, Rotation::Deg0, false, Screen::Library);
+
+        // 1. Library + sort popover.
+        rt.render_frame(RefreshIntent::Auto).expect("render library");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        assert!(
+            !rt.arena().hit_boxes().is_empty(),
+            "{profile:?} library must have interactive hit boxes"
+        );
+
+        rt.dispatch(Action::ToggleSortPopover).expect("open sort popover");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        rt.dispatch(Action::ToggleSortPopover).expect("close sort popover");
+
+        // 2. Browse (sources list & active catalog).
+        rt.dispatch(Action::Navigate(Screen::Browse)).expect("browse");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+
+        let src_id = rt.app().sources[0].id.clone();
+        rt.dispatch(Action::OpenSourceCatalog(src_id)).expect("catalog");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+
+        // 3. Search (with Pinyin touch_keyboard open).
+        rt.dispatch(Action::Navigate(Screen::Search)).expect("search");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+
+        // 4. Detail.
+        let book_id = rt.app().library_books[0].id.clone();
+        rt.dispatch(Action::OpenBookDetail(book_id.clone())).expect("detail");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+
+        // 5. Reader (clean + chrome + all 4 sub-panels).
+        rt.dispatch(Action::OpenReader {
+            book_id,
+            chapter_id: None,
+            page: Some(0),
+        })
+        .expect("open reader");
+        rt.dispatch(Action::ToggleReaderChrome).expect("open chrome");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+
+        for panel in [
+            ReaderSubPanel::Chapters,
+            ReaderSubPanel::Settings,
+            ReaderSubPanel::Frontlight,
+            ReaderSubPanel::RefreshPolicy,
+        ] {
+            rt.dispatch(Action::ToggleReaderPanel(panel)).expect("open panel");
+            rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        }
+        rt.dispatch(Action::CloseReader).expect("close reader");
+
+        // 6. History, Downloads, Settings (+ sub-panels), and SleepCover.
+        for screen in [Screen::History, Screen::Downloads, Screen::Settings] {
+            rt.dispatch(Action::Navigate(screen)).expect("navigate");
+            rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        }
+        rt.dispatch(Action::OpenSettingsFrontlight).expect("settings frontlight");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        rt.dispatch(Action::OpenSettingsRefresh).expect("settings refresh");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+
+        rt.dispatch(Action::EnterSleepCover).expect("sleep cover");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+    }
+}
+
+#[test]
+fn manga_photo_raw_enforces_4px_alignment_gc16_waveform_and_preencoded_fast_path() {
+    for profile in DUAL_DEVICES {
+        for (rotation, inverted) in [
+            (Rotation::Deg0, false),
+            (Rotation::Deg0, true),
+            (Rotation::Deg90, false),
+            (Rotation::Deg270, true),
+        ] {
+            let (_dir, mut rt) = create_demo_runtime(profile, rotation, inverted, Screen::Reader);
+            let geom = rt.backend().geometry();
+            let expected_spec = spec_from_geometry(geom);
+
+            // Verify active manga page is pre-encoded `PhotoRaw` matching exact `fb_spec`.
+            {
+                let session = rt.app().reader.as_ref().expect("reader session active");
+                let page_img = session.current_image.as_ref().expect("page image prepared");
+                assert_eq!(page_img.class, SurfaceClass::PhotoRaw);
+                assert_eq!(page_img.preencoded_spec, Some(expected_spec));
+                assert_eq!(page_img.width, expected_spec.width);
+                assert_eq!(page_img.height, expected_spec.height);
+            }
+
+            let initial_plan = rt.render_frame(RefreshIntent::Auto).expect("render reader");
+            assert_eq!(initial_plan.max_class, SurfaceClass::PhotoRaw);
+            assert!(
+                matches!(initial_plan.waveform, RefreshWaveform::Gc16 | RefreshWaveform::Gl16),
+                "PhotoRaw must enforce GC16/GL16, got {:?}",
+                initial_plan.waveform
+            );
+
+            // Advance to next page (non-flashing page turn) and audit waveform + 4px alignment.
+            rt.app_mut().full_refresh_every = 20;
+            let turn_plan = rt
+                .dispatch(Action::ReaderNextPage { swipe: None })
+                .expect("next page");
+            assert!(!turn_plan.is_empty(), "page turn must dirty the screen");
+            assert_eq!(turn_plan.max_class, SurfaceClass::PhotoRaw);
+            assert!(
+                matches!(turn_plan.waveform, RefreshWaveform::Gc16 | RefreshWaveform::Gl16),
+                "PhotoRaw page turn must never downgrade to DU/A2, got {:?}",
+                turn_plan.waveform
+            );
+            for rect in turn_plan.active_rects() {
+                assert_eq!(rect.x % 4, 0, "PhotoRaw rect x must be 4px aligned: {rect:?}");
+                assert_eq!(rect.y % 4, 0, "PhotoRaw rect y must be 4px aligned: {rect:?}");
+                assert_eq!(rect.width % 4, 0, "PhotoRaw rect w must be 4px aligned: {rect:?}");
+                assert_eq!(rect.height % 4, 0, "PhotoRaw rect h must be 4px aligned: {rect:?}");
+            }
+
+            // Confirm pre-encoded pixels landed in the framebuffer with expected polarity/rotation.
+            let (upright, uw, uh) = rt.backend().snapshot_upright_luma();
+            assert_eq!((uw, uh), geom.canvas_size());
+            let non_white = upright.iter().filter(|&&p| p < 0xE0).count();
+            assert!(
+                non_white > 1000,
+                "expected visible manga artwork pixels for {profile:?}/{rotation:?}/inv={inverted}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reader_chrome_toggle_partial_dirty_under_25pct_and_restores_exact_manga_pixels() {
+    for profile in DUAL_DEVICES {
+        let (_dir, mut rt) = create_demo_runtime(profile, Rotation::Deg0, false, Screen::Reader);
+        let _ = rt.render_frame(RefreshIntent::Auto).expect("initial reader frame");
+        let (baseline, cw, ch) = rt.backend().snapshot_upright_luma();
+
+        let theme = *rt.theme();
+        let center_x = (theme.logical_width / 2) as i32;
+        let center_y = (theme.logical_height / 2) as i32;
+
+        // Center tap opens reader_header + reader_toolbar.
+        let open_plan = rt
+            .tap(center_x, center_y)
+            .expect("tap center open")
+            .expect("chrome open must produce frame");
+        assert!(rt.app().reader_chrome_visible);
+        assert!(!open_plan.is_empty());
+        let open_frame_idx = rt.backend().history().len() - 1;
+        rt.backend().assert_dirty_ratio_below(open_frame_idx, 0.25);
+
+        // Center 50% of manga artwork must remain byte-for-byte untouched while chrome is open.
+        let (with_chrome, _, _) = rt.backend().snapshot_upright_luma();
+        let y_start = (ch / 4) as usize;
+        let y_end = ((ch * 3) / 4) as usize;
+        let row_stride = cw as usize;
+        assert_eq!(
+            &with_chrome[y_start * row_stride..y_end * row_stride],
+            &baseline[y_start * row_stride..y_end * row_stride],
+            "{profile:?}: center manga artwork was disturbed by reader chrome overlay"
+        );
+
+        // Center tap closes chrome; dirty area must stay < 25% and manga pixels must restore 100%.
+        let close_plan = rt
+            .tap(center_x, center_y)
+            .expect("tap center close")
+            .expect("chrome close must produce frame");
+        assert!(!rt.app().reader_chrome_visible);
+        assert!(!close_plan.is_empty());
+        let close_frame_idx = rt.backend().history().len() - 1;
+        rt.backend().assert_dirty_ratio_below(close_frame_idx, 0.25);
+
+        let (restored, _, _) = rt.backend().snapshot_upright_luma();
+        assert_eq!(
+            restored, baseline,
+            "{profile:?}: closing reader chrome must restore exact manga pixels byte-for-byte"
+        );
+    }
+}
+
+#[test]
+fn fast_press_invert_binary_passes_du_strict_binary_audit() {
+    use kindle_eink_ui::{Align, BoxStyle, EinkApp, Gray, Justify, LayoutStyle, PressStyle, Ui};
+
+    struct BinaryPressHarness;
+    impl EinkApp for BinaryPressHarness {
+        type Action = ();
+        fn update(&mut self, _action: (), _ctx: &mut kindle_eink_ui::AppContext<()>) {}
+        fn view(&self, ui: &mut Ui<'_, ()>) {
+            ui.panel(
+                LayoutStyle::fill()
+                    .with_align(Align::Center)
+                    .with_justify(Justify::Center),
+                BoxStyle::solid(Gray::WHITE),
+                |ui| {
+                    let btn = ui.panel(
+                        LayoutStyle::fixed(200, 100),
+                        BoxStyle::bordered(Some(Gray::WHITE), Gray::BLACK, 2),
+                        |_| {},
+                    );
+                    ui.on_touch(btn, (), PressStyle::InvertBinary);
+                },
+            );
+        }
+    }
+
+    for profile in DUAL_DEVICES {
+        // 1. Verify strictly binary FastPress produces a genuine DU frame and
+        // passes strict binary pixel audit on both KSC and KPW6.
+        let backend = HeadlessBackend::new_for_profile(profile, Rotation::Deg0, false);
+        let theme = ThemeMetrics::for_profile(profile, false);
+        let mut bin_rt = EinkRuntime::new(BinaryPressHarness, backend, theme);
+        let _ = bin_rt.render_frame(RefreshIntent::Auto).expect("render binary");
+        let du_plan = bin_rt
+            .handle_touch(TouchEvent::Down {
+                x: (theme.logical_width / 2) as i32,
+                y: (theme.logical_height / 2) as i32,
+                time_ms: 0,
+            })
+            .expect("touch down binary")
+            .expect("InvertBinary press must render FastPress frame");
+        assert_eq!(
+            du_plan.waveform,
+            RefreshWaveform::Du,
+            "{profile:?}: strictly binary FastPress must use DU waveform"
+        );
+        assert!(!du_plan.flashing);
+        bin_rt.backend().assert_du_updates_strictly_binary();
+
+        // 2. Verify real AidokuEinkApp interactive InvertBinary controls (Library
+        // filter chip, bottom nav, Detail button, Reader toolbar) emit FastPress
+        // frames that either use binary DU or safely promote to GL16 when UiGray
+        // typography shares a 64x64 tile, with zero DU protocol violations.
+        let (_demo_dir, mut rt) =
+            create_demo_runtime(profile, Rotation::Deg0, false, Screen::Library);
+        rt.render_frame(RefreshIntent::Auto).expect("render library");
+
+        let target_rect = rt
+            .arena()
+            .hit_boxes()
+            .iter()
+            .find(|hb| hb.action == Action::ToggleUnreadFilter)
+            .expect("Unread filter chip hit box")
+            .visual_rect;
+        let px = target_rect.x + target_rect.w / 2;
+        let py = target_rect.y + target_rect.h / 2;
+
+        let press_plan = rt
+            .handle_touch(TouchEvent::Down {
+                x: px,
+                y: py,
+                time_ms: 0,
+            })
+            .expect("touch down")
+            .expect("InvertBinary press must render FastPress frame");
+        assert!(
+            matches!(press_plan.waveform, RefreshWaveform::Du | RefreshWaveform::Gl16),
+            "{profile:?}: FastPress must use DU or safe GL16 promotion, got {:?}",
+            press_plan.waveform
+        );
+        let _ = rt
+            .handle_touch(TouchEvent::Up {
+                x: px,
+                y: py,
+                time_ms: 40,
+            })
+            .expect("touch up");
+
+        rt.backend().assert_du_updates_strictly_binary();
+    }
+}
+
+#[test]
+fn text_input_admission_and_pinyin_ime_touch_keyboard_search() {
+    // 1. Atomic AdmissionPolicy verification.
+    let mut field = TextInputState::new("Query").with_policy(AdmissionPolicy::search_query(9, 4));
+    assert!(field.insert_str("漫画").is_ok()); // 6 bytes, 2 scalars
+    assert_eq!(field.text(), "漫画");
+    // Adding 2 more CJK chars = 12 bytes > 9 bytes -> rejected atomically without partial mutation.
+    let err = field.insert_str("阅读").unwrap_err();
+    assert!(matches!(err, AdmissionRejectReason::ExceedsByteLimit { .. }));
+    assert_eq!(field.text(), "漫画");
+    // Newline rejected by single_line policy.
+    let nl_err = field.insert_str("\n").unwrap_err();
+    assert_eq!(nl_err, AdmissionRejectReason::DisallowedChar('\n'));
+    assert_eq!(field.text(), "漫画");
+
+    // 2. End-to-end Search screen with Pinyin IME touch_keyboard on KSC.
+    let (_dir, mut rt) = create_demo_runtime(DeviceProfile::Scribe, Rotation::Deg0, false, Screen::Search);
+    rt.render_frame(RefreshIntent::Auto).expect("render search");
+    assert!(rt.app().ime.is_open());
+
+    // Type Pinyin "ni" via touch_keyboard actions and verify candidates appear.
+    for key in ['n', 'i'] {
+        rt.dispatch(Action::SearchKeyboard(KeyboardAction::Char(key)))
+            .expect("pinyin key");
+    }
+    let candidates = rt.app().ime.candidates(crate::input::bundled_dictionary());
+    assert!(
+        !candidates.is_empty(),
+        "Pinyin IME must return candidates for 'ni'"
+    );
+    let chosen = candidates[0].clone();
+
+    rt.dispatch(Action::SearchKeyboard(KeyboardAction::PickCandidate(
+        chosen.clone(),
+    )))
+    .expect("choose candidate");
+    assert_eq!(rt.app().search_input.text(), chosen);
+
+    // Clear and search for a known demo title keyword in English mode.
+    rt.dispatch(Action::ClearSearchInput).expect("clear");
+    rt.dispatch(Action::SearchKeyboard(KeyboardAction::SwitchMode("en")))
+        .expect("switch to English");
+    for key in ['a', 'b'] {
+        rt.dispatch(Action::SearchKeyboard(KeyboardAction::Char(key)))
+            .expect("english key");
+    }
+    rt.dispatch(Action::SearchKeyboard(KeyboardAction::Submit))
+        .expect("submit search");
+    assert!(!rt.app().ime.is_open());
+    rt.backend().assert_min_touch_targets(rt.arena());
+}
+
+#[test]
+fn supervisor_sock_sleep_cover_and_wake_lifecycle() {
+    let (_dir, rt) = create_demo_runtime(DeviceProfile::Scribe, Rotation::Deg0, false, Screen::Reader);
+    let (sup_side, app_side) = SupervisorSockEndpoint::pair().expect("create SEQPACKET pair");
+
+    let mut core = EventLoopCore::new(rt)
+        .expect("create EventLoopCore")
+        .with_sleep_cover_hook(|runtime, allow_cover| {
+            if !allow_cover {
+                return Ok(false);
+            }
+            let _ = runtime.dispatch(Action::EnterSleepCover)?;
+            runtime.app_mut().sleep_cover_active = false;
+            Ok(true)
+        });
+
+    let _ = core.render_initial_frame().expect("initial frame");
+    let (reader_snapshot, _, _) = core.runtime().backend().snapshot_upright_luma();
+
+    // 1. Supervisor sends HelloSnapshot.
+    let hello = IpcMessage::hello_snapshot(
+        7,
+        SnapshotEpdc::Y8,
+        SnapshotPortrait::Direction(NativePortraitOrientation::Up),
+        0,
+        kindle_hw::supervisor_protocol::LaunchMode::Normal,
+        false,
+    );
+    sup_side.send(&hello).expect("send hello");
+    if let RecvOutcome::Message(msg) = app_side.recv_timeout(Some(Duration::from_millis(200))).unwrap() {
+        assert_eq!(msg.msg_type, IpcMsgType::HelloSnapshot);
+        assert!(core.handle_supervisor_message(&msg).unwrap().is_none());
+    } else {
+        panic!("expected HelloSnapshot");
+    }
+    assert_eq!(core.supervisor_generation(), 7);
+
+    // 2. Supervisor sends SleepReq with allow_cover = true.
+    let sleep_req = IpcMessage::sleep_req(7, 1, true);
+    sup_side.send(&sleep_req).expect("send sleep_req");
+    if let RecvOutcome::Message(msg) = app_side.recv_timeout(Some(Duration::from_millis(200))).unwrap() {
+        let reply = core
+            .handle_supervisor_message(&msg)
+            .expect("handle sleep_req")
+            .expect("SleepAck reply");
+        app_side.send(&reply).expect("send SleepAck");
+    } else {
+        panic!("expected SleepReq");
+    }
+    assert_eq!(core.phase(), LifecyclePhase::Sleeping);
+
+    // Supervisor verifies SleepAck indicates cover_presented == true.
+    if let RecvOutcome::Message(ack) = sup_side.recv_timeout(Some(Duration::from_millis(200))).unwrap() {
+        assert_eq!(ack.msg_type, IpcMsgType::SleepAck);
+        assert!(ack.cover_presented());
+        assert!(ack.is_ok());
+    } else {
+        panic!("expected SleepAck");
+    }
+
+    // Framebuffer now displays sleep cover (distinct from manga page).
+    let (sleep_snapshot, _, _) = core.runtime().backend().snapshot_upright_luma();
+    assert_ne!(sleep_snapshot, reader_snapshot);
+
+    // Touch events are ignored while sleeping.
+    let silenced = core
+        .handle_touch(TouchEvent::Down {
+            x: 100,
+            y: 100,
+            time_ms: 0,
+        })
+        .expect("touch while sleeping");
+    assert!(silenced.is_none());
+
+    // 3. Supervisor sends WakeReq; app repaints reader and replies WakeAck.
+    let wake_req = IpcMessage::wake_req(
+        7,
+        1,
+        Some((
+            SnapshotEpdc::Y8,
+            SnapshotPortrait::Direction(NativePortraitOrientation::Up),
+            0,
+        )),
+    );
+    sup_side.send(&wake_req).expect("send wake_req");
+    if let RecvOutcome::Message(msg) = app_side.recv_timeout(Some(Duration::from_millis(200))).unwrap() {
+        let reply = core
+            .handle_supervisor_message(&msg)
+            .expect("handle wake_req")
+            .expect("WakeAck reply");
+        app_side.send(&reply).expect("send WakeAck");
+    } else {
+        panic!("expected WakeReq");
+    }
+    assert_eq!(core.phase(), LifecyclePhase::Active);
+
+    if let RecvOutcome::Message(ack) = sup_side.recv_timeout(Some(Duration::from_millis(200))).unwrap() {
+        assert_eq!(ack.msg_type, IpcMsgType::WakeAck);
+        assert!(ack.is_ok());
+    } else {
+        panic!("expected WakeAck");
+    }
+
+    // Active manga reader screen is restored cleanly!
+    let (woken_snapshot, _, _) = core.runtime().backend().snapshot_upright_luma();
+    assert_eq!(woken_snapshot, reader_snapshot);
+}
+
+#[test]
+fn shared_fonts_local_cbz_import_and_perf_bench_report() {
+    let dir = TempDir::new().expect("tempdir");
+
+    // 1. SharedAssetStore font loading + O(1) dedup reuse on second call.
+    let (_fonts1, info1) = load_shared_fonts(dir.path());
+    assert!(info1.sans_path.is_some());
+    assert!(info1.mmap_bytes > 0);
+    let (_fonts2, info2) = load_shared_fonts(dir.path());
+    assert_eq!(info1.sans_path, info2.sans_path);
+    assert!(info2.sans_reused, "second shared font load must reuse inode");
+
+    // 2. Build a real 2-page CBZ archive and import it through LocalLibrary.
+    let cbz_path = dir.path().join("sample-manga.cbz");
+    {
+        let file = File::create(&cbz_path).expect("create cbz");
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        let page0 = include_bytes!("../../assets/demo/page-00.png");
+        let page1 = include_bytes!("../../assets/demo/page-01.png");
+        zip.start_file("001.png", opts).unwrap();
+        zip.write_all(page0).unwrap();
+        zip.start_file("002.png", opts).unwrap();
+        zip.write_all(page1).unwrap();
+        zip.finish().unwrap();
+    }
+
+    let backend = HeadlessBackend::new_ksc();
+    let geom = backend.geometry();
+    let mut cfg = EinkAppConfig::new(dir.path().join("app-data"), DeviceProfile::Scribe);
+    cfg.offline = true;
+    cfg.import_path = Some(cbz_path);
+    let app = AidokuEinkApp::open(cfg, geom).expect("open app with CBZ import");
+    assert_eq!(app.library_books.len(), 1);
+    assert_eq!(app.library_books[0].title, "sample-manga");
+
+    // Verify real PNG decode into pre-encoded FrameRenderSpec works cleanly.
+    let fb_spec = spec_from_geometry(geom);
+    let page0 = include_bytes!("../../assets/demo/page-00.png");
+    let preencoded = prepare_manga_page_preencoded(
+        page0,
+        fb_spec,
+        ReaderFit::Page,
+        SpatialDither::Bayer8,
+        true,
+        0,
+        1,
+    )
+    .expect("decode and pre-encode real PNG manga page");
+    assert_eq!(preencoded.preencoded_spec, Some(fb_spec));
+    assert_eq!(preencoded.class, SurfaceClass::PhotoRaw);
+
+    // Also sanity-check synthetic fallback page generator.
+    let synth = make_synthetic_manga_page(2, 8, fb_spec, SpatialDither::FloydSteinberg, 2);
+    assert_eq!(synth.preencoded_spec, Some(fb_spec));
+
+    // 3. Run --bench-perf harness on both KSC and KPW6 and verify JSON report.
+    for profile in DUAL_DEVICES {
+        let bench_json = dir.path().join(format!("bench-{}.json", profile.id()));
+        let mut bench_cfg =
+            EinkAppConfig::new(dir.path().join(format!("bench-data-{}", profile.id())), profile);
+        bench_cfg.demo = true;
+        bench_cfg.offline = true;
+        let report =
+            run_headless_perf_bench(bench_cfg, Instant::now(), &bench_json).expect("run bench");
+        assert_eq!(report.page_turns.len(), 6);
+        assert_eq!(report.non_flashing_turn_count, 6);
+        assert!(report.first_screen_ms >= 0.0);
+        let written = fs::read_to_string(&bench_json).expect("read bench JSON");
+        assert!(written.contains("\"first_screen_ms\""));
+        assert!(written.contains("\"page_turn_median_ms\""));
+    }
+}

@@ -526,7 +526,7 @@ static STARTUP_STAGES: StartupStages = StartupStages {
     transition: [const { OnceLock::new() }; 10],
 };
 
-#[cfg(feature = "startup-stage-diagnostics")]
+#[cfg(all(feature = "slint-ui", feature = "startup-stage-diagnostics"))]
 impl StartupStages {
     fn initial_frame(
         &self,
@@ -628,12 +628,12 @@ pub fn startup_stage_main_entry() {
     let _ = STARTUP_STAGES.main.set(timestamp);
 }
 
-#[cfg(feature = "startup-stage-diagnostics")]
+#[cfg(all(feature = "slint-ui", feature = "startup-stage-diagnostics"))]
 pub fn startup_stage_initial_frame(frame: crate::platform::FrameCheckpoint) {
     STARTUP_STAGES.initial_frame(frame, boottime_us);
 }
 
-#[cfg(feature = "startup-stage-diagnostics")]
+#[cfg(all(feature = "slint-ui", feature = "startup-stage-diagnostics"))]
 pub fn startup_stage_input_frame(frame: crate::platform::FrameCheckpoint) {
     STARTUP_STAGES.input_frame(frame, boottime_us);
 }
@@ -680,6 +680,7 @@ fn write_startup_toolbar(output: &mut impl Write, submitted: u64) -> std::io::Re
     Ok(())
 }
 
+#[cfg(feature = "slint-ui")]
 fn write_startup_library_submitted(
     output: &mut impl Write,
     timestamp: u64,
@@ -699,6 +700,7 @@ fn write_startup_library_submitted(
     )
 }
 
+#[cfg(feature = "slint-ui")]
 pub fn startup_library_submitted(
     frame: crate::platform::FrameCheckpoint,
     projection: (bool, bool, bool),
@@ -711,7 +713,7 @@ pub fn startup_library_submitted(
     );
 }
 
-#[cfg(feature = "startup-stage-diagnostics")]
+#[cfg(all(feature = "slint-ui", feature = "startup-stage-diagnostics"))]
 pub fn startup_library_submitted_with_costs(
     frame: crate::platform::FrameCheckpoint,
     projection: (bool, bool, bool),
@@ -719,6 +721,7 @@ pub fn startup_library_submitted_with_costs(
     emit_startup_library(frame, projection, true);
 }
 
+#[cfg(feature = "slint-ui")]
 fn emit_startup_library(
     frame: crate::platform::FrameCheckpoint,
     projection: (bool, bool, bool),
@@ -757,7 +760,7 @@ fn emit_startup_library(
     }
 }
 
-#[cfg(all(feature = "startup-draw-diagnostics", target_os = "linux"))]
+#[cfg(all(feature = "slint-ui", feature = "startup-draw-diagnostics", target_os = "linux"))]
 fn write_startup_draw(output: &mut impl Write, submitted: u64, frame: crate::platform::FrameCheckpoint) -> std::io::Result<()> {
     let (Some(draw), Some(marker)) = (frame.draw, frame.marker) else { return Ok(()) };
     if !frame.active || !frame.submitted || frame.initial || frame.sequence == 0 || marker == 0 || submitted == 0
@@ -781,6 +784,7 @@ fn write_startup_draw(output: &mut impl Write, submitted: u64, frame: crate::pla
 }
 
 /// The cost array is render, prior-buffer settle, pixel write, then SEND.
+#[cfg(feature = "slint-ui")]
 pub fn startup_frame(
     name: &'static str,
     frame: crate::platform::FrameCheckpoint,
@@ -1082,6 +1086,7 @@ pub fn finish(success: bool) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "slint-ui")]
     fn submitted_library_frame() -> crate::platform::FrameCheckpoint {
         crate::platform::FrameCheckpoint {
             #[cfg(all(feature = "startup-draw-diagnostics", target_os = "linux"))]
@@ -1221,6 +1226,7 @@ mod tests {
         assert_eq!(text.matches("=none").count(), 15);
     }
 
+    #[cfg(feature = "slint-ui")]
     #[test]
     fn startup_library_log_is_one_structured_line_without_private_content() {
         let frame = submitted_library_frame();

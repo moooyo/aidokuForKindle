@@ -91,6 +91,7 @@ pub fn translate(key: &str) -> String {
 
 // Every window remembers its applied locale, so ordinary view synchronization
 // checks one string instead of updating every translated property again.
+#[cfg(feature = "slint-ui")]
 include!(concat!(env!("OUT_DIR"), "/translation_setters.rs"));
 
 #[cfg(test)]

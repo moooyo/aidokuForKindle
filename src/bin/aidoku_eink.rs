@@ -1,0 +1,319 @@
+//! Zero-Slint standalone Kindle E-ink manga client (`aidoku-eink`).
+//!
+//! Fast zero-`clap` CLI entrypoint supporting:
+//! - `--kindle`: native `/dev/fb0` EPDC + `evdev` touch + `SupervisorSockEndpoint`
+//! - `--demo`: deterministic offline demo catalog
+//! - `--offline`: disable network operations
+//! - `--screen <library|browse|search|detail|reader|history|downloads|settings>`
+//! - `--device <scribe|pw6>`
+//! - `--data-dir <dir>`
+//! - `--capture <png>`
+//! - `--bench-perf <json>`
+//! - `--exit-after-ms <ms>`
+//! - `--import <path>`
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use kindle_eink_ui::{
+    DisplayBackend, EinkRuntime, HeadlessBackend, RefreshIntent, Rotation, ThemeMetrics,
+};
+use kindle_hw::profile::DeviceProfile;
+
+use aidoku_kindle::eink_ui::{
+    Action, AidokuEinkApp, EinkAppConfig, Screen, load_shared_fonts, run_headless_perf_bench,
+};
+
+const EXIT_TIMER_ID: u64 = 0xE170_0001;
+
+#[derive(Clone, Debug)]
+struct CliArgs {
+    kindle: bool,
+    demo: bool,
+    offline: bool,
+    screen: Screen,
+    device: DeviceProfile,
+    device_explicit: bool,
+    data_dir: Option<PathBuf>,
+    capture: Option<PathBuf>,
+    bench_perf: Option<PathBuf>,
+    exit_after_ms: Option<u64>,
+    import_path: Option<PathBuf>,
+    help: bool,
+}
+
+impl Default for CliArgs {
+    fn default() -> Self {
+        Self {
+            kindle: false,
+            demo: false,
+            offline: false,
+            screen: Screen::Library,
+            device: DeviceProfile::Scribe,
+            device_explicit: false,
+            data_dir: None,
+            capture: None,
+            bench_perf: None,
+            exit_after_ms: None,
+            import_path: None,
+            help: false,
+        }
+    }
+}
+
+fn parse_cli(mut args: impl Iterator<Item = OsString>) -> Result<CliArgs> {
+    let mut parsed = CliArgs::default();
+    while let Some(arg) = args.next() {
+        let Some(flag) = arg.to_str() else {
+            bail!("non-UTF-8 CLI argument");
+        };
+        match flag {
+            "-h" | "--help" => {
+                parsed.help = true;
+                return Ok(parsed);
+            }
+            "--kindle" => parsed.kindle = true,
+            "--demo" => parsed.demo = true,
+            "--offline" => parsed.offline = true,
+            "--screen" => {
+                let val = next_str(&mut args, "--screen")?;
+                parsed.screen = Screen::parse(&val)
+                    .with_context(|| format!("unsupported --screen value: {val}"))?;
+            }
+            "--device" => {
+                let val = next_str(&mut args, "--device")?;
+                parsed.device = DeviceProfile::parse(&val)
+                    .with_context(|| format!("unsupported --device value: {val}"))?;
+                parsed.device_explicit = true;
+            }
+            "--data-dir" => {
+                let val = next_os(&mut args, "--data-dir")?;
+                parsed.data_dir = Some(PathBuf::from(val));
+            }
+            "--capture" => {
+                let val = next_os(&mut args, "--capture")?;
+                parsed.capture = Some(PathBuf::from(val));
+            }
+            "--bench-perf" => {
+                let val = next_os(&mut args, "--bench-perf")?;
+                parsed.bench_perf = Some(PathBuf::from(val));
+            }
+            "--exit-after-ms" => {
+                let val = next_str(&mut args, "--exit-after-ms")?;
+                parsed.exit_after_ms = Some(
+                    val.parse::<u64>()
+                        .with_context(|| format!("invalid --exit-after-ms value: {val}"))?,
+                );
+            }
+            "--import" => {
+                let val = next_os(&mut args, "--import")?;
+                parsed.import_path = Some(PathBuf::from(val));
+            }
+            "--resume" => {
+                // Accepted for launcher compatibility.
+            }
+            other => bail!("unknown argument: {other}"),
+        }
+    }
+    Ok(parsed)
+}
+
+fn next_os(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<OsString> {
+    let val = args
+        .next()
+        .with_context(|| format!("missing value for {flag}"))?;
+    if val.is_empty() {
+        bail!("empty value for {flag}");
+    }
+    Ok(val)
+}
+
+fn next_str(args: &mut impl Iterator<Item = OsString>, flag: &str) -> Result<String> {
+    let val = next_os(args, flag)?;
+    val.into_string()
+        .map_err(|_| anyhow::anyhow!("non-UTF-8 value for {flag}"))
+}
+
+fn default_data_dir(kindle: bool) -> Result<PathBuf> {
+    if kindle {
+        return Ok(PathBuf::from("/mnt/us/aidoku/data"));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        return Ok(PathBuf::from(xdg).join("aidoku-eink"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return Ok(PathBuf::from(home).join(".local/share/aidoku-eink"));
+    }
+    Ok(std::env::temp_dir().join("aidoku-eink"))
+}
+
+fn print_usage() {
+    println!(
+        "aidoku-eink - Native Kindle E-ink manga reader\n\
+         Usage: aidoku-eink [OPTIONS]\n\
+         \n\
+         Options:\n\
+           --kindle                 Run on native /dev/fb0 EPDC + evdev touch\n\
+           --demo                   Seed and use isolated demo catalog\n\
+           --offline                Disable network operations\n\
+           --screen <name>          library|browse|search|detail|reader|history|downloads|settings\n\
+           --device <profile>       scribe|pw6\n\
+           --data-dir <dir>         Override application data directory\n\
+           --capture <png>          Render initial screen and save 8-bit grayscale PNG\n\
+           --bench-perf <json>      Run first-screen + 6 non-flashing manga page-turn benchmark\n\
+           --exit-after-ms <ms>     Exit cleanly after <ms> milliseconds\n\
+           --import <path>          Import local CBZ/EPUB or directory on startup\n\
+           -h, --help               Print this help"
+    );
+}
+
+fn main() -> ExitCode {
+    let process_start = Instant::now();
+    match run(process_start) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("aidoku-eink: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(process_start: Instant) -> Result<()> {
+    let cli = parse_cli(std::env::args_os().skip(1))?;
+    if cli.help {
+        print_usage();
+        return Ok(());
+    }
+
+    let data_dir = match cli.data_dir {
+        Some(dir) => dir,
+        None => default_data_dir(cli.kindle)?,
+    };
+    fs::create_dir_all(&data_dir)
+        .with_context(|| format!("create data directory {}", data_dir.display()))?;
+
+    let config = EinkAppConfig {
+        data_dir: data_dir.clone(),
+        device: cli.device,
+        demo: cli.demo,
+        offline: cli.offline,
+        initial_screen: cli.screen.clone(),
+        import_path: cli.import_path.clone(),
+    };
+
+    if let Some(ref bench_path) = cli.bench_perf {
+        let report = if cli.kindle {
+            #[cfg(target_os = "linux")]
+            {
+                aidoku_kindle::eink_ui::run_kindle_perf_bench(config, process_start, bench_path)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                bail!("--kindle is only supported on Linux");
+            }
+        } else {
+            run_headless_perf_bench(config, process_start, bench_path)?
+        };
+        println!(
+            "aidoku-eink bench ({}, {}): first_screen={:.2}ms page_turn_median={:.2}ms (min={:.2}ms max={:.2}ms, {}/{} non-flashing)",
+            report.backend,
+            report.device,
+            report.first_screen_ms,
+            report.page_turn_median_ms,
+            report.page_turn_min_ms,
+            report.page_turn_max_ms,
+            report.non_flashing_turn_count,
+            report.page_turns.len()
+        );
+        return Ok(());
+    }
+
+    if cli.kindle {
+        #[cfg(target_os = "linux")]
+        {
+            return run_kindle_interactive(config, cli.device_explicit, cli.exit_after_ms);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            bail!("--kindle is only supported on Linux");
+        }
+    }
+
+    // Headless render / capture mode.
+    let backend = HeadlessBackend::new_for_profile(config.device, Rotation::Deg0, false);
+    let geom = backend.geometry();
+    let (fonts, font_info) = load_shared_fonts(&config.data_dir);
+    let mut app = AidokuEinkApp::open(config, geom)?;
+    app.set_font_info(font_info);
+    let policy = app.refresh_policy_config();
+    let theme = ThemeMetrics::for_profile(app.device, false);
+    let mut runtime = EinkRuntime::new(app, backend, theme)
+        .with_fonts(fonts)
+        .with_refresh_policy(policy);
+    let _ = runtime.render_frame(RefreshIntent::Auto)?;
+
+    if let Some(ref capture_path) = cli.capture {
+        runtime
+            .backend()
+            .write_png(capture_path)
+            .with_context(|| format!("write capture {}", capture_path.display()))?;
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn run_kindle_interactive(
+    mut config: EinkAppConfig,
+    device_explicit: bool,
+    exit_after_ms: Option<u64>,
+) -> Result<()> {
+    use kindle_eink_ui::{
+        EventLoopCore, EvdevTouchReader, KindleFbBackend, run_kindle_event_loop,
+    };
+    use kindle_hw::supervisor_sock::SupervisorSockEndpoint;
+
+    let backend = KindleFbBackend::open(2).context("open /dev/fb0 KindleFbBackend")?;
+    let obs = backend.observation();
+    if !device_explicit
+        && let Some(detected) = DeviceProfile::from_native_framebuffer(obs.xres, obs.yres)
+    {
+        config.device = detected;
+    }
+    let geom = backend.geometry();
+    let (fonts, font_info) = load_shared_fonts(&config.data_dir);
+    let mut app = AidokuEinkApp::open(config, geom)?;
+    app.set_font_info(font_info);
+    let policy = app.refresh_policy_config();
+    let landscape = matches!(geom.rotation, Rotation::Deg90 | Rotation::Deg270);
+    let theme = ThemeMetrics::for_profile_oriented(app.device, landscape, false);
+
+    let runtime = EinkRuntime::new(app, backend, theme)
+        .with_fonts(fonts)
+        .with_refresh_policy(policy);
+
+    let mut core = EventLoopCore::new(runtime)?.with_sleep_cover_hook(|rt, allow_cover| {
+        if !allow_cover {
+            return Ok(false);
+        }
+        let _ = rt.dispatch(Action::EnterSleepCover)?;
+        // Reset flag right after submitting the sleep cover so WakeReq's
+        // `force_full_repaint()` immediately restores the active screen.
+        rt.app_mut().sleep_cover_active = false;
+        Ok(true)
+    });
+
+    if let Some(ms) = exit_after_ms {
+        core.timers_mut()
+            .schedule_after(EXIT_TIMER_ID, Duration::from_millis(ms), Action::Quit);
+    }
+
+    let mut touch = EvdevTouchReader::discover(obs.xres, obs.yres)?;
+    let supervisor = SupervisorSockEndpoint::from_env()?;
+    run_kindle_event_loop(&mut core, touch.as_mut(), supervisor.as_ref())?;
+    Ok(())
+}

@@ -11,16 +11,24 @@ default-run = "aidoku"
 [[bin]]
 name = "aidoku"
 path = "src/main.rs"
+required-features = ["slint-ui"]
+
+[[bin]]
+name = "aidoku-eink"
+path = "src/bin/aidoku_eink.rs"
+required-features = ["eink-native"]
 
 [features]
 default = ["desktop"]
-desktop = ["slint/backend-winit", "slint/renderer-software", "slint/unstable-winit-030"]
-kindle = ["dep:slint-backend-kindle", "kindle-imaging/c-neon"]
+slint-ui = ["dep:slint", "dep:aidoku-ui"]
+desktop = ["slint-ui", "slint/backend-winit", "slint/renderer-software", "slint/unstable-winit-030"]
+kindle = ["slint-ui", "dep:slint-backend-kindle", "kindle-imaging/c-neon"]
+eink-native = ["dep:kindle-eink-ui", "kindle-imaging/c-neon"]
 startup-stage-diagnostics = []
 startup-draw-diagnostics = ["kindle", "startup-stage-diagnostics", "slint-backend-kindle/startup-draw-diagnostics"]
 
 [dependencies]
-aidoku-ui = { path = "ui/crate" }
+aidoku-ui = { path = "ui/crate", optional = true }
 anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
@@ -29,6 +37,7 @@ ego-tree = "0.10"
 flate2 = "1"
 getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+kindle-eink-ui = { path = "third_party/kindle-dev-kit/crates/kindle-eink-ui", optional = true }
 kindle-fonts = { path = "third_party/kindle-dev-kit/crates/kindle-fonts" }
 kindle-hot-pages = { path = "third_party/kindle-dev-kit/crates/kindle-hot-pages" }
 kindle-hw = { path = "third_party/kindle-dev-kit/crates/kindle-hw" }
@@ -45,7 +54,7 @@ scraper = "0.24"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-slint = { version = "=1.17.1", default-features = false, features = ["std", "compat-1-2", "renderer-software", "unstable-fontique-010"] }
+slint = { version = "=1.17.1", default-features = false, features = ["std", "compat-1-2", "renderer-software", "unstable-fontique-010"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
 url = "2"
 wasmi = "0.46"
@@ -86,11 +95,14 @@ opt-level = 3
 [profile.release.package.zeno]
 opt-level = 3
 
-[profile.release.package.skrifa]
+[profile.release.package.kindle-eink-ui]
 opt-level = 3
 
+[profile.release.package.skrifa]
+opt-level = "z"
+
 [profile.release.package.read-fonts]
-opt-level = 3
+opt-level = "z"
 
 [profile.release.package.harfrust]
 opt-level = 3
