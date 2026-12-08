@@ -219,13 +219,13 @@ fn run(process_start: Instant) -> Result<()> {
             run_headless_perf_bench(config, process_start, bench_path)?
         };
         println!(
-            "aidoku bench ({}, {}): first_screen={:.2}ms page_turn_median={:.2}ms (min={:.2}ms max={:.2}ms, {}/{} non-flashing)",
+            "aidoku bench ({}, {}): first_screen={:.2}ms gc16_median={:.2}ms fast_{}_median={:.2}ms ({}/{} non-flashing)",
             report.backend,
             report.device,
             report.first_screen_ms,
             report.page_turn_median_ms,
-            report.page_turn_min_ms,
-            report.page_turn_max_ms,
+            report.fast_page_turn_waveform,
+            report.fast_page_turn_median_ms,
             report.non_flashing_turn_count,
             report.page_turns.len()
         );

@@ -50,6 +50,8 @@ pub struct PerfBenchReport {
     pub page_turn_median_ms: f64,
     pub page_turn_p95_ms: f64,
     pub page_turn_max_ms: f64,
+    pub fast_page_turn_median_ms: f64,
+    pub fast_page_turn_waveform: String,
 }
 
 /// Run the full benchmark against any [`DisplayBackend`] (headless or real `/dev/fb0`).
@@ -144,6 +146,31 @@ pub fn run_perf_bench_on_backend<B: DisplayBackend>(
         non_flash_ms[idx.saturating_sub(1).min(non_flash_ms.len() - 1)]
     };
 
+    // 3b. Measure 6 consecutive Fast-mode (16-level GL16, non-flashing) turns.
+    let mut fast_policy = RefreshPolicyConfig::manga_default();
+    fast_policy.preset = RefreshPreset::Fast;
+    fast_policy.reader_full_every = 20;
+    runtime.set_refresh_policy(fast_policy);
+
+    let mut fast_ms = Vec::with_capacity(6);
+    let mut fast_waveform = String::from("None");
+    for _ in 0..6 {
+        let t0 = Instant::now();
+        let plan = runtime.dispatch(Action::ReaderPrevPage { swipe: None })?;
+        runtime.backend_mut().wait_for_complete()?;
+        fast_ms.push((t0.elapsed().as_micros() as f64) / 1000.0);
+        fast_waveform = format!("{:?}", plan.waveform);
+    }
+    fast_ms.sort_by(|a, b| a.total_cmp(b));
+    let fast_median_ms = if fast_ms.is_empty() {
+        0.0
+    } else if fast_ms.len() % 2 == 1 {
+        fast_ms[fast_ms.len() / 2]
+    } else {
+        let mid = fast_ms.len() / 2;
+        (fast_ms[mid - 1] + fast_ms[mid]) * 0.5
+    };
+
     let (lw, lh) = geom.logical_size();
     let (pw, ph) = geom.canvas_size();
     let report = PerfBenchReport {
@@ -159,6 +186,8 @@ pub fn run_perf_bench_on_backend<B: DisplayBackend>(
         page_turn_median_ms: median_ms,
         page_turn_p95_ms: p95_ms,
         page_turn_max_ms: max_ms,
+        fast_page_turn_median_ms: fast_median_ms,
+        fast_page_turn_waveform: fast_waveform,
     };
 
     if let Some(parent) = output_path.parent()

@@ -222,6 +222,7 @@ pub enum Action {
 
     // Lifecycle
     WarmVisibleCovers,
+    FlushReadingProgress,
     EnterSleepCover,
     ExitSleepCover,
     Quit,
@@ -290,7 +291,14 @@ pub struct AidokuEinkApp {
 
     // Caches & transient UI feedback
     pub images: MangaImageCache,
+    pub progress_dirty: bool,
     pub toast_message: Option<String>,
+}
+
+impl Drop for AidokuEinkApp {
+    fn drop(&mut self) {
+        self.flush_reading_progress();
+    }
 }
 
 impl AidokuEinkApp {
@@ -385,6 +393,7 @@ impl AidokuEinkApp {
             downloads_page: 0,
             settings_sub_panel: None,
             images: MangaImageCache::new().with_cover_thumb_dir(cover_thumb_dir),
+            progress_dirty: false,
             toast_message: None,
         };
 
@@ -1067,16 +1076,20 @@ impl AidokuEinkApp {
         };
 
         session.page_idx = next_idx;
-        let ch_id = session.chapters[session.chapter_idx].id.clone();
-        session.bookmarked = self
-            .store
-            .has_bookmark(&ch_id, next_idx as u32)
-            .unwrap_or(false);
         self.reader_chrome_visible = false;
         self.reader_panel = None;
         self.prepare_current_reader_page();
-        self.persist_reader_progress();
+        // Defer SQLite progress write off the synchronous page-turn path;
+        // flushed on CloseReader / EnterSleepCover / Quit / Drop.
+        self.progress_dirty = true;
         ctx.request_refresh(RefreshIntent::PageTurn { swipe });
+    }
+
+    pub fn flush_reading_progress(&mut self) {
+        if self.progress_dirty {
+            self.progress_dirty = false;
+            self.persist_reader_progress();
+        }
     }
 
     fn save_preferences(&self) {
@@ -1629,7 +1642,11 @@ impl EinkApp for AidokuEinkApp {
                     ctx.request_refresh(RefreshIntent::UiNormal);
                 }
             }
+            Action::FlushReadingProgress => {
+                self.flush_reading_progress();
+            }
             Action::EnterSleepCover => {
+                self.flush_reading_progress();
                 self.sleep_cover_active = true;
                 ctx.request_refresh(RefreshIntent::CleanFlash);
             }
