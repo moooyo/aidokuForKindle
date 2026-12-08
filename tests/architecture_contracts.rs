@@ -7,29 +7,33 @@ use aidoku_kindle::{
     cache::{CacheConfig, CacheManager},
     domain::compound_id,
     imaging::{MAX_DECODE_BYTES, MAX_PAGE_BYTES, MAX_PAGE_PIXELS},
-    platform::{DeviceProfile, Platform},
     store::Store,
+};
+use kindle_hw::{
+    device_policy::DevicePolicyCapabilities,
+    profile::DeviceProfile,
 };
 use tempfile::TempDir;
 
 #[test]
 fn device_profiles_enforce_geometry_2x_scale_and_lighting_capabilities() {
     let cases = [
-        (DeviceProfile::Pw5, (618, 824), false, true, true),
-        (DeviceProfile::Pw6, (632, 840), false, true, true),
-        (DeviceProfile::Scribe, (930, 1240), true, true, true),
-        (DeviceProfile::Scribe2, (930, 1240), true, true, true),
-        (DeviceProfile::Scribe3, (990, 1320), true, true, true),
+        (DeviceProfile::Paperwhite5, (618, 824), (1236, 1648), false, true, true),
+        (DeviceProfile::Paperwhite6, (632, 840), (1272, 1696), false, true, true),
+        (DeviceProfile::Scribe, (930, 1240), (1860, 2480), true, true, true),
+        (DeviceProfile::Scribe2, (930, 1240), (1860, 2480), true, true, true),
+        (DeviceProfile::Scribe3, (990, 1320), (1980, 2640), true, true, true),
         (
             DeviceProfile::Scribe3NoFrontlight,
             (990, 1320),
+            (1980, 2640),
             true,
             false,
             false,
         ),
     ];
 
-    for (profile, portrait, is_scribe, has_frontlight, has_warmth) in cases {
+    for (profile, portrait, native_fb, is_scribe, has_frontlight, has_warmth) in cases {
         assert_eq!(profile.logical_size(false), portrait, "{profile:?} portrait");
         assert_eq!(
             profile.logical_size(true),
@@ -37,10 +41,11 @@ fn device_profiles_enforce_geometry_2x_scale_and_lighting_capabilities() {
             "{profile:?} landscape"
         );
         assert_eq!(
-            profile.native_size(),
-            (portrait.0 * 2, portrait.1 * 2),
-            "{profile:?} native 2x scale"
+            profile.native_framebuffer_size(),
+            native_fb,
+            "{profile:?} native framebuffer size"
         );
+        assert_eq!(profile.scale_factor(), 2.0, "{profile:?} 2x scale");
         assert_eq!(profile.is_scribe(), is_scribe, "{profile:?} is_scribe");
         assert_eq!(
             profile.has_frontlight(),
@@ -75,22 +80,12 @@ fn imaging_and_cache_safety_budgets_match_contract() {
 
 #[test]
 fn device_policy_capabilities_keep_unavailable_hardware_controls_disabled() {
-    for profile in [
-        DeviceProfile::Pw5,
-        DeviceProfile::Pw6,
-        DeviceProfile::Scribe,
-        DeviceProfile::Scribe2,
-        DeviceProfile::Scribe3,
-        DeviceProfile::Scribe3NoFrontlight,
-    ] {
-        let platform = Platform::new(profile, false).expect("construct desktop platform");
-        let caps = platform.device_policy_capabilities();
-        assert!(!caps.stylus, "{profile:?} stylus must remain disabled");
-        assert!(
-            !caps.screensaver,
-            "{profile:?} custom screensaver must remain disabled"
-        );
-    }
+    let caps = DevicePolicyCapabilities::default();
+    assert!(!caps.stylus, "stylus must remain disabled by default");
+    assert!(
+        !caps.screensaver,
+        "custom screensaver must remain disabled by default"
+    );
 }
 
 #[test]

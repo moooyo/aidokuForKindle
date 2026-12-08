@@ -872,13 +872,10 @@ fn main() -> Result<()> {
         "release"
     });
     output["build_features"] = json!(
-        [
-            ("desktop", cfg!(feature = "desktop")),
-            ("kindle", cfg!(feature = "kindle")),
-        ]
-        .into_iter()
-        .filter_map(|(name, enabled)| enabled.then_some(name))
-        .collect::<Vec<_>>()
+        [("kindle", cfg!(feature = "kindle"))]
+            .into_iter()
+            .filter_map(|(name, enabled)| enabled.then_some(name))
+            .collect::<Vec<_>>()
     );
     println!("{}", serde_json::to_string(&output)?);
     Ok(())

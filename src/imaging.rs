@@ -16,12 +16,6 @@ pub(crate) mod fixture_profile;
 pub use decode_scheduler::{
     DecodeCancellation, check_decode_cancelled, is_decode_cancelled, with_background_decode,
 };
-#[cfg(feature = "slint-ui")]
-pub(crate) use cover_kernels::{
-    bayer4_threshold_gray8, bayer4_threshold_rgb8, expand_gray8_to_rgb8,
-};
-#[cfg(feature = "slint-ui")]
-pub(crate) use decode_scheduler::with_decode_cancellation;
 pub(crate) use decode_scheduler::{
     decode_permit, try_spare_decode_permit, without_decode_cancellation,
 };

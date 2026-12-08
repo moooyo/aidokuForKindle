@@ -24,7 +24,7 @@ SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "rust-toolchain.toml", "
                 "scripts/build-native-query.sh",
                 "scripts/build-native-catalog-entry.sh", "scripts/build-startup-portrait.sh",
                 "scripts/build-native-launcher.sh")
-SOURCE_DIRECTORIES = ("src", "ui", "assets", "examples", "third_party/kindle-dev-kit")
+SOURCE_DIRECTORIES = ("src", "assets", "examples", "third_party/kindle-dev-kit")
 SOURCE_ALGORITHM = "sha256-of-canonical-sorted-relative-file-records-v1"
 
 
@@ -127,7 +127,6 @@ def expected_inputs(root: Path) -> dict[str, Path]:
         "extensions/aidoku/set-profile.sh": root / "packaging/kual/set-profile.sh",
     }
     groups = {
-        "backend": ("third_party/kindle-dev-kit/crates/slint-backend-kindle", ("LICENSE-MIT", "LICENSE-APACHE", "UPSTREAM_REVISION", "PATCHES.md")),
         "kindle-dev-kit": ("third_party/kindle-dev-kit", ("LICENSE", "THIRD_PARTY_NOTICES.md")),
         "image-triangle": ("third_party/kindle-dev-kit/vendor/image-triangle-reference-0.25.10", ("README.md", "LICENSE-MIT", "LICENSE-APACHE")),
         "libjpeg-turbo": ("third_party/kindle-dev-kit/vendor/libjpeg-turbo-3.1.0", ("LICENSE.md", "README.ijg")),

@@ -1,4 +1,4 @@
-//! Runtime interface translations shared by Rust projections and Slint labels.
+//! Runtime interface translations for the native Kindle E-ink frontend.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -88,11 +88,6 @@ pub fn language() -> &'static str {
 pub fn translate(key: &str) -> String {
     lookup(Language::load(), key).unwrap_or(key).to_owned()
 }
-
-// Every window remembers its applied locale, so ordinary view synchronization
-// checks one string instead of updating every translated property again.
-#[cfg(feature = "slint-ui")]
-include!(concat!(env!("OUT_DIR"), "/translation_setters.rs"));
 
 #[cfg(test)]
 mod tests {

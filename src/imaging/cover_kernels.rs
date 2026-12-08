@@ -56,7 +56,7 @@ pub(super) struct Kernels {
     ),
 }
 
-#[cfg(all(any(feature = "kindle", feature = "eink-native"), target_os = "linux", target_arch = "arm"))]
+#[cfg(all(feature = "kindle", target_os = "linux", target_arch = "arm"))]
 pub(super) fn available() -> Option<Kernels> {
     use std::sync::OnceLock;
 
@@ -147,7 +147,7 @@ pub(super) fn available() -> Option<Kernels> {
     })
 }
 
-#[cfg(not(all(any(feature = "kindle", feature = "eink-native"), target_os = "linux", target_arch = "arm")))]
+#[cfg(not(all(feature = "kindle", target_os = "linux", target_arch = "arm")))]
 pub(super) fn available() -> Option<Kernels> {
     None
 }

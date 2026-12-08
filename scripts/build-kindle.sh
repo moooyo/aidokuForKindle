@@ -54,43 +54,8 @@ kindle_require_cmd python3 'Python 3 is required'
 ZIG_BIN=$(kindle_find_zig)
 export CARGO_TARGET_DIR CARGO_BUILD_JOBS
 cd "$REPO_ROOT"
-RODATA_BUCKETS_LD=$REPO_ROOT/third_party/kindle-dev-kit/linker/kindle-rodata-buckets.ld
-if [ "${AIDOKU_EINK_NATIVE:-0}" = "1" ]; then
-    EINK_STAGING_ROOT=${AIDOKU_EINK_STAGING_ROOT:-$REPO_ROOT/dist/kindle-eink}
-    PATH="$(dirname "$ZIG_BIN"):$PATH" \
-    KINDLE_WORK_DIR="$REPO_ROOT" \
-    KINDLE_TARGET="$TARGET" \
-    KINDLE_APP_FEATURES="eink-native" \
-    KINDLE_CARGO_EXTRA_ARGS="--bin aidoku-eink" \
-    KINDLE_CARGO_PROFILE="$CARGO_PROFILE" \
-    CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
-    KINDLE_CARGO_OFFLINE="${KINDLE_CARGO_OFFLINE:-1}" \
-    KINDLE_SYMBOL_ORDERING=0 \
-    KINDLE_RODATA_SCRIPT="$RODATA_BUCKETS_LD" \
-        sh "$REPO_ROOT/third_party/kindle-dev-kit/linker/build-ordered.sh" "$REPO_ROOT"
-    NATIVE_LAUNCHER_HELPER=$CARGO_TARGET_DIR/native-launcher/aidoku-launcher
-    sh "$SCRIPT_DIR/build-native-launcher.sh" "$NATIVE_LAUNCHER_HELPER"
 
-    kindle_prepare_stage_dir "$EINK_STAGING_ROOT" "$CARGO_PROFILE"
-    mkdir -p "$EINK_STAGING_ROOT/aidoku/app" "$EINK_STAGING_ROOT/aidoku/licenses/kindle-dev-kit"
-    kindle_stage_binary "$PROFILE_DIR/aidoku-eink" "$EINK_STAGING_ROOT/aidoku/app/aidoku-eink"
-    kindle_stage_binary "$NATIVE_LAUNCHER_HELPER" "$EINK_STAGING_ROOT/aidoku/app/aidoku-launcher"
-    install -m 644 LICENSE "$EINK_STAGING_ROOT/aidoku/LICENSE"
-    install -m 644 THIRD_PARTY_NOTICES.md "$EINK_STAGING_ROOT/aidoku/THIRD_PARTY_NOTICES.md"
-    kindle_stage_notices third_party/kindle-dev-kit "$EINK_STAGING_ROOT/aidoku/licenses/kindle-dev-kit"
-    python3 third_party/kindle-dev-kit/tools/arm_elf_check.py \
-        --require-hard-float --require-static \
-        "$EINK_STAGING_ROOT/aidoku/app/aidoku-eink"
-    python3 third_party/kindle-dev-kit/tools/arm_elf_check.py \
-        --require-hard-float --require-static \
-        "$EINK_STAGING_ROOT/aidoku/app/aidoku-launcher"
-    printf '%s\n' "Staged zero-Slint ARMv7 native frontend: $EINK_STAGING_ROOT"
-    exit 0
-fi
-USE_SYMBOL_ORDERING=0
-if [ "$CARGO_PROFILE" = "release" ] && [ "${AIDOKU_SYMBOL_ORDERING:-1}" = "1" ]; then
-    USE_SYMBOL_ORDERING=1
-fi
+RODATA_BUCKETS_LD=$REPO_ROOT/third_party/kindle-dev-kit/linker/kindle-rodata-buckets.ld
 PATH="$(dirname "$ZIG_BIN"):$PATH" \
 KINDLE_WORK_DIR="$REPO_ROOT" \
 KINDLE_TARGET="$TARGET" \
@@ -98,10 +63,10 @@ KINDLE_APP_FEATURES="kindle" \
 KINDLE_CARGO_PROFILE="$CARGO_PROFILE" \
 CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
 KINDLE_CARGO_OFFLINE="${KINDLE_CARGO_OFFLINE:-1}" \
-KINDLE_SYMBOL_ORDERING="$USE_SYMBOL_ORDERING" \
-KINDLE_TRACE_SYMBOLS="$REPO_ROOT/packaging/kindle/startup-trace-symbols.txt" \
+KINDLE_SYMBOL_ORDERING="${AIDOKU_SYMBOL_ORDERING:-0}" \
 KINDLE_RODATA_SCRIPT="$RODATA_BUCKETS_LD" \
     sh "$REPO_ROOT/third_party/kindle-dev-kit/linker/build-ordered.sh" "$REPO_ROOT"
+
 NATIVE_QUERY_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-native-query
 sh "$SCRIPT_DIR/build-native-query.sh" "$NATIVE_QUERY_HELPER"
 STARTUP_PORTRAIT_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-startup-portrait
@@ -112,8 +77,9 @@ NATIVE_CATALOG_DIR=$CARGO_TARGET_DIR/native-catalog
 sh "$SCRIPT_DIR/build-native-catalog-entry.sh" "$NATIVE_CATALOG_DIR"
 
 kindle_prepare_stage_dir "$STAGING_ROOT" "$CARGO_PROFILE"
+rm -rf "$STAGING_ROOT/aidoku" "$STAGING_ROOT/extensions" "$STAGING_ROOT/documents"
 mkdir -p "$STAGING_ROOT/aidoku/app" "$STAGING_ROOT/aidoku/assets" \
-    "$STAGING_ROOT/aidoku/licenses/launcher" "$STAGING_ROOT/aidoku/licenses/backend" \
+    "$STAGING_ROOT/aidoku/licenses/launcher" \
     "$STAGING_ROOT/aidoku/licenses/kindle-dev-kit" \
     "$STAGING_ROOT/aidoku/licenses/image-triangle" \
     "$STAGING_ROOT/aidoku/licenses/libjpeg-turbo" \
@@ -139,9 +105,6 @@ install -m 644 LICENSE "$STAGING_ROOT/aidoku/LICENSE"
 install -m 644 THIRD_PARTY_NOTICES.md "$STAGING_ROOT/aidoku/THIRD_PARTY_NOTICES.md"
 install -m 644 packaging/kual/menu.json packaging/kual/config.xml "$STAGING_ROOT/extensions/aidoku/"
 install -m 755 packaging/kual/set-profile.sh "$STAGING_ROOT/extensions/aidoku/"
-for notice in LICENSE-MIT LICENSE-APACHE UPSTREAM_REVISION PATCHES.md; do
-    install -m 644 "third_party/kindle-dev-kit/crates/slint-backend-kindle/$notice" "$STAGING_ROOT/aidoku/licenses/backend/$notice"
-done
 kindle_stage_notices third_party/kindle-dev-kit "$STAGING_ROOT/aidoku/licenses/kindle-dev-kit"
 for notice in README.md LICENSE-MIT LICENSE-APACHE; do
     install -m 644 "third_party/kindle-dev-kit/vendor/image-triangle-reference-0.25.10/$notice" "$STAGING_ROOT/aidoku/licenses/image-triangle/$notice"
@@ -149,8 +112,7 @@ done
 for notice in LICENSE.md README.ijg; do
     install -m 644 "third_party/kindle-dev-kit/vendor/libjpeg-turbo-3.1.0/$notice" "$STAGING_ROOT/aidoku/licenses/libjpeg-turbo/$notice"
 done
-# Fonts, dictionary data, and icons are embedded in the ELF. Retain their full
-# license/provenance records without staging another copy of those payloads.
+# Fonts, dictionary data, and notices stay clean without duplicating heavy payloads.
 install -m 644 third_party/kindle-dev-kit/assets/pinyin/LICENSE-AOSP.txt assets/pinyin/README.md "$STAGING_ROOT/aidoku/licenses/pinyin/"
 install -m 644 src/sources/aidoku-rs.LICENSE src/sources/README.md "$STAGING_ROOT/aidoku/licenses/sources/"
 install -m 644 assets/icons/README.md "$STAGING_ROOT/aidoku/licenses/icons/README.md"

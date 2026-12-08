@@ -1,17 +1,11 @@
 #!/bin/sh
 # Canonical Linux verification entrypoint for Aidoku on test-env.
 # Runs formatting, Rust unit/contract tests, launcher tests, shell syntax checks,
-# and repository invariant tests. When invoked directly on CentOS test-env where
-# /opt/kindle-toolchain/ubuntu-run is present, delegates into the Ubuntu jail.
+# and repository invariant tests.
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd "$SCRIPT_DIR/.." && pwd)
-
-if [ -x /opt/kindle-toolchain/ubuntu-run ] && [ "${AIDOKU_IN_UBUNTU_JAIL:-0}" != "1" ]; then
-    exec /opt/kindle-toolchain/ubuntu-run "$REPO_ROOT" \
-        env AIDOKU_IN_UBUNTU_JAIL=1 sh /work/scripts/check-repo.sh "$@"
-fi
 
 if [ -f /opt/kindle-toolchain/env.sh ]; then
     # shellcheck disable=SC1091
@@ -34,9 +28,9 @@ if cargo fmt --version >/dev/null 2>&1; then
 fi
 cargo test --locked --lib
 cargo test --locked --test architecture_contracts
-cargo test --locked --lib --features kindle platform::
+cargo test --locked --lib --features kindle eink_ui::
 python3 third_party/kindle-dev-kit/tools/repo_lint.py
-python3 -m unittest -v scripts/tests/test_repo_invariants.py
+python3 -m unittest discover -s scripts/tests -v
 sh -n packaging/kindle/launch.sh
 sh -n packaging/kual/set-profile.sh
 sh -n packaging/tests/emulator-wrapper.sh

@@ -6,7 +6,7 @@ Replaces prose policy rules with executable checks covering:
 - Packaging & notice input completeness, release-fast guards, and Linux guards
 - Cargo release / release-fast profile invariants
 - Frozen UI/UX baseline manifest integrity
-- Slint e-ink design invariants (no animations, drop shadows, or non-zero radius)
+- Zero-Slint native `kindle-eink-ui` frontend invariants
 - SQLite Kindle FUSE safety (no WAL journal_mode in production Rust code)
 - Secret / credential / private Kindle DSN hygiene across tracked sources
 - Typed firmware emulator guest presets
@@ -164,20 +164,20 @@ class RepoInvariantsTest(unittest.TestCase):
             self.assertEqual(release.get("lto"), "fat")
             self.assertEqual(release.get("codegen-units"), 1)
             self.assertIs(release.get("strip"), True)
+            self.assertEqual(release.get("panic"), "abort")
 
             release_fast = cargo["profile"]["release-fast"]
             self.assertEqual(release_fast.get("inherits"), "release")
             self.assertEqual(release_fast.get("lto"), "thin")
             self.assertEqual(release_fast.get("codegen-units"), 1)
-            self.assertEqual(release_fast["package"]["aidoku-ui"].get("opt-level"), 0)
         else:
             self.assertRegex(cargo_text, r'(?ms)\[profile\.release\].*?opt-level\s*=\s*"z"')
             self.assertRegex(cargo_text, r'(?ms)\[profile\.release\].*?lto\s*=\s*"fat"')
             self.assertRegex(cargo_text, r'(?ms)\[profile\.release\].*?codegen-units\s*=\s*1')
             self.assertRegex(cargo_text, r'(?ms)\[profile\.release\].*?strip\s*=\s*true')
+            self.assertRegex(cargo_text, r'(?ms)\[profile\.release\].*?panic\s*=\s*"abort"')
             self.assertRegex(cargo_text, r'(?ms)\[profile\.release-fast\].*?inherits\s*=\s*"release"')
             self.assertRegex(cargo_text, r'(?ms)\[profile\.release-fast\].*?lto\s*=\s*"thin"')
-            self.assertRegex(cargo_text, r'(?ms)\[profile\.release-fast\.package\.aidoku-ui\].*?opt-level\s*=\s*0')
 
         for path in git_tracked_files("scripts", "packaging", "Cargo.toml", "build.rs"):
             if path == Path(__file__).resolve() or not path.is_file():
@@ -211,26 +211,35 @@ class RepoInvariantsTest(unittest.TestCase):
                 self.assertTrue(target.is_file(), f"Missing frozen baseline file: {target}")
                 self.assertGreater(target.stat().st_size, 0, f"Empty frozen baseline file: {target}")
 
-    def test_slint_eink_design_invariants(self) -> None:
-        slint_files = sorted(
-            p for p in (REPO_ROOT / "ui").glob("*.slint") if not p.name.startswith("._")
+    def test_zero_slint_native_eink_ui_invariants(self) -> None:
+        self.assertFalse(
+            (REPO_ROOT / "ui").exists(),
+            "Legacy Slint ui/ directory must not exist after zero-Slint cutover",
         )
-        self.assertGreater(len(slint_files), 0)
-        for path in slint_files:
-            body = path.read_text(encoding="utf-8")
-            self.assertIsNone(
-                re.search(r"^\s*animate\s+", body, re.MULTILINE),
-                f"E-ink UI must not define animations: {path.relative_to(REPO_ROOT)}",
-            )
+        cargo_text = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        self.assertIn("kindle-eink-ui", cargo_text)
+        for forbidden in ("slint", "aidoku-ui", "kindle-ui-harness", "resvg"):
             self.assertNotIn(
-                "drop-shadow-",
-                body,
-                f"E-ink UI must not use drop shadows: {path.relative_to(REPO_ROOT)}",
+                forbidden,
+                cargo_text.lower(),
+                f"Forbidden Slint/legacy dependency {forbidden!r} found in Cargo.toml",
             )
-
-        theme = (REPO_ROOT / "ui/theme.slint").read_text(encoding="utf-8")
-        self.assertIn("control-radius: 0px;", theme)
-        self.assertIn("popup-border: 2px;", theme)
+        lock_text = (REPO_ROOT / "Cargo.lock").read_text(encoding="utf-8")
+        self.assertNotIn(
+            "slint",
+            lock_text.lower(),
+            "Cargo.lock must contain zero Slint crates",
+        )
+        for rel in (
+            "src/eink_ui/mod.rs",
+            "src/eink_ui/state.rs",
+            "src/eink_ui/views.rs",
+            "src/eink_ui/fonts.rs",
+            "src/eink_ui/imaging_bridge.rs",
+            "src/eink_ui/bench.rs",
+            "src/eink_ui/tests.rs",
+        ):
+            self.assertTrue((REPO_ROOT / rel).is_file(), f"Missing native E-ink frontend file: {rel}")
 
     def test_no_sqlite_wal_mode_in_production_rust(self) -> None:
         wal_pattern = re.compile(
@@ -252,7 +261,7 @@ class RepoInvariantsTest(unittest.TestCase):
         private_key_re = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
         # Kindle 16-char DSN prefixes (e.g. G090..., G092..., B00..., B09...) in non-test code
         dsn_re = re.compile(r"\b(?:G09[0-9A-Z]|G8S[0-9A-Z]|B0[0-9A-Z]{2})[0-9A-Z]{12}\b")
-        for path in git_tracked_files("src", "ui", "scripts", "packaging", "tests"):
+        for path in git_tracked_files("src", "scripts", "packaging", "tests"):
             if path == Path(__file__).resolve() or not path.is_file():
                 continue
             if path.suffix not in (".rs", ".slint", ".py", ".sh", ".ps1", ".c", ".h", ".toml", ".json"):

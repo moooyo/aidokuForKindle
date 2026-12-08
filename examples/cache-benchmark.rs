@@ -1093,13 +1093,10 @@ fn main() -> Result<()> {
         "release"
     });
     result["build_features"] = json!(
-        [
-            ("desktop", cfg!(feature = "desktop")),
-            ("kindle", cfg!(feature = "kindle")),
-        ]
-        .into_iter()
-        .filter_map(|(name, enabled)| enabled.then_some(name))
-        .collect::<Vec<_>>()
+        [("kindle", cfg!(feature = "kindle"))]
+            .into_iter()
+            .filter_map(|(name, enabled)| enabled.then_some(name))
+            .collect::<Vec<_>>()
     );
     result["fixture_geometry"] = if matches!(arguments.scenario, Scenario::PopulatePublic) {
         json!([256, 256])

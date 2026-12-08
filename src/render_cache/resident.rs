@@ -660,8 +660,20 @@ mod tests {
         super::super::render(&f.cache, &other_page, &other, &opts(), false, 0, 1.0).unwrap();
         let blob = f.snapshot();
         assert_eq!(install(&f.data, blob.clone()), 1);
-        let warm = |path| {
+        let warm = |path: PathBuf| {
             super::super::warm_cached_local_cover(&f.cache, path, &opts(), &|| true).unwrap()
+        };
+        let warm_until_permit_free = |path: PathBuf| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                if warm(path.clone()) {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         };
         let (warmed, events) = crate::reader_timing::capture_test_events(|| warm(f.raw.clone()));
         assert!(!warmed);
@@ -673,13 +685,13 @@ mod tests {
                 .any(|e| e["name"] == "startup_cover_warm_skipped_resident")
         );
         assert_eq!(super::super::stats().resident_staged_entries, 1);
-        assert!(warm(other.clone()));
+        assert!(warm_until_permit_free(other.clone()));
         assert!(cover(&f.cache, &other, &opts()).memory_hit);
         assert!(cover(&f.cache, &f.raw, &opts()).memory_hit);
         super::super::clear_memory(&f.cache);
         assert_eq!(install(&f.data, blob), 1);
         clear();
-        assert!(warm(f.raw.clone()));
+        assert!(warm_until_permit_free(f.raw.clone()));
         assert_eq!(super::super::stats().resident_staged_entries, 0);
     }
 
