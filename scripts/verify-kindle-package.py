@@ -12,6 +12,7 @@ import os
 from pathlib import Path, PurePosixPath
 import platform
 import stat
+import struct
 import sys
 import zipfile
 
@@ -29,6 +30,64 @@ SOURCE_ALGORITHM = "sha256-of-canonical-sorted-relative-file-records-v1"
 
 def sha256(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+def _sfnt_table_checksum(data: bytes) -> int:
+    pad = (-len(data)) & 3
+    padded = data + (b"\x00" * pad)
+    total = 0
+    for (word,) in struct.iter_unpack(">I", padded):
+        total = (total + word) & 0xFFFFFFFF
+    return total
+
+
+def repack_otf_for_fast_startup(raw: bytes) -> bytes:
+    if len(raw) < 12 or raw[0:4] != b"OTTO":
+        raise ValueError("Expected OTTO CFF OpenType payload")
+    num_tables = struct.unpack_from(">H", raw, 4)[0]
+    tables: list[tuple[bytes, bytes]] = []
+    for index in range(num_tables):
+        rec = 12 + index * 16
+        tag = raw[rec:rec + 4]
+        if tag in (b"vhea", b"vmtx", b"VORG"):
+            continue
+        offset, length = struct.unpack_from(">II", raw, rec + 8)
+        tables.append((tag, raw[offset:offset + length]))
+    ranks = {
+        b"head": 0, b"hhea": 1, b"maxp": 2, b"OS/2": 3, b"name": 4, b"cmap": 5,
+        b"post": 6, b"GDEF": 7, b"GPOS": 8, b"GSUB": 9, b"hmtx": 10, b"CFF ": 255,
+    }
+    tables.sort(key=lambda item: (ranks.get(item[0], 50), item[0]))
+    kept = len(tables)
+    header_len = 12 + kept * 16
+    total_len = header_len + sum((len(data) + 3) & ~3 for _, data in tables)
+    out = bytearray(total_len)
+    highest_pow2_exp = kept.bit_length() - 1
+    search_range = (1 << highest_pow2_exp) * 16
+    range_shift = kept * 16 - search_range
+    out[0:4] = b"OTTO"
+    struct.pack_into(">HHHH", out, 4, kept, search_range, highest_pow2_exp, range_shift)
+    dir_entries: list[tuple[bytes, int, int, int]] = []
+    cursor = header_len
+    head_offset: int | None = None
+    for tag, data in tables:
+        out[cursor:cursor + len(data)] = data
+        if tag == b"head":
+            out[cursor + 8:cursor + 12] = b"\x00\x00\x00\x00"
+            head_offset = cursor
+        checksum = _sfnt_table_checksum(bytes(out[cursor:cursor + len(data)]))
+        dir_entries.append((tag, checksum, cursor, len(data)))
+        cursor += (len(data) + 3) & ~3
+    dir_entries.sort(key=lambda entry: entry[0])
+    for index, (tag, checksum, offset, length) in enumerate(dir_entries):
+        rec = 12 + index * 16
+        out[rec:rec + 4] = tag
+        struct.pack_into(">III", out, rec + 4, checksum, offset, length)
+    if head_offset is None:
+        raise ValueError("Missing head table in OTF payload")
+    adjustment = (0xB1B0AFBA - _sfnt_table_checksum(bytes(out))) & 0xFFFFFFFF
+    struct.pack_into(">I", out, head_offset + 8, adjustment)
+    return bytes(out)
 
 
 def source_manifest(root: Path) -> dict[str, object]:
@@ -266,14 +325,20 @@ def main() -> int:
             payload = (root / "assets/fonts" / font["file"]).read_bytes()
             unpacked = gzip.decompress(payload)
             unpacked_sha256 = sha256(unpacked)
+            embedded = (
+                repack_otf_for_fast_startup(unpacked)
+                if font["file"].endswith(".otf.gz")
+                else unpacked
+            )
+            embedded_sha256 = sha256(embedded)
             license_name = f"aidoku/licenses/fonts/{font['license_file']}"
             require(font["bytes"] == len(payload) and font["sha256"] == sha256(payload)
                     and font["uncompressed_bytes"] == len(unpacked) and font["uncompressed_sha256"] == unpacked_sha256
                     and license_name in expected_names and bool(member_bytes[license_name].strip()),
                     f"The embedded font record and complete license are current: {font['file']}")
-            require(unpacked in application, f"The build-expanded font is embedded unchanged in the native executable: {font['file']}")
+            require(embedded in application, f"The build-expanded font is embedded in the native executable: {font['file']}")
             font_results.append({"file": font["file"], "sha256": font["sha256"],
-                                 "embedded_format": "raw", "embedded_sha256": unpacked_sha256,
+                                 "embedded_format": "raw", "embedded_sha256": embedded_sha256,
                                  "license": font["license_file"]})
         report.update({"passed": True, "archive": str(arguments.archive.resolve()), "archive_bytes": len(package_bytes),
                        "archive_sha256": package_sha256, "manifest": str(arguments.manifest.resolve()),

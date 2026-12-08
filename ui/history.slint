@@ -48,7 +48,7 @@ component HistoryEntry inherits Rectangle {
             border-width: 1px; border-color: Theme.ink; clip: true;
             if root.entry.cover.width == 0: TitleText {
                 x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
-                text: root.entry.title; font-size: State.large-screen ? 13px : 12px; wrap: word-wrap; horizontal-alignment: center;
+                text: root.entry.title; font-size: State.large-screen ? 13px : 12px; font-weight: 700; wrap: word-wrap; horizontal-alignment: center;
             }
             Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; source: root.entry.cover; image-fit: cover; accessible-role: none; }
         }

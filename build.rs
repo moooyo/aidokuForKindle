@@ -225,6 +225,10 @@ fn prepare_bundled_fonts(output: &std::path::Path) {
             .read_to_end(&mut bytes)
             .expect("Expand a bundled font at build time");
         assert!(bytes.len() <= 64 * 1024 * 1024, "Bundled font is too large");
+        if name.ends_with(".otf") {
+            bytes = kindle_fonts::otf::repack_otf_for_fast_startup(&bytes)
+                .unwrap_or_else(|err| panic!("Repack {name} for fast startup: {err}"));
+        }
         if *name == "NotoSansSC-Regular.otf" {
             full_sans_ranges = kindle_fonts::otf::extract_otf_cmap_ranges(&bytes)
                 .expect("Extract NotoSansSC-Regular cmap ranges");

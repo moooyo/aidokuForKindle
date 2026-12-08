@@ -183,7 +183,7 @@ export component SettingsBody inherits Rectangle {
                     if index == 0 && State.current-book.cover.width == 0: TitleText {
                         x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
                         text: State.current-book.title != "" ? State.current-book.title : Strings.sleep-neutral;
-                        font-size: Theme.caption; horizontal-alignment: center; wrap: word-wrap;
+                        font-size: Theme.caption; font-weight: 700; horizontal-alignment: center; wrap: word-wrap;
                     }
                     if index != 0: Caption {
                         x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;

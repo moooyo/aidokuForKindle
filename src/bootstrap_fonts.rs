@@ -680,8 +680,10 @@ mod tests {
 
     #[test]
     fn expanded_fonts_match_the_existing_published_payloads() {
+        use flate2::read::GzDecoder;
         use sha2::{Digest, Sha256};
         use std::collections::BTreeSet;
+        use std::io::Read;
 
         let manifest: serde_json::Value =
             serde_json::from_str(include_str!("../assets/fonts/manifest.json")).unwrap();
@@ -690,9 +692,31 @@ mod tests {
             .unwrap()
             .iter()
             .map(|font| {
-                (
-                    font["uncompressed_sha256"].as_str().unwrap().to_owned(),
+                let file = font["file"].as_str().unwrap();
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("assets/fonts")
+                    .join(file);
+                let compressed = std::fs::File::open(&path).unwrap();
+                let mut raw = Vec::new();
+                GzDecoder::new(compressed).read_to_end(&mut raw).unwrap();
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(&raw)),
+                    font["uncompressed_sha256"].as_str().unwrap(),
+                    "manifest uncompressed_sha256 mismatch for {file}"
+                );
+                assert_eq!(
+                    raw.len() as u64,
                     font["uncompressed_bytes"].as_u64().unwrap(),
+                    "manifest uncompressed_bytes mismatch for {file}"
+                );
+                let embedded = if file.ends_with(".otf.gz") {
+                    kindle_fonts::otf::repack_otf_for_fast_startup(&raw).unwrap()
+                } else {
+                    raw
+                };
+                (
+                    format!("{:x}", Sha256::digest(&embedded)),
+                    embedded.len() as u64,
                 )
             })
             .collect::<BTreeSet<_>>();

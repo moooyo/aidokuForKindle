@@ -46,7 +46,82 @@ pub struct Store {
     connection: Connection,
 }
 
+struct SavepointGuard<'a> {
+    connection: &'a Connection,
+    committed: bool,
+}
+
+impl<'a> SavepointGuard<'a> {
+    fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
+        connection.execute_batch("SAVEPOINT store_nested;")?;
+        Ok(Self {
+            connection,
+            committed: false,
+        })
+    }
+
+    fn commit(mut self) -> rusqlite::Result<()> {
+        self.committed = true;
+        self.connection.execute_batch("RELEASE SAVEPOINT store_nested;")
+    }
+}
+
+impl Drop for SavepointGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = self
+                .connection
+                .execute_batch("ROLLBACK TO SAVEPOINT store_nested; RELEASE SAVEPOINT store_nested;");
+        }
+    }
+}
+
+enum WriteTx<'a> {
+    Transaction(Transaction<'a>),
+    Savepoint(SavepointGuard<'a>),
+}
+
+impl std::ops::Deref for WriteTx<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Transaction(transaction) => transaction,
+            Self::Savepoint(savepoint) => savepoint.connection,
+        }
+    }
+}
+
+impl WriteTx<'_> {
+    fn commit(self) -> rusqlite::Result<()> {
+        match self {
+            Self::Transaction(transaction) => transaction.commit(),
+            Self::Savepoint(savepoint) => savepoint.commit(),
+        }
+    }
+}
+
 impl Store {
+    fn begin_immediate(&self) -> rusqlite::Result<WriteTx<'_>> {
+        if self.connection.is_autocommit() {
+            Ok(WriteTx::Transaction(Transaction::new_unchecked(
+                &self.connection,
+                TransactionBehavior::Immediate,
+            )?))
+        } else {
+            Ok(WriteTx::Savepoint(SavepointGuard::new(&self.connection)?))
+        }
+    }
+
+    /// Run a batch of store writes inside a single `BEGIN IMMEDIATE` transaction
+    /// so SQLite performs one rollback-journal commit instead of one per call.
+    pub fn with_write_transaction<T>(&self, action: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        let transaction = self.begin_immediate()?;
+        let output = action(self)?;
+        transaction.commit()?;
+        Ok(output)
+    }
+
     #[cfg(test)]
     pub(crate) fn test_connection(&self) -> &rusqlite::Connection {
         &self.connection
@@ -314,8 +389,7 @@ impl Store {
             !book.id.is_empty() && !book.source_id.is_empty() && !book.remote_id.is_empty(),
             "Book identity is missing"
         );
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let transaction = self.begin_immediate()?;
         let mut book = book.clone();
         if let Some(previous) = self.book(&book.id)? {
             ensure!(
@@ -447,8 +521,7 @@ impl Store {
     }
 
     pub fn save_chapters(&self, book_id: &str, chapters: &[Chapter]) -> Result<()> {
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let transaction = self.begin_immediate()?;
         let mut book = self.book(book_id)?.context("Book does not exist")?;
         for chapter in chapters {
             ensure!(
@@ -535,8 +608,7 @@ impl Store {
 
     pub fn save_pages(&self, chapter_id: &str, pages: &[Page]) -> Result<()> {
         ensure!(pages.len() <= 20_000, "Chapter contains too many pages");
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let transaction = self.begin_immediate()?;
         let mut chapter: Chapter = query_document(
             &transaction,
             "SELECT document FROM chapters WHERE id = ?1",
@@ -641,8 +713,7 @@ impl Store {
             progress.total > 0 && progress.page > 0 && progress.page <= progress.total,
             "Reading progress uses one-based page numbers within the chapter"
         );
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let transaction = self.begin_immediate()?;
         let mut chapter = self
             .chapter(&progress.chapter_id)?
             .context("Chapter does not exist")?;
@@ -701,8 +772,7 @@ impl Store {
     }
 
     pub fn toggle_bookmark(&self, bookmark: &Bookmark) -> Result<bool> {
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let transaction = self.begin_immediate()?;
         let chapter = self
             .chapter(&bookmark.chapter_id)?
             .context("Chapter does not exist")?;
@@ -901,8 +971,7 @@ impl Store {
             job.completed <= job.total,
             "Downloaded page count exceeds the chapter total"
         );
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let transaction = self.begin_immediate()?;
         let mut chapter = self
             .chapter(&job.chapter_id)?
             .context("Chapter does not exist")?;
@@ -1621,7 +1690,7 @@ fn write_download(connection: &Connection, job: &DownloadJob) -> Result<()> {
     Ok(())
 }
 
-fn refresh_book_unread(transaction: &Transaction<'_>, book: &mut Book) -> Result<()> {
+fn refresh_book_unread(transaction: &Connection, book: &mut Book) -> Result<()> {
     let chapters: Vec<Chapter> = query_documents(
         transaction,
         "SELECT document FROM chapters WHERE book_id = ?1",

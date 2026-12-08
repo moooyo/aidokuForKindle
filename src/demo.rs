@@ -493,78 +493,86 @@ pub fn seed_for_screen(store: &Store, data_dir: &Path, initial_screen: &str) -> 
 }
 
 fn seed_scenario(store: &Store, data_dir: &Path, library_scenario: bool) -> Result<()> {
-    let artwork = prepare_assets(data_dir)?;
     let marker = data_dir.join(SEED_MARKER);
-    if marker.is_file() {
+    let already_seeded = marker.is_file() && store.has_any_sources()?;
+    if already_seeded && artwork_directory(data_dir)?.is_dir() {
         return Ok(());
     }
-    let data = fixture();
-    let mut books = Vec::with_capacity(data.books.len());
-    for (index, row) in data.books.iter().enumerate() {
-        let book = book_from_row(row, row.id.clone(), &artwork, true, index);
-        store.upsert_book(&book)?;
-        books.push(book);
+    let artwork = prepare_assets(data_dir)?;
+    if already_seeded {
+        return Ok(());
     }
-    for source in sources() {
-        store.save_source(&source)?;
-    }
-    for (index, book) in books.iter().enumerate() {
-        if index == 0 {
-            seed_primary_chapters(store, book, &artwork)?;
-        } else {
-            seed_sample_chapter(
-                store,
-                book,
-                &artwork,
-                data.history.iter().find(|entry| entry.book_index == index),
-            )?;
+    store.with_write_transaction(|store| {
+        let data = fixture();
+        let mut books = Vec::with_capacity(data.books.len());
+        for (index, row) in data.books.iter().enumerate() {
+            let book = book_from_row(row, row.id.clone(), &artwork, true, index);
+            store.upsert_book(&book)?;
+            books.push(book);
         }
-    }
-    for update in &data.updates {
-        let book = books
-            .get(update.book_index)
-            .context("A demo update references a missing book")?;
-        let mut chapter = make_chapter(book, update.chapter_number, update.title.clone(), 1, false);
-        chapter.date = update.date.clone();
-        store.save_chapters(&book.id, std::slice::from_ref(&chapter))?;
-        store.save_pages(&chapter.id, &pages(&artwork, 1))?;
-    }
-    let reading = &data.continue_reading;
-    let current_book = books
-        .get(reading.book_index)
-        .context("The demo continuation references a missing book")?;
-    let current_chapter = chapter_id(current_book, reading.chapter_number);
-    store.save_progress(&Progress {
-        book_id: current_book.id.clone(),
-        chapter_id: current_chapter.clone(),
-        page: reading.page,
-        total: reading.page_count,
-        updated_at: fixture_timestamp(),
-        completed: false,
-    })?;
-    for entry in &data.history {
-        let book = books
-            .get(entry.book_index)
-            .context("The demo history references a missing book")?;
+        for source in sources() {
+            store.save_source(&source)?;
+        }
+        for (index, book) in books.iter().enumerate() {
+            if index == 0 {
+                seed_primary_chapters(store, book, &artwork)?;
+            } else {
+                seed_sample_chapter(
+                    store,
+                    book,
+                    &artwork,
+                    data.history.iter().find(|entry| entry.book_index == index),
+                )?;
+            }
+        }
+        for update in &data.updates {
+            let book = books
+                .get(update.book_index)
+                .context("A demo update references a missing book")?;
+            let mut chapter =
+                make_chapter(book, update.chapter_number, update.title.clone(), 1, false);
+            chapter.date = update.date.clone();
+            store.save_chapters(&book.id, std::slice::from_ref(&chapter))?;
+            store.save_pages(&chapter.id, &pages(&artwork, 1))?;
+        }
+        let reading = &data.continue_reading;
+        let current_book = books
+            .get(reading.book_index)
+            .context("The demo continuation references a missing book")?;
+        let current_chapter = chapter_id(current_book, reading.chapter_number);
         store.save_progress(&Progress {
-            book_id: book.id.clone(),
-            chapter_id: chapter_id(book, entry.chapter_number),
-            page: entry.page,
-            total: entry.page_count,
-            updated_at: DateTime::parse_from_rfc3339(&entry.read_at)
-                .context("Parse a demo history timestamp")?
-                .timestamp(),
-            completed: entry.completed,
+            book_id: current_book.id.clone(),
+            chapter_id: current_chapter.clone(),
+            page: reading.page,
+            total: reading.page_count,
+            updated_at: fixture_timestamp(),
+            completed: false,
         })?;
-    }
-    if library_scenario {
-        seed_library_progress_and_downloads(store, &books)?;
-    }
-    store.toggle_bookmark(&Bookmark {
-        book_id: current_book.id.clone(),
-        chapter_id: current_chapter,
-        page: reading.page,
-        created_at: fixture_timestamp(),
+        for entry in &data.history {
+            let book = books
+                .get(entry.book_index)
+                .context("The demo history references a missing book")?;
+            store.save_progress(&Progress {
+                book_id: book.id.clone(),
+                chapter_id: chapter_id(book, entry.chapter_number),
+                page: entry.page,
+                total: entry.page_count,
+                updated_at: DateTime::parse_from_rfc3339(&entry.read_at)
+                    .context("Parse a demo history timestamp")?
+                    .timestamp(),
+                completed: entry.completed,
+            })?;
+        }
+        if library_scenario {
+            seed_library_progress_and_downloads(store, &books)?;
+        }
+        store.toggle_bookmark(&Bookmark {
+            book_id: current_book.id.clone(),
+            chapter_id: current_chapter,
+            page: reading.page,
+            created_at: fixture_timestamp(),
+        })?;
+        Ok(())
     })?;
     let marker_document: &[u8] = if library_scenario {
         b"Aidoku demo fixture version 1\nScenario: library\n"

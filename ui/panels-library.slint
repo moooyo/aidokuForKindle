@@ -105,7 +105,7 @@ export component DownloadQueuePanel inherits Rectangle {
             x: 0px; y: (parent.height - self.height) / 2;
             width: State.large-screen ? 54px : 44px; height: State.large-screen ? 76px : 62px;
             border-width: 1px; border-color: Theme.ink; clip: true;
-            if item.cover.width == 0: TitleText { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; text: item.title; font-size: State.large-screen ? 10px : 9px; wrap: word-wrap; horizontal-alignment: center; }
+            if item.cover.width == 0: TitleText { x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px; text: item.title; font-size: State.large-screen ? 10px : 9px; font-weight: 700; wrap: word-wrap; horizontal-alignment: center; }
             Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; source: item.cover; image-fit: cover; accessible-role: none; }
         }
         Rectangle {
