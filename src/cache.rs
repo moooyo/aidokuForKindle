@@ -14,6 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use kindle_hw::sqlite_pragma::{JournalMode, SqliteOpenPolicy, SynchronousMode};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1393,14 +1394,11 @@ fn initialize_cache_state(
     database.busy_timeout(Duration::from_secs(5))?;
     let journal_mode: String =
         database.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-    if !journal_mode.eq_ignore_ascii_case("delete") {
-        database.pragma_update(None, "journal_mode", "DELETE")?;
-    }
-    database.execute_batch(
-        "PRAGMA synchronous=FULL;
-         PRAGMA foreign_keys=ON;
-         PRAGMA mmap_size=0;",
-    )?;
+    let policy = SqliteOpenPolicy::for_filesystem(true)
+        .with_journal_mode(JournalMode::Delete)
+        .with_synchronous(SynchronousMode::Full)
+        .with_mmap_size(0);
+    database.execute_batch(&policy.pragma_batch_sql_for_current_journal_mode(Some(&journal_mode)))?;
     let cache_schema_ready: bool = database.query_row(
         "SELECT
             (SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('artifacts','aliases','pins')) = 3

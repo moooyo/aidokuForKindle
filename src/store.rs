@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use kindle_hw::sqlite_pragma::{JournalMode, SqliteOpenPolicy, SynchronousMode};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -150,17 +151,12 @@ impl Store {
         // The Kindle userstore is fuse.fsp. Avoid WAL's shared-memory index
         // and the WAL-reset race in the bundled SQLite 3.50.2. Short rollback
         // transactions also keep the UI and download connections compatible.
-        connection.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             PRAGMA recursive_triggers = ON;
-             PRAGMA mmap_size = 0;
-             PRAGMA synchronous = FULL;",
-        )?;
-        let journal_mode: String =
+        let current_journal_mode: String =
             connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-        if !journal_mode.eq_ignore_ascii_case("delete") {
-            connection.pragma_update(None, "journal_mode", "DELETE")?;
-        }
+        connection.execute_batch(
+            &store_sqlite_policy()
+                .pragma_batch_sql_for_current_journal_mode(Some(&current_journal_mode)),
+        )?;
         crate::reader_timing::mark("store_pragmas_done");
         if !schema_already_initialized(&connection)? {
             connection.execute_batch(
@@ -312,16 +308,15 @@ impl Store {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("Open initialized application database")?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.pragma_update(None, "recursive_triggers", "ON")?;
-        connection.pragma_update(None, "mmap_size", 0)?;
-        connection.pragma_update(None, "synchronous", "FULL")?;
         let journal: String =
             connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         ensure!(
             journal == "delete",
             "The background database requires an initialized DELETE journal"
         );
+        connection.execute_batch(
+            &store_sqlite_policy().pragma_batch_sql_for_current_journal_mode(Some(&journal)),
+        )?;
         let ready: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='book_ui_metadata')
              AND EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chapter_page_stats')
@@ -1503,6 +1498,14 @@ impl Store {
         }
         Ok(())
     }
+}
+
+const fn store_sqlite_policy() -> SqliteOpenPolicy {
+    SqliteOpenPolicy::for_filesystem(true)
+        .with_journal_mode(JournalMode::Delete)
+        .with_synchronous(SynchronousMode::Full)
+        .with_mmap_size(0)
+        .with_recursive_triggers(true)
 }
 
 /// Read-only check verifying that an already-initialized database already has
