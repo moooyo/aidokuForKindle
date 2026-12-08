@@ -307,6 +307,11 @@ fn run_kindle_interactive(
         Ok(true)
     });
 
+    // Decode any uncached visible cover PNGs right after Frame #1 paints so
+    // first-screen startup never blocks on synchronous image decompression.
+    core.timers_mut()
+        .schedule_after(2, Duration::from_millis(16), Action::WarmVisibleCovers);
+
     if let Some(ms) = exit_after_ms {
         core.timers_mut()
             .schedule_after(EXIT_TIMER_ID, Duration::from_millis(ms), Action::Quit);

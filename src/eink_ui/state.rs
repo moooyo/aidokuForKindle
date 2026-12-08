@@ -221,6 +221,7 @@ pub enum Action {
     DismissToast,
 
     // Lifecycle
+    WarmVisibleCovers,
     EnterSleepCover,
     ExitSleepCover,
     Quit,
@@ -339,6 +340,7 @@ impl AidokuEinkApp {
             .with_policy(AdmissionPolicy::search_query(128, 64));
         search_input.set_focused(false);
 
+        let cover_thumb_dir = effective_dir.join("cover-thumbs");
         let mut app = Self {
             data_dir: effective_dir,
             device: config.device,
@@ -382,11 +384,11 @@ impl AidokuEinkApp {
             downloads: Vec::new(),
             downloads_page: 0,
             settings_sub_panel: None,
-            images: MangaImageCache::new(),
+            images: MangaImageCache::new().with_cover_thumb_dir(cover_thumb_dir),
             toast_message: None,
         };
 
-        app.reload_library();
+        app.reload_library_cached_only();
         app.navigate_initial(config.initial_screen);
         Ok(app)
     }
@@ -426,7 +428,6 @@ impl AidokuEinkApp {
         match target {
             Screen::Library => {
                 self.screen = Screen::Library;
-                self.warm_visible_library_covers();
             }
             Screen::Browse => {
                 self.screen = Screen::Browse;
@@ -473,7 +474,7 @@ impl AidokuEinkApp {
         }
     }
 
-    pub fn reload_library(&mut self) {
+    fn reload_library_metadata(&mut self) {
         let all = self.store.books().unwrap_or_default();
         self.library_books = all.into_iter().filter(|b| b.in_library).collect();
 
@@ -488,6 +489,17 @@ impl AidokuEinkApp {
         if self.selected_category_idx >= self.categories.len() {
             self.selected_category_idx = 0;
         }
+    }
+
+    /// Startup Frame #1 path: reload library metadata and attach only cached
+    /// `.g8` disk thumbnails without running synchronous PNG decoding.
+    pub fn reload_library_cached_only(&mut self) {
+        self.reload_library_metadata();
+        self.warm_visible_library_covers_impl(false);
+    }
+
+    pub fn reload_library(&mut self) {
+        self.reload_library_metadata();
         self.warm_visible_library_covers();
     }
 
@@ -538,7 +550,12 @@ impl AidokuEinkApp {
         self.library_grid_cols() * 2
     }
 
-    pub fn warm_visible_library_covers(&mut self) {
+    pub fn warm_visible_library_covers(&mut self) -> usize {
+        self.warm_visible_library_covers_impl(true)
+    }
+
+    fn warm_visible_library_covers_impl(&mut self, decode_missing: bool) -> usize {
+        let before = self.images.cover_cache_len();
         let page_size = self.library_page_size();
         let start = self.library_page * page_size;
         let visible_books: Vec<Book> = self
@@ -554,36 +571,55 @@ impl AidokuEinkApp {
             (320, 420)
         };
         for book in &visible_books {
-            self.load_cover_for_book(book, tw, th);
+            self.load_cover_for_book_impl(book, tw, th, decode_missing);
         }
+        self.images.cover_cache_len().saturating_sub(before)
     }
 
-    pub fn load_cover_for_book(&mut self, book: &Book, target_w: u32, target_h: u32) -> Option<GrayImageRef> {
+    pub fn load_cover_for_book(
+        &mut self,
+        book: &Book,
+        target_w: u32,
+        target_h: u32,
+    ) -> Option<GrayImageRef> {
+        self.load_cover_for_book_impl(book, target_w, target_h, true)
+    }
+
+    fn load_cover_for_book_impl(
+        &mut self,
+        book: &Book,
+        target_w: u32,
+        target_h: u32,
+        decode_missing: bool,
+    ) -> Option<GrayImageRef> {
         if let Some(cached) = self.images.get_cached_cover(&book.id) {
             return Some(cached);
         }
+        let load_from_path = |images: &mut MangaImageCache, id: &str, p: &Path| {
+            if decode_missing {
+                images.get_or_load_cover(id, p, target_w, target_h)
+            } else {
+                images.get_or_load_cached_cover_only(id, p, target_w, target_h)
+            }
+        };
         if self.demo
             && let Some(demo_path) =
                 demo::library_cover(&self.data_dir, book, self.device.is_scribe())
             && demo_path.is_file()
-            && let Some(img) = self
-                .images
-                .get_or_load_cover(&book.id, &demo_path, target_w, target_h)
+            && let Some(img) = load_from_path(&mut self.images, &book.id, &demo_path)
         {
             return Some(img);
         }
         if !book.cover.is_empty() {
             let p = Path::new(&book.cover);
             if p.is_file()
-                && let Some(img) = self.images.get_or_load_cover(&book.id, p, target_w, target_h)
+                && let Some(img) = load_from_path(&mut self.images, &book.id, p)
             {
                 return Some(img);
             }
             let rel = self.data_dir.join(&book.cover);
             if rel.is_file()
-                && let Some(img) = self
-                    .images
-                    .get_or_load_cover(&book.id, &rel, target_w, target_h)
+                && let Some(img) = load_from_path(&mut self.images, &book.id, &rel)
             {
                 return Some(img);
             }
@@ -1587,6 +1623,11 @@ impl EinkApp for AidokuEinkApp {
             Action::DismissToast => {
                 self.toast_message = None;
                 ctx.request_refresh(RefreshIntent::UiNormal);
+            }
+            Action::WarmVisibleCovers => {
+                if self.warm_visible_library_covers() > 0 {
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                }
             }
             Action::EnterSleepCover => {
                 self.sleep_cover_active = true;
