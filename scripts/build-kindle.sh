@@ -54,12 +54,22 @@ kindle_require_cmd python3 'Python 3 is required'
 ZIG_BIN=$(kindle_find_zig)
 export CARGO_TARGET_DIR CARGO_BUILD_JOBS
 cd "$REPO_ROOT"
-TEXT_ORDER_SCRIPT=$CARGO_TARGET_DIR/kindle-text-order.ld
-python3 "$REPO_ROOT/third_party/kindle-dev-kit/linker/generate_linker_script.py" \
-    --profile "$SCRIPT_DIR/kindle-linker-profile.json" \
-    --output "$TEXT_ORDER_SCRIPT"
-RUSTFLAGS=$(kindle_rustflags_neon "-C link-arg=-Wl,-T,$TEXT_ORDER_SCRIPT") \
-    cargo zigbuild --locked --profile "$CARGO_PROFILE" --no-default-features --features kindle --target "$TARGET"
+RODATA_BUCKETS_LD=$REPO_ROOT/third_party/kindle-dev-kit/linker/kindle-rodata-buckets.ld
+USE_SYMBOL_ORDERING=0
+if [ "$CARGO_PROFILE" = "release" ] && [ "${AIDOKU_SYMBOL_ORDERING:-1}" = "1" ]; then
+    USE_SYMBOL_ORDERING=1
+fi
+PATH="$(dirname "$ZIG_BIN"):$PATH" \
+KINDLE_WORK_DIR="$REPO_ROOT" \
+KINDLE_TARGET="$TARGET" \
+KINDLE_APP_FEATURES="kindle" \
+KINDLE_CARGO_PROFILE="$CARGO_PROFILE" \
+CARGO_TARGET_DIR="$CARGO_TARGET_DIR" \
+KINDLE_CARGO_OFFLINE="${KINDLE_CARGO_OFFLINE:-1}" \
+KINDLE_SYMBOL_ORDERING="$USE_SYMBOL_ORDERING" \
+KINDLE_TRACE_SYMBOLS="$REPO_ROOT/packaging/kindle/startup-trace-symbols.txt" \
+KINDLE_RODATA_SCRIPT="$RODATA_BUCKETS_LD" \
+    sh "$REPO_ROOT/third_party/kindle-dev-kit/linker/build-ordered.sh" "$REPO_ROOT"
 NATIVE_QUERY_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-native-query
 sh "$SCRIPT_DIR/build-native-query.sh" "$NATIVE_QUERY_HELPER"
 STARTUP_PORTRAIT_HELPER=$CARGO_TARGET_DIR/native-query/aidoku-startup-portrait
