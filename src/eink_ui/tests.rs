@@ -561,3 +561,50 @@ fn shared_fonts_local_cbz_import_and_perf_bench_report() {
         assert!(written.contains("\"page_turn_median_ms\""));
     }
 }
+
+#[test]
+fn fast_first_screen_library_non_flashing_split_waveform_on_ksc_and_kpw6() {
+    for profile in DUAL_DEVICES {
+        let (_dir, rt) = create_demo_runtime(profile, Rotation::Deg0, false, Screen::Library);
+        let (pw, ph) = rt.backend().geometry().canvas_size();
+        let mut core = EventLoopCore::new(rt)
+            .expect("create EventLoopCore")
+            .with_initial_refresh_intent(RefreshIntent::FastFirstScreen { fast_text: true });
+
+        let plan = core
+            .render_initial_frame()
+            .expect("render fast first screen");
+        assert!(!plan.is_empty(), "{profile:?}: first screen must not be empty");
+        assert!(
+            !plan.flashing,
+            "{profile:?}: FastFirstScreen must be non-flashing"
+        );
+        assert_eq!(
+            plan.dirty_area(),
+            u64::from(pw) * u64::from(ph),
+            "{profile:?}: FastFirstScreen must cover 100% of the physical panel"
+        );
+        for region in plan.active_regions() {
+            assert!(
+                !region.flashing,
+                "{profile:?}: FastFirstScreen region must not flash: {region:?}"
+            );
+            assert!(
+                matches!(region.waveform, RefreshWaveform::Du | RefreshWaveform::Gl16),
+                "{profile:?}: FastFirstScreen must use DU/GL16, got {:?}",
+                region.waveform
+            );
+            if region.class == SurfaceClass::PhotoRaw {
+                assert_eq!(
+                    region.waveform,
+                    RefreshWaveform::Gl16,
+                    "{profile:?}: PhotoRaw band must stay on GL16"
+                );
+                assert_eq!(region.rect.x % 4, 0);
+                assert_eq!(region.rect.y % 4, 0);
+                assert_eq!(region.rect.width % 4, 0);
+                assert_eq!(region.rect.height % 4, 0);
+            }
+        }
+    }
+}

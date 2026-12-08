@@ -105,7 +105,7 @@ fn run_perf_bench_on_backend_with_info<B: DisplayBackend>(
         .with_refresh_policy(policy);
 
     // 1. Measure real first-screen render + present + EPDC settle.
-    let _first_plan = runtime.render_frame(RefreshIntent::Auto)?;
+    let _first_plan = runtime.render_frame(RefreshIntent::FastFirstScreen { fast_text: true })?;
     runtime.backend_mut().wait_for_complete()?;
     let first_screen_us = process_start.elapsed().as_micros() as u64;
 

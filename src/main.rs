@@ -296,16 +296,18 @@ fn run_kindle_interactive(
         .with_fonts(fonts)
         .with_refresh_policy(policy);
 
-    let mut core = EventLoopCore::new(runtime)?.with_sleep_cover_hook(|rt, allow_cover| {
-        if !allow_cover {
-            return Ok(false);
-        }
-        let _ = rt.dispatch(Action::EnterSleepCover)?;
-        // Reset flag right after submitting the sleep cover so WakeReq's
-        // `force_full_repaint()` immediately restores the active screen.
-        rt.app_mut().sleep_cover_active = false;
-        Ok(true)
-    });
+    let mut core = EventLoopCore::new(runtime)?
+        .with_initial_refresh_intent(RefreshIntent::FastFirstScreen { fast_text: true })
+        .with_sleep_cover_hook(|rt, allow_cover| {
+            if !allow_cover {
+                return Ok(false);
+            }
+            let _ = rt.dispatch(Action::EnterSleepCover)?;
+            // Reset flag right after submitting the sleep cover so WakeReq's
+            // `force_full_repaint()` immediately restores the active screen.
+            rt.app_mut().sleep_cover_active = false;
+            Ok(true)
+        });
 
     // Decode any uncached visible cover PNGs right after Frame #1 paints so
     // first-screen startup never blocks on synchronous image decompression.
