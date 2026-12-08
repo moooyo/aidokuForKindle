@@ -20,7 +20,7 @@ use kindle_hw::refresh_policy::{RefreshPolicyConfig, RefreshPreset};
 use serde::Serialize;
 
 use super::EinkAppConfig;
-use super::fonts::load_shared_fonts;
+use super::fonts::{FontLoadInfo, load_shared_fonts};
 use super::state::{Action, AidokuEinkApp, Screen};
 
 /// Single measured manga page-turn sample.
@@ -58,8 +58,28 @@ pub struct PerfBenchReport {
 pub fn run_perf_bench_on_backend<B: DisplayBackend>(
     backend_name: &str,
     backend: B,
+    config: EinkAppConfig,
+    fonts: FontRegistry,
+    process_start: Instant,
+    output_path: &Path,
+) -> Result<PerfBenchReport> {
+    run_perf_bench_on_backend_with_info(
+        backend_name,
+        backend,
+        config,
+        fonts,
+        None,
+        process_start,
+        output_path,
+    )
+}
+
+fn run_perf_bench_on_backend_with_info<B: DisplayBackend>(
+    backend_name: &str,
+    backend: B,
     mut config: EinkAppConfig,
     fonts: FontRegistry,
+    font_info: Option<FontLoadInfo>,
     process_start: Instant,
     output_path: &Path,
 ) -> Result<PerfBenchReport> {
@@ -70,6 +90,9 @@ pub fn run_perf_bench_on_backend<B: DisplayBackend>(
     // Ensure Library is the first screen measured for first-screen timing.
     config.initial_screen = Screen::Library;
     let mut app = AidokuEinkApp::open(config, geom)?;
+    if let Some(info) = font_info {
+        app.set_font_info(info);
+    }
     // Configure non-flashing policy for the 6 measured page turns so no full
     // flash interferes with the 6-turn sample window.
     let mut policy = RefreshPolicyConfig::manga_default();
@@ -85,6 +108,28 @@ pub fn run_perf_bench_on_backend<B: DisplayBackend>(
     let _first_plan = runtime.render_frame(RefreshIntent::Auto)?;
     runtime.backend_mut().wait_for_complete()?;
     let first_screen_us = process_start.elapsed().as_micros() as u64;
+
+    if let Some(fp) = runtime
+        .app()
+        .font_info
+        .as_ref()
+        .map(|i| i.font_fingerprint)
+        .filter(|&fp| fp != 0)
+        && runtime.fonts().atlas().misses() > 0
+    {
+        let root_dir = if runtime.app().demo {
+            runtime
+                .app()
+                .data_dir
+                .parent()
+                .unwrap_or(&runtime.app().data_dir)
+        } else {
+            &runtime.app().data_dir
+        };
+        let _ = runtime
+            .fonts()
+            .save_warm_cache(&root_dir.join("eink-glyph-cache.bin"), fp, 256);
+    }
 
     // 2. Open manga reader on the primary/first book and prewarm 6 pages into
     // pre-encoded native `FrameRenderSpec` buffers (simulating steady-state
@@ -207,7 +252,8 @@ pub fn run_headless_perf_bench(
     output_path: &Path,
 ) -> Result<PerfBenchReport> {
     let backend = HeadlessBackend::new_for_profile(config.device, Rotation::Deg0, false);
-    let (fonts, _info) = load_shared_fonts(&config.data_dir);
+    let (fonts, info) = load_shared_fonts(&config.data_dir);
+    let _ = info;
     run_perf_bench_on_backend("headless", backend, config, fonts, process_start, output_path)
 }
 
@@ -226,12 +272,13 @@ pub fn run_kindle_perf_bench(
     if let Some(detected) = DeviceProfile::from_native_framebuffer(obs.xres, obs.yres) {
         config.device = detected;
     }
-    let (fonts, _info) = load_shared_fonts(&config.data_dir);
-    run_perf_bench_on_backend(
+    let (fonts, info) = load_shared_fonts(&config.data_dir);
+    run_perf_bench_on_backend_with_info(
         "kindle-fb",
         backend,
         config,
         fonts,
+        Some(info),
         process_start,
         output_path,
     )

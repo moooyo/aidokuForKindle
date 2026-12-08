@@ -320,5 +320,28 @@ fn run_kindle_interactive(
     let mut touch = EvdevTouchReader::discover(obs.xres, obs.yres)?;
     let supervisor = SupervisorSockEndpoint::from_env()?;
     run_kindle_event_loop(&mut core, touch.as_mut(), supervisor.as_ref())?;
+    if let Some(fp) = core
+        .runtime()
+        .app()
+        .font_info
+        .as_ref()
+        .map(|i| i.font_fingerprint)
+        .filter(|&fp| fp != 0)
+        && core.runtime().fonts().atlas().misses() > 0
+    {
+        let root_dir = if core.runtime().app().demo {
+            core.runtime()
+                .app()
+                .data_dir
+                .parent()
+                .unwrap_or(&core.runtime().app().data_dir)
+        } else {
+            &core.runtime().app().data_dir
+        };
+        let _ = core
+            .runtime()
+            .fonts()
+            .save_warm_cache(&root_dir.join("eink-glyph-cache.bin"), fp, 256);
+    }
     Ok(())
 }

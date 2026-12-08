@@ -24,8 +24,30 @@ pub struct FontLoadInfo {
     pub store_root: PathBuf,
     pub sans_path: Option<PathBuf>,
     pub serif_path: Option<PathBuf>,
+    pub font_fingerprint: u64,
     pub sans_reused: bool,
     pub mmap_bytes: usize,
+}
+
+fn compute_font_fingerprint(sans: Option<&Path>, serif: Option<&Path>) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for opt in [sans, serif] {
+        match opt {
+            Some(p) => {
+                feed(p.to_string_lossy().as_bytes());
+                let len = fs::metadata(p).map_or(0u64, |m| m.len());
+                feed(&len.to_le_bytes());
+            }
+            None => feed(&[0u8]),
+        }
+    }
+    h
 }
 
 /// Initialize a [`FontRegistry`] backed by [`SharedAssetStore`] and `MADV_RANDOM`
@@ -47,6 +69,7 @@ pub fn load_shared_fonts(data_dir: &Path) -> (FontRegistry, FontLoadInfo) {
         store_root: store_root.clone(),
         sans_path: None,
         serif_path: None,
+        font_fingerprint: 0,
         sans_reused: false,
         mmap_bytes: 0,
     };
@@ -104,6 +127,15 @@ pub fn load_shared_fonts(data_dir: &Path) -> (FontRegistry, FontLoadInfo) {
         info.sans_path = Some(entry.path);
         info.sans_reused = entry.reused;
         info.mmap_bytes = len;
+    }
+
+    info.font_fingerprint =
+        compute_font_fingerprint(info.sans_path.as_deref(), info.serif_path.as_deref());
+    if info.font_fingerprint != 0 {
+        let _ = registry.load_warm_cache(
+            &data_dir.join("eink-glyph-cache.bin"),
+            info.font_fingerprint,
+        );
     }
 
     (registry, info)
