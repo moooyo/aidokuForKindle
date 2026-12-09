@@ -22,6 +22,7 @@ use crate::{
 
 const SOURCE_ID: &str = "mangadex";
 const SEED_MARKER: &str = ".demo-v1-seeded";
+const STARTUP_SEED_MARKER: &str = ".demo-v1-startup";
 const LIBRARY_DOWNLOAD_INDICES: [usize; 7] = [0, 3, 4, 8, 11, 14, 17];
 const LIBRARY_PROGRESS_PERCENTAGES: [(&str, u32); 3] =
     [("demo-02", 23), ("demo-07", 60), ("demo-21", 80)];
@@ -313,6 +314,88 @@ fn prepare_assets(data_dir: &Path) -> Result<PathBuf> {
     Ok(directory)
 }
 
+fn prepare_page_assets(data_dir: &Path) -> Result<PathBuf> {
+    let directory = artwork_directory(data_dir)?;
+    fs::create_dir_all(&directory).context("Create the demo artwork directory")?;
+    for (index, bytes) in PAGE_ART.iter().enumerate() {
+        write_asset(&directory.join(format!("page-{index:02}.png")), bytes)?;
+    }
+    Ok(directory)
+}
+
+/// Lazily materialize a single bundled demo cover PNG on demand (e.g. during
+/// Frame #2 `WarmVisibleCovers` or Detail view), avoiding synchronous extraction
+/// of all 46 PNGs before Frame #1.
+pub fn ensure_demo_cover_materialized(data_dir: &Path, target_path: &Path) -> Result<()> {
+    if fs::metadata(target_path).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+        return Ok(());
+    }
+    let Some(name) = target_path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    let bytes = lookup_bundled_cover_bytes(name);
+    let Some(bytes) = bytes else {
+        return Ok(());
+    };
+    let directory = artwork_directory(data_dir)?;
+    fs::create_dir_all(&directory).context("Create the demo artwork directory")?;
+    write_asset(&directory.join(name), bytes)
+}
+
+/// Lazily materialize all bundled demo cover PNGs after Frame #1.
+pub fn ensure_demo_covers_materialized(data_dir: &Path) -> Result<PathBuf> {
+    let directory = artwork_directory(data_dir)?;
+    fs::create_dir_all(&directory).context("Create the demo artwork directory")?;
+    for (index, bytes) in COVER_ART.iter().enumerate() {
+        write_asset(&directory.join(format!("cover-{index:02}.png")), bytes)?;
+    }
+    for (index, bytes) in SEARCH_COVER_ART.iter().enumerate() {
+        write_asset(
+            &directory.join(format!("search-cover-{index:02}.png")),
+            bytes,
+        )?;
+    }
+    for (name, bytes) in CONTEXT_COVER_ART {
+        write_asset(&directory.join(name), bytes)?;
+    }
+    Ok(directory)
+}
+
+/// Lazily materialize `page-00.png` / `page-01.png` and seed the requested demo
+/// chapter's page rows when opening the reader after a fast startup seed.
+pub fn ensure_demo_pages_seeded(store: &Store, data_dir: &Path, chapter_id: &str) -> Result<()> {
+    let artwork = prepare_page_assets(data_dir)?;
+    if store.has_pages(chapter_id)? {
+        return Ok(());
+    }
+    if let Some(chapter) = store.chapter(chapter_id)? {
+        let count = chapter.page_count.max(1);
+        store.save_pages(chapter_id, &pages(&artwork, count))?;
+    }
+    Ok(())
+}
+
+fn lookup_bundled_cover_bytes(name: &str) -> Option<&'static [u8]> {
+    if let Some(stem) = name.strip_prefix("cover-").and_then(|s| s.strip_suffix(".png"))
+        && let Ok(index) = stem.parse::<usize>()
+        && let Some(bytes) = COVER_ART.get(index)
+    {
+        return Some(*bytes);
+    }
+    if let Some(stem) = name
+        .strip_prefix("search-cover-")
+        .and_then(|s| s.strip_suffix(".png"))
+        && let Ok(index) = stem.parse::<usize>()
+        && let Some(bytes) = SEARCH_COVER_ART.get(index)
+    {
+        return Some(*bytes);
+    }
+    CONTEXT_COVER_ART
+        .iter()
+        .find(|(entry, _)| *entry == name)
+        .map(|(_, bytes)| *bytes)
+}
+
 fn write_page_asset(path: &Path, bytes: &[u8]) -> Result<()> {
     match fs::read(path) {
         Ok(existing) if existing.as_slice() == bytes => return Ok(()),
@@ -328,12 +411,9 @@ fn write_page_asset(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn write_asset(path: &Path, bytes: &[u8]) -> Result<()> {
-    if !path.is_file()
-        || fs::metadata(path)
-            .context("Read demo artwork metadata")?
-            .len()
-            == 0
-    {
+    let up_to_date =
+        fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64);
+    if !up_to_date {
         fs::write(path, bytes).with_context(|| format!("Write demo artwork {}", path.display()))?;
     }
     Ok(())
@@ -478,6 +558,106 @@ fn seed_sample_chapter(
     let chapter = make_chapter(book, number, title, total, false);
     store.save_chapters(&book.id, std::slice::from_ref(&chapter))?;
     store.save_pages(&chapter.id, &pages(artwork, total))?;
+    Ok(())
+}
+
+/// Fast startup seed for `AidokuEinkApp::open`: populates demo books, sources,
+/// chapter metadata, history, and bookmarks inside one SQLite transaction
+/// without extracting any of the 46 embedded PNG files or writing 1,400 page
+/// rows synchronously before Frame #1. Covers and pages materialize lazily on
+/// demand via [`ensure_demo_cover_materialized`] and [`ensure_demo_pages_seeded`].
+pub fn seed_for_startup(store: &Store, data_dir: &Path) -> Result<()> {
+    let full_marker = data_dir.join(SEED_MARKER);
+    let startup_marker = data_dir.join(STARTUP_SEED_MARKER);
+    if (full_marker.is_file() || startup_marker.is_file()) && store.has_any_sources()? {
+        return Ok(());
+    }
+    let artwork = artwork_directory(data_dir)?;
+    store.with_write_transaction(|store| {
+        let data = fixture();
+        let mut books = Vec::with_capacity(data.books.len());
+        for (index, row) in data.books.iter().enumerate() {
+            let book = book_from_row(row, row.id.clone(), &artwork, true, index);
+            store.upsert_book(&book)?;
+            books.push(book);
+        }
+        for source in sources() {
+            store.save_source(&source)?;
+        }
+        let titles = &chapter_fixture().titles;
+        for (index, book) in books.iter().enumerate() {
+            if index == 0 {
+                let chapters: Vec<_> = (1..=86)
+                    .map(|number| {
+                        let title = if number == 34 {
+                            chapter_fixture().primary_chapter_title.clone()
+                        } else {
+                            titles[(86 - number) as usize % titles.len()].clone()
+                        };
+                        make_chapter(book, number, title, 40, number <= 33)
+                    })
+                    .collect();
+                store.save_chapters(&book.id, &chapters)?;
+            } else {
+                let history = data.history.iter().find(|entry| entry.book_index == index);
+                let number = history
+                    .map(|entry| entry.chapter_number)
+                    .unwrap_or(book.chapter_count.max(1));
+                let total = history.map(|entry| entry.page_count).unwrap_or(40);
+                let title = history
+                    .map(|entry| entry.chapter_title.clone())
+                    .unwrap_or_default();
+                let chapter = make_chapter(book, number, title, total, false);
+                store.save_chapters(&book.id, std::slice::from_ref(&chapter))?;
+            }
+        }
+        for update in &data.updates {
+            let book = books
+                .get(update.book_index)
+                .context("A demo update references a missing book")?;
+            let mut chapter =
+                make_chapter(book, update.chapter_number, update.title.clone(), 1, false);
+            chapter.date = update.date.clone();
+            store.save_chapters(&book.id, std::slice::from_ref(&chapter))?;
+        }
+        let reading = &data.continue_reading;
+        let current_book = books
+            .get(reading.book_index)
+            .context("The demo continuation references a missing book")?;
+        let current_chapter = chapter_id(current_book, reading.chapter_number);
+        store.save_progress(&Progress {
+            book_id: current_book.id.clone(),
+            chapter_id: current_chapter.clone(),
+            page: reading.page,
+            total: reading.page_count,
+            updated_at: fixture_timestamp(),
+            completed: false,
+        })?;
+        for entry in &data.history {
+            let book = books
+                .get(entry.book_index)
+                .context("The demo history references a missing book")?;
+            store.save_progress(&Progress {
+                book_id: book.id.clone(),
+                chapter_id: chapter_id(book, entry.chapter_number),
+                page: entry.page,
+                total: entry.page_count,
+                updated_at: DateTime::parse_from_rfc3339(&entry.read_at)
+                    .context("Parse a demo history timestamp")?
+                    .timestamp(),
+                completed: entry.completed,
+            })?;
+        }
+        store.toggle_bookmark(&Bookmark {
+            book_id: current_book.id.clone(),
+            chapter_id: current_chapter,
+            page: reading.page,
+            created_at: fixture_timestamp(),
+        })?;
+        Ok(())
+    })?;
+    fs::write(startup_marker, b"Aidoku demo startup fixture version 1\n")
+        .context("Record the completed demo startup initialization")?;
     Ok(())
 }
 

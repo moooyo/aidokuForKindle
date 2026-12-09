@@ -192,6 +192,71 @@ impl RepositorySource {
         self.install_bytes(&bytes, data_dir)
     }
 
+    /// Inspect a standalone local `.aix` package on disk and install it into `data_dir`.
+    pub fn install_local_package(path: &Path, data_dir: &Path) -> Result<SourceConfig> {
+        let file = File::open(path)
+            .with_context(|| format!("Could not open local source package {}", path.display()))?;
+        ensure!(
+            file.metadata()?.len() <= MAX_PACKAGE_BYTES,
+            "Source package exceeds the download size limit"
+        );
+        let mut bytes = Vec::new();
+        file.take(MAX_PACKAGE_BYTES + 1).read_to_end(&mut bytes)?;
+        let mut archive =
+            zip::ZipArchive::new(Cursor::new(&bytes)).context("Invalid AIX ZIP archive")?;
+        let source_json_entry = archive
+            .by_name("Payload/source.json")
+            .context("The package does not contain Payload/source.json")?;
+        ensure!(
+            source_json_entry.size() <= MAX_SOURCE_JSON_BYTES,
+            "The source configuration is too large"
+        );
+        let document: Value =
+            serde_json::from_reader(source_json_entry.take(MAX_SOURCE_JSON_BYTES + 1))
+                .context("Invalid source package configuration JSON")?;
+        let info = document.get("info").unwrap_or(&document);
+        let id = string_field(info, "id")
+            .context("The package configuration has no source id")?
+            .to_owned();
+        validate_source_id(&id)?;
+        let name = string_field(info, "name")
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or(&id)
+            .to_owned();
+        let version = info
+            .get("version")
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0 && *v <= u32::MAX as u64)
+            .context("The package configuration has an invalid source version")?
+            as u32;
+        let languages = if let Some(value) = info.get("languages") {
+            parse_languages(value)?
+        } else if let Some(language) = string_field(info, "lang") {
+            vec![language.to_owned()]
+        } else {
+            Vec::new()
+        };
+        let base_url = string_field(info, "url")
+            .or_else(|| {
+                info.get("urls")
+                    .and_then(Value::as_array)
+                    .and_then(|urls| urls.first())
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or_default()
+            .to_owned();
+        let entry = Self {
+            id,
+            name,
+            version,
+            languages,
+            download_url: String::new(),
+            icon_url: String::new(),
+            base_url,
+        };
+        entry.install_bytes(&bytes, data_dir)
+    }
+
     fn install_bytes(&self, bytes: &[u8], data_dir: &Path) -> Result<SourceConfig> {
         super::network::check_session()?;
         validate_source_id(&self.id)?;

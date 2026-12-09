@@ -12,23 +12,29 @@
 //! - `--bench-perf <json>`
 //! - `--exit-after-ms <ms>`
 //! - `--import <path>`
+//! - `--debug-source <mangadex|komga|wasm-aix-path> [--keyword <q>]`
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use kindle_eink_ui::{
     DisplayBackend, EinkRuntime, HeadlessBackend, PreviewConfig, RefreshIntent, Rotation,
     ThemeMetrics, serve_preview_with_event_loop,
 };
 use kindle_hw::profile::DeviceProfile;
+use serde::Serialize;
 
+use aidoku_kindle::domain::SourceConfig;
 use aidoku_kindle::eink_ui::{
     Action, AidokuEinkApp, EinkAppConfig, Screen, load_shared_fonts, run_headless_perf_bench,
 };
+use aidoku_kindle::sources::{FetchPriority, RepositorySource, SourceManager};
+use aidoku_kindle::store::Store;
 
 const EXIT_TIMER_ID: u64 = 0xE170_0001;
 
@@ -46,6 +52,8 @@ struct CliArgs {
     bench_perf: Option<PathBuf>,
     exit_after_ms: Option<u64>,
     import_path: Option<PathBuf>,
+    debug_source: Option<String>,
+    keyword: Option<String>,
     help: bool,
 }
 
@@ -64,6 +72,8 @@ impl Default for CliArgs {
             bench_perf: None,
             exit_after_ms: None,
             import_path: None,
+            debug_source: None,
+            keyword: None,
             help: false,
         }
     }
@@ -130,6 +140,14 @@ fn parse_cli(args: impl Iterator<Item = OsString>) -> Result<CliArgs> {
                 let val = next_os(&mut iter, "--import")?;
                 parsed.import_path = Some(PathBuf::from(val));
             }
+            "--debug-source" => {
+                let val = next_str(&mut iter, "--debug-source")?;
+                parsed.debug_source = Some(val);
+            }
+            "--keyword" => {
+                let val = next_str(&mut iter, "--keyword")?;
+                parsed.keyword = Some(val);
+            }
             "--resume" => {
                 // Accepted for launcher compatibility.
             }
@@ -185,6 +203,8 @@ fn print_usage() {
            --bench-perf <json>      Run honest continuous-turn & first-screen benchmark\n\
            --exit-after-ms <ms>     Exit cleanly after <ms> milliseconds\n\
            --import <path>          Import local CBZ/EPUB or directory on startup\n\
+           --debug-source <src>     Probe live online source (mangadex|komga|path.aix) and emit JSON\n\
+           --keyword <q>            Optional search keyword for --debug-source\n\
            -h, --help               Print this help"
     );
 }
@@ -192,7 +212,7 @@ fn print_usage() {
 fn main() -> ExitCode {
     let process_start = Instant::now();
     match run(process_start) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("aidoku: {err:#}");
             ExitCode::FAILURE
@@ -200,11 +220,167 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(process_start: Instant) -> Result<()> {
+#[derive(Debug, Serialize)]
+struct DebugSourceSummary {
+    source: String,
+    search_count: usize,
+    first_manga: Option<String>,
+    chapter_count: usize,
+    page_count: usize,
+    first_page_bytes: u64,
+    elapsed_ms: u64,
+    ok: bool,
+    error: Option<String>,
+}
+
+fn resolve_debug_source_config(spec: &str, data_dir: &Path) -> Result<SourceConfig> {
+    if spec.eq_ignore_ascii_case("mangadex") {
+        return Ok(SourceConfig {
+            id: "mangadex".into(),
+            name: "MangaDex".into(),
+            kind: "mangadex".into(),
+            base_url: std::env::var("MANGADEX_URL")
+                .unwrap_or_else(|_| "https://api.mangadex.org".into()),
+            username: String::new(),
+            password: String::new(),
+            token: String::new(),
+            version: 1,
+            languages: vec!["en".into(), "zh".into()],
+            enabled: true,
+            options: BTreeMap::new(),
+        });
+    }
+    if spec.eq_ignore_ascii_case("komga") {
+        let db_path = data_dir.join("aidoku.sqlite");
+        if db_path.is_file()
+            && let Ok(store) = Store::open(&db_path)
+            && let Ok(Some(cfg)) = store.source("komga")
+        {
+            return Ok(cfg);
+        }
+        let base_url = std::env::var("KOMGA_URL").unwrap_or_default();
+        ensure!(
+            !base_url.trim().is_empty(),
+            "komga debug probe requires KOMGA_URL or a saved komga config in data-dir"
+        );
+        return Ok(SourceConfig {
+            id: "komga".into(),
+            name: "Komga".into(),
+            kind: "komga".into(),
+            base_url,
+            username: std::env::var("KOMGA_USERNAME").unwrap_or_default(),
+            password: std::env::var("KOMGA_PASSWORD").unwrap_or_default(),
+            token: std::env::var("KOMGA_TOKEN").unwrap_or_default(),
+            version: 1,
+            languages: vec!["en".into()],
+            enabled: true,
+            options: BTreeMap::new(),
+        });
+    }
+    let candidate = Path::new(spec);
+    if candidate.is_file() {
+        return RepositorySource::install_local_package(candidate, data_dir);
+    }
+    let db_path = data_dir.join("aidoku.sqlite");
+    if db_path.is_file()
+        && let Ok(store) = Store::open(&db_path)
+        && let Ok(Some(cfg)) = store.source(spec)
+    {
+        return Ok(cfg);
+    }
+    bail!(
+        "unknown debug source '{spec}' (expected mangadex, komga, an installed source id, or a .aix file path)"
+    );
+}
+
+fn run_debug_source(spec: &str, keyword: Option<&str>, data_dir: &Path) -> ExitCode {
+    let started = Instant::now();
+    let mut summary = DebugSourceSummary {
+        source: spec.to_owned(),
+        search_count: 0,
+        first_manga: None,
+        chapter_count: 0,
+        page_count: 0,
+        first_page_bytes: 0,
+        elapsed_ms: 0,
+        ok: false,
+        error: None,
+    };
+
+    let outcome = (|| -> Result<()> {
+        let config = resolve_debug_source_config(spec, data_dir)?;
+        summary.source = config.id.clone();
+        let manager = SourceManager::new(data_dir, std::slice::from_ref(&config))?;
+        let listing = match keyword.map(str::trim).filter(|q| !q.is_empty()) {
+            Some(q) => manager
+                .search_page(&config.id, q, 1)
+                .with_context(|| format!("search_page('{}', '{q}')", config.id))?,
+            None => manager
+                .browse_page(&config.id, 1, "popular")
+                .with_context(|| format!("browse_page('{}', popular)", config.id))?,
+        };
+        summary.search_count = listing.books.len();
+        let first_book = listing
+            .books
+            .first()
+            .with_context(|| format!("source '{}' returned 0 manga results", config.id))?;
+        let detailed = manager
+            .details(first_book)
+            .with_context(|| format!("details('{}')", first_book.id))?;
+        summary.first_manga = Some(detailed.title.clone());
+        let chapters = manager
+            .chapters(&detailed)
+            .with_context(|| format!("chapters('{}')", detailed.id))?;
+        summary.chapter_count = chapters.len();
+        let first_chapter = chapters
+            .first()
+            .with_context(|| format!("manga '{}' returned 0 chapters", detailed.title))?;
+        let pages = manager
+            .pages(&detailed, first_chapter)
+            .with_context(|| format!("pages('{}')", first_chapter.id))?;
+        summary.page_count = pages.len();
+        let first_page = pages
+            .first()
+            .with_context(|| format!("chapter '{}' returned 0 pages", first_chapter.id))?;
+        let local_path = manager
+            .fetch_page_for_source(&config.id, first_page, FetchPriority::Interactive, None)
+            .context("fetch page 0")?;
+        let bytes = fs::metadata(&local_path)
+            .with_context(|| format!("stat fetched page {}", local_path.display()))?
+            .len();
+        ensure!(bytes > 0, "fetched page 0 is 0 bytes");
+        summary.first_page_bytes = bytes;
+        Ok(())
+    })();
+
+    summary.elapsed_ms = started.elapsed().as_millis() as u64;
+    match outcome {
+        Ok(()) => {
+            summary.ok = true;
+        }
+        Err(err) => {
+            summary.ok = false;
+            summary.error = Some(format!("{err:#}"));
+        }
+    }
+
+    match serde_json::to_string_pretty(&summary) {
+        Ok(json) => println!("{json}"),
+        Err(err) => eprintln!("aidoku: serialize debug-source summary failed: {err}"),
+    }
+
+    if summary.ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn run(process_start: Instant) -> Result<ExitCode> {
     let cli = parse_cli(std::env::args_os().skip(1))?;
     if cli.help {
         print_usage();
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     let data_dir = match cli.data_dir {
@@ -213,6 +389,14 @@ fn run(process_start: Instant) -> Result<()> {
     };
     fs::create_dir_all(&data_dir)
         .with_context(|| format!("create data directory {}", data_dir.display()))?;
+
+    if let Some(ref debug_src) = cli.debug_source {
+        return Ok(run_debug_source(
+            debug_src,
+            cli.keyword.as_deref(),
+            &data_dir,
+        ));
+    }
 
     let _diag_guard = kindle_diag::init_app_diagnostics(
         &data_dir,
@@ -257,7 +441,7 @@ fn run(process_start: Instant) -> Result<()> {
             report.non_flashing_turn_count,
             report.page_turns.len()
         );
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     if let Some(bind_addr) = cli.preview_addr {
@@ -285,13 +469,14 @@ fn run(process_start: Instant) -> Result<()> {
             }
         })
         .context("run desktop HTTP preview server")?;
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     if cli.kindle {
         #[cfg(target_os = "linux")]
         {
-            return run_kindle_interactive(config, cli.device_explicit, cli.exit_after_ms);
+            run_kindle_interactive(config, cli.device_explicit, cli.exit_after_ms)?;
+            return Ok(ExitCode::SUCCESS);
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -320,7 +505,7 @@ fn run(process_start: Instant) -> Result<()> {
             .with_context(|| format!("write capture {}", capture_path.display()))?;
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(target_os = "linux")]

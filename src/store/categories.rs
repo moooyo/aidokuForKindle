@@ -38,9 +38,8 @@ impl fmt::Display for CategoryError {
 
 impl Error for CategoryError {}
 
-pub(super) fn ensure_categories(connection: &Connection) -> Result<()> {
-    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-    transaction.execute_batch(
+pub(super) fn ensure_categories_in_tx(connection: &Connection) -> Result<()> {
+    connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS categories (
              id TEXT PRIMARY KEY,
              name TEXT NOT NULL,
@@ -52,6 +51,13 @@ pub(super) fn ensure_categories(connection: &Connection) -> Result<()> {
              SELECT DISTINCT category,category,0 FROM books
              WHERE category<>'' AND category NOT IN ('reading','planned','completed');",
     )?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub(super) fn ensure_categories(connection: &Connection) -> Result<()> {
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    ensure_categories_in_tx(&transaction)?;
     transaction.commit()?;
     Ok(())
 }

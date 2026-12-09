@@ -7,10 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kindle_eink_ui::{FontRegistry, SharedFontBundle};
-use kindle_fonts::shared_store::{
-    DEFAULT_SHARED_ROOT, FONTS_SUBDIR, MIN_FULL_CJK_FONT_BYTES, STARTUP_SUBSET_SANS_STEM,
-    SharedAssetStore,
-};
+use kindle_fonts::shared_store::DEFAULT_SHARED_ROOT;
 
 /// Minimal embedded CJK startup font seed (22 KiB) used only on first boot if
 /// no NotoSansSC or StartupSansSC font is already present in the shared store.
@@ -58,42 +55,13 @@ pub fn load_shared_fonts(data_dir: &Path) -> (FontRegistry, FontLoadInfo) {
             true,
         )
     } else {
-        let primary = SharedAssetStore::default();
-        let fallback = SharedAssetStore::with_min_free_bytes(data_dir.join("shared-fonts"), 0);
-        let pre_existing_sans = primary
-            .find_existing_with_min_bytes(
-                FONTS_SUBDIR,
-                "NotoSansSC-Regular",
-                "otf",
-                MIN_FULL_CJK_FONT_BYTES,
-            )
-            .ok()
-            .flatten()
-            .or_else(|| {
-                fallback
-                    .find_existing_with_min_bytes(
-                        FONTS_SUBDIR,
-                        "NotoSansSC-Regular",
-                        "otf",
-                        MIN_FULL_CJK_FONT_BYTES,
-                    )
-                    .ok()
-                    .flatten()
-            })
-            .or_else(|| {
-                fallback
-                    .find_existing(FONTS_SUBDIR, STARTUP_SUBSET_SANS_STEM, "otf")
-                    .ok()
-                    .flatten()
-            });
-
         let bundle = SharedFontBundle::load_from_shared_store_with_startup_fallback(
             data_dir,
             "NotoSansSC-Regular",
             "NotoSerifSC-Regular",
             Some(SEED_STARTUP_SANS_OTF),
         );
-        let reused = pre_existing_sans.is_some() && bundle.sans_path == pre_existing_sans;
+        let reused = bundle.sans_path.is_some();
         (bundle, reused)
     };
 

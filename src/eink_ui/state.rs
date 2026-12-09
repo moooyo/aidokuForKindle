@@ -205,6 +205,8 @@ pub enum Action {
     LibraryNextPage,
 
     // Browse & Search
+    SourcesPrevPage,
+    SourcesNextPage,
     BrowsePrevPage,
     BrowseNextPage,
     SelectSourceFilter(usize),
@@ -363,6 +365,7 @@ pub struct AidokuEinkApp {
 
     // Browse state
     pub sources: Vec<SourceConfig>,
+    pub sources_page: usize,
     pub active_source_id: Option<String>,
     pub active_source_filters: Vec<SourceFilter>,
     pub selected_filter_idx: Option<usize>,
@@ -428,7 +431,7 @@ impl AidokuEinkApp {
         let store = Store::open(&db_path)?;
 
         if config.demo {
-            demo::seed(&store, &effective_dir)?;
+            demo::seed_for_startup(&store, &effective_dir)?;
         }
 
         if let Some(import_path) = config.import_path.as_deref() {
@@ -485,6 +488,7 @@ impl AidokuEinkApp {
             sort_popover_open: false,
             library_page: 0,
             sources,
+            sources_page: 0,
             active_source_id: None,
             active_source_filters: Vec::new(),
             selected_filter_idx: None,
@@ -517,7 +521,7 @@ impl AidokuEinkApp {
             toast_message: None,
         };
 
-        app.reload_library_cached_only();
+        app.reload_library_metadata();
         app.navigate_initial(config.initial_screen);
         Ok(app)
     }
@@ -584,6 +588,13 @@ impl AidokuEinkApp {
             "hardware" => SpatialDither::Off,
             _ => SpatialDither::Bayer8,
         }
+    }
+
+    pub fn is_landscape(&self) -> bool {
+        matches!(
+            Rotation::from_degrees(self.fb_spec.rotation),
+            Rotation::Deg90 | Rotation::Deg270
+        )
     }
 
     pub fn download_queue_status(&self) -> DownloadQueueStatus {
@@ -904,19 +915,30 @@ impl AidokuEinkApp {
         if self.demo
             && let Some(demo_path) =
                 demo::library_cover(&self.data_dir, book, self.device.is_scribe())
-            && demo_path.is_file()
-            && let Some(img) = load_from_path(&mut self.images, &book.id, &demo_path)
         {
-            return Some(img);
+            if decode_missing {
+                let _ = demo::ensure_demo_cover_materialized(&self.data_dir, &demo_path);
+            }
+            if demo_path.is_file()
+                && let Some(img) = load_from_path(&mut self.images, &book.id, &demo_path)
+            {
+                return Some(img);
+            }
         }
         if !book.cover.is_empty() {
             let p = Path::new(&book.cover);
+            if self.demo && decode_missing {
+                let _ = demo::ensure_demo_cover_materialized(&self.data_dir, p);
+            }
             if p.is_file()
                 && let Some(img) = load_from_path(&mut self.images, &book.id, p)
             {
                 return Some(img);
             }
             let rel = self.data_dir.join(&book.cover);
+            if self.demo && decode_missing {
+                let _ = demo::ensure_demo_cover_materialized(&self.data_dir, &rel);
+            }
             if rel.is_file()
                 && let Some(img) = load_from_path(&mut self.images, &book.id, &rel)
             {
@@ -1103,6 +1125,9 @@ impl AidokuEinkApp {
         };
 
         let active_chapter = chapters[chapter_idx].clone();
+        if self.demo {
+            let _ = demo::ensure_demo_pages_seeded(&self.store, &self.data_dir, &active_chapter.id);
+        }
         let mut pages = self.store.pages(&active_chapter.id).unwrap_or_default();
         let needs_remote_pages = pages.is_empty() && !self.offline && !self.demo && book.source_id != "local";
         if pages.is_empty() {
@@ -2042,6 +2067,21 @@ impl EinkApp for AidokuEinkApp {
                     ctx.request_refresh(RefreshIntent::UiNormal);
                 }
             }
+            Action::SourcesPrevPage => {
+                if self.sources_page > 0 {
+                    self.sources_page -= 1;
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                }
+            }
+            Action::SourcesNextPage => {
+                let per_page =
+                    views::browse_sources_per_page(ctx.theme(), self.repository.is_some()).0;
+                let total_pages = self.sources.len().div_ceil(per_page.max(1)).max(1);
+                if self.sources_page + 1 < total_pages {
+                    self.sources_page += 1;
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                }
+            }
             Action::BrowsePrevPage => {
                 if self.browse_page > 0 {
                     self.browse_page -= 1;
@@ -2143,7 +2183,8 @@ impl EinkApp for AidokuEinkApp {
                 }
             }
             Action::SearchNextPage => {
-                let total_pages = self.search_results.len().div_ceil(5).max(1);
+                let per_page = views::search_rows_per_page(ctx.theme(), self.ime.is_open());
+                let total_pages = self.search_results.len().div_ceil(per_page.max(1)).max(1);
                 if self.search_page + 1 < total_pages {
                     self.search_page += 1;
                     ctx.request_refresh(RefreshIntent::UiNormal);
@@ -2214,7 +2255,8 @@ impl EinkApp for AidokuEinkApp {
                 }
             }
             Action::DetailNextChapterPage => {
-                let total_pages = self.detail_chapters.len().div_ceil(6).max(1);
+                let per_page = views::detail_chapters_per_page(ctx.theme());
+                let total_pages = self.detail_chapters.len().div_ceil(per_page.max(1)).max(1);
                 if self.detail_chapter_page + 1 < total_pages {
                     self.detail_chapter_page += 1;
                     ctx.request_refresh(RefreshIntent::UiNormal);
@@ -2549,7 +2591,8 @@ impl EinkApp for AidokuEinkApp {
                 }
             }
             Action::HistoryNextPage => {
-                let total_pages = self.history_entries.len().div_ceil(8).max(1);
+                let per_page = views::history_rows_per_page(ctx.theme());
+                let total_pages = self.history_entries.len().div_ceil(per_page.max(1)).max(1);
                 if self.history_page + 1 < total_pages {
                     self.history_page += 1;
                     ctx.request_refresh(RefreshIntent::UiNormal);
@@ -2582,7 +2625,8 @@ impl EinkApp for AidokuEinkApp {
                 }
             }
             Action::DownloadsNextPage => {
-                let total_pages = self.downloads.len().div_ceil(8).max(1);
+                let per_page = views::downloads_rows_per_page(ctx.theme());
+                let total_pages = self.downloads.len().div_ceil(per_page.max(1)).max(1);
                 if self.downloads_page + 1 < total_pages {
                     self.downloads_page += 1;
                     ctx.request_refresh(RefreshIntent::UiNormal);

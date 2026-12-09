@@ -236,17 +236,13 @@ fn counters_ready(connection: &Connection) -> Result<bool> {
     )?)
 }
 
-/// Backfill once, atomically publishing all three triggers as the version marker.
-/// A second initializer rechecks after acquiring the SQLite writer lock.
-pub(super) fn ensure_page_counters(connection: &Connection) -> Result<()> {
+/// Backfill once inside an already-open write transaction, atomically
+/// publishing all three triggers as the version marker.
+pub(super) fn ensure_page_counters_in_tx(connection: &Connection) -> Result<()> {
     if counters_ready(connection)? {
         return Ok(());
     }
-    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-    if counters_ready(&transaction)? {
-        return Ok(());
-    }
-    transaction.execute_batch(
+    connection.execute_batch(
         "DROP TRIGGER IF EXISTS chapter_page_stats_insert_v1;
          DROP TRIGGER IF EXISTS chapter_page_stats_delete_v1;
          DROP TRIGGER IF EXISTS chapter_page_stats_update_v1;
@@ -285,6 +281,18 @@ pub(super) fn ensure_page_counters(connection: &Connection) -> Result<()> {
                  ON CONFLICT(chapter_id) DO UPDATE SET total=total+1,mapped=mapped+excluded.mapped;
          END;",
     ).context("Migrate the manifest page counters")?;
+    Ok(())
+}
+
+/// Backfill once, atomically publishing all three triggers as the version marker.
+/// A second initializer rechecks after acquiring the SQLite writer lock.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn ensure_page_counters(connection: &Connection) -> Result<()> {
+    if counters_ready(connection)? {
+        return Ok(());
+    }
+    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    ensure_page_counters_in_tx(&transaction)?;
     transaction.commit()?;
     Ok(())
 }

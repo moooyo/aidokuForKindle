@@ -3417,10 +3417,25 @@ mod tests {
         }
     }
 
+    fn switch_to_delete_journal_for_contention_test(database: &Path) {
+        let connection = rusqlite::Connection::open(database).unwrap();
+        connection.busy_timeout(Duration::from_secs(5)).unwrap();
+        let mode: String = connection
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        if !mode.eq_ignore_ascii_case("delete") {
+            let updated: String = connection
+                .query_row("PRAGMA journal_mode = DELETE;", [], |row| row.get(0))
+                .unwrap();
+            assert!(updated.eq_ignore_ascii_case("delete"));
+        }
+    }
+
     #[test]
     fn sqlite_contention_idle_retry_preserves_a_batch_and_pause_all() {
         let directory = tempfile::tempdir().unwrap();
         let (database, book, chapter) = local_fixture(directory.path(), "paused", true);
+        switch_to_delete_journal_for_contention_test(&database);
         let (worker, observed) =
             observed_runtime_worker(directory.path().to_path_buf(), database.clone());
         // This event is emitted by the runtime loop, after initialization.
@@ -3478,6 +3493,7 @@ mod tests {
     fn sqlite_contention_suspend_checkpoint_retries_and_retains_a_queued_wake() {
         let directory = tempfile::tempdir().unwrap();
         let (database, book, chapter) = local_fixture(directory.path(), "paused", true);
+        switch_to_delete_journal_for_contention_test(&database);
         let (worker, observed) =
             observed_runtime_worker(directory.path().to_path_buf(), database.clone());
         worker.pause_all().unwrap();
@@ -3563,6 +3579,7 @@ mod tests {
     fn sqlite_contention_idle_retry_stops_while_the_lock_is_held() {
         let directory = tempfile::tempdir().unwrap();
         let (database, _, _) = local_fixture(directory.path(), "paused", true);
+        switch_to_delete_journal_for_contention_test(&database);
         let (worker, observed) =
             observed_runtime_worker(directory.path().to_path_buf(), database.clone());
         worker.pause_all().unwrap();

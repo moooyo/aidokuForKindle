@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use kindle_hw::sqlite_pragma::{JournalMode, SqliteOpenPolicy, SynchronousMode};
+use kindle_hw::sqlite_pragma::{JournalMode, SqliteOpenPolicy};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -47,39 +47,9 @@ pub struct Store {
     connection: Connection,
 }
 
-struct SavepointGuard<'a> {
-    connection: &'a Connection,
-    committed: bool,
-}
-
-impl<'a> SavepointGuard<'a> {
-    fn new(connection: &'a Connection) -> rusqlite::Result<Self> {
-        connection.execute_batch("SAVEPOINT store_nested;")?;
-        Ok(Self {
-            connection,
-            committed: false,
-        })
-    }
-
-    fn commit(mut self) -> rusqlite::Result<()> {
-        self.committed = true;
-        self.connection.execute_batch("RELEASE SAVEPOINT store_nested;")
-    }
-}
-
-impl Drop for SavepointGuard<'_> {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = self
-                .connection
-                .execute_batch("ROLLBACK TO SAVEPOINT store_nested; RELEASE SAVEPOINT store_nested;");
-        }
-    }
-}
-
 enum WriteTx<'a> {
     Transaction(Transaction<'a>),
-    Savepoint(SavepointGuard<'a>),
+    Borrowed(&'a Connection),
 }
 
 impl std::ops::Deref for WriteTx<'_> {
@@ -88,7 +58,7 @@ impl std::ops::Deref for WriteTx<'_> {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Transaction(transaction) => transaction,
-            Self::Savepoint(savepoint) => savepoint.connection,
+            Self::Borrowed(connection) => connection,
         }
     }
 }
@@ -97,7 +67,7 @@ impl WriteTx<'_> {
     fn commit(self) -> rusqlite::Result<()> {
         match self {
             Self::Transaction(transaction) => transaction.commit(),
-            Self::Savepoint(savepoint) => savepoint.commit(),
+            Self::Borrowed(_) => Ok(()),
         }
     }
 }
@@ -110,7 +80,7 @@ impl Store {
                 TransactionBehavior::Immediate,
             )?))
         } else {
-            Ok(WriteTx::Savepoint(SavepointGuard::new(&self.connection)?))
+            Ok(WriteTx::Borrowed(&self.connection))
         }
     }
 
@@ -147,19 +117,19 @@ impl Store {
         }
         let connection = Connection::open(path).context("Open application database")?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        // The Kindle userstore is fuse.fsp. Avoid WAL's shared-memory index
-        // and the WAL-reset race in the bundled SQLite 3.50.2. Short rollback
-        // transactions also keep the UI and download connections compatible.
+        // Use Kindle-safe path-aware policy: DELETE + FULL on `/mnt/us` FUSE,
+        // and fast WAL + NORMAL on POSIX ext3/tmpfs filesystems.
         let current_journal_mode: String =
             connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         connection.execute_batch(
-            &store_sqlite_policy()
+            &store_sqlite_policy(path)
                 .pragma_batch_sql_for_current_journal_mode(Some(&current_journal_mode)),
         )?;
         if !schema_already_initialized(&connection)? {
-            connection.execute_batch(
-                "BEGIN IMMEDIATE;
-                 CREATE TABLE IF NOT EXISTS books (
+            let transaction =
+                Transaction::new_unchecked(&connection, TransactionBehavior::Immediate)?;
+            transaction.execute_batch(
+                "CREATE TABLE IF NOT EXISTS books (
                      id TEXT PRIMARY KEY,
                      source_id TEXT NOT NULL,
                      remote_id TEXT NOT NULL,
@@ -236,11 +206,11 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS chapters_unread_book ON chapters(book_id) WHERE json_extract(document, '$.read') = 0;
                  CREATE INDEX IF NOT EXISTS chapters_unread_date ON chapters(substr(json_extract(document, '$.date'),1,10),book_id) WHERE json_extract(document, '$.read') = 0;
                  CREATE INDEX IF NOT EXISTS pages_local_path ON pages(json_extract(document, '$.local_path')) WHERE json_extract(document, '$.local_path') IS NOT NULL;
-                 PRAGMA user_version = 1;
-                 COMMIT;",
+                 PRAGMA user_version = 1;",
             )?;
-            page_queries::ensure_page_counters(&connection)?;
-            categories::ensure_categories(&connection)?;
+            page_queries::ensure_page_counters_in_tx(&transaction)?;
+            categories::ensure_categories_in_tx(&transaction)?;
+            transaction.commit()?;
         }
         #[cfg(unix)]
         if path != Path::new(":memory:") {
@@ -303,17 +273,28 @@ impl Store {
     /// Connect only after the application's primary Store has initialized its
     /// schema. Background mutations must never recover another live worker.
     pub fn open_existing_for_write(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let policy = store_sqlite_policy(path);
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("Open initialized application database")?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let journal: String =
             connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        let expected_journal = policy.journal_mode.as_sql();
         ensure!(
-            journal == "delete",
-            "The background database requires an initialized DELETE journal"
+            journal.eq_ignore_ascii_case(expected_journal)
+                || journal.eq_ignore_ascii_case("delete"),
+            "The background database requires an initialized {expected_journal} or DELETE journal"
         );
+        // Preserve the existing database's initialized journal mode without
+        // forcing a journal-mode transition from a background connection.
+        let effective_policy = if journal.eq_ignore_ascii_case("delete") {
+            policy.with_journal_mode(JournalMode::Delete)
+        } else {
+            policy
+        };
         connection.execute_batch(
-            &store_sqlite_policy().pragma_batch_sql_for_current_journal_mode(Some(&journal)),
+            &effective_policy.pragma_batch_sql_for_current_journal_mode(Some(&journal)),
         )?;
         let ready: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='book_ui_metadata')
@@ -613,13 +594,22 @@ impl Store {
             "SELECT document FROM pages WHERE chapter_id = ?1 ORDER BY position",
             [chapter_id],
         )?;
+        let mut file_exists_cache: BTreeMap<std::path::PathBuf, bool> = BTreeMap::new();
+        let mut check_local_file = |path: &Path| -> bool {
+            if let Some(&exists) = file_exists_cache.get(path) {
+                return exists;
+            }
+            let exists = local_file_exists(path);
+            file_exists_cache.insert(path.to_path_buf(), exists);
+            exists
+        };
         let cached: BTreeMap<_, _> = previous
             .into_iter()
             .filter_map(|page| {
                 if page.url.is_empty() {
                     return None;
                 }
-                let path = page.local_path.filter(|path| local_file_exists(path))?;
+                let path = page.local_path.filter(|path| check_local_file(path))?;
                 Some(((page.url, page.headers), path))
             })
             .collect();
@@ -630,7 +620,7 @@ impl Store {
                 if !page
                     .local_path
                     .as_ref()
-                    .is_some_and(|path| local_file_exists(path))
+                    .is_some_and(|path| check_local_file(path))
                 {
                     if let Some(path) = cached.get(&(page.url.clone(), page.headers.clone())) {
                         page.local_path = Some(path.clone());
@@ -640,15 +630,17 @@ impl Store {
             })
             .collect();
         transaction.execute("DELETE FROM pages WHERE chapter_id = ?1", [chapter_id])?;
-        for (index, page) in pages.iter().enumerate() {
-            ensure!(
-                !page.url.is_empty() || page.local_path.is_some(),
-                "Page has no image location"
-            );
-            transaction.execute(
+        {
+            let mut insert_page = transaction.prepare_cached(
                 "INSERT INTO pages (chapter_id, position, document) VALUES (?1, ?2, ?3)",
-                params![chapter_id, index as u32, encode(page)?],
             )?;
+            for (index, page) in pages.iter().enumerate() {
+                ensure!(
+                    !page.url.is_empty() || page.local_path.is_some(),
+                    "Page has no image location"
+                );
+                insert_page.execute(params![chapter_id, index as u32, encode(page)?])?;
+            }
         }
         chapter.page_count = pages.len() as u32;
         let completed_download: bool = transaction.query_row(
@@ -656,8 +648,14 @@ impl Store {
             [chapter_id],
             |row| row.get(0),
         )?;
-        chapter.downloaded = pages_are_local(&pages)
-            && (chapter.source_id == "local" || chapter.downloaded || completed_download);
+        let all_local = !pages.is_empty()
+            && pages.iter().all(|page| {
+                page.local_path
+                    .as_ref()
+                    .is_some_and(|path| check_local_file(path))
+            });
+        chapter.downloaded =
+            all_local && (chapter.source_id == "local" || chapter.downloaded || completed_download);
         write_chapter(&transaction, &chapter)?;
         transaction.commit()?;
         Ok(())
@@ -1498,10 +1496,8 @@ impl Store {
     }
 }
 
-const fn store_sqlite_policy() -> SqliteOpenPolicy {
-    SqliteOpenPolicy::for_filesystem(true)
-        .with_journal_mode(JournalMode::Delete)
-        .with_synchronous(SynchronousMode::Full)
+fn store_sqlite_policy(path: &Path) -> SqliteOpenPolicy {
+    SqliteOpenPolicy::for_path(path)
         .with_mmap_size(0)
         .with_recursive_triggers(true)
 }
@@ -1701,12 +1697,17 @@ fn refresh_book_unread(transaction: &Connection, book: &mut Book) -> Result<()> 
 }
 
 fn pages_are_local(pages: &[Page]) -> bool {
-    !pages.is_empty()
-        && pages.iter().all(|page| {
-            page.local_path
-                .as_ref()
-                .is_some_and(|path| local_file_exists(path))
+    if pages.is_empty() {
+        return false;
+    }
+    let mut checked: BTreeMap<&Path, bool> = BTreeMap::new();
+    pages.iter().all(|page| {
+        page.local_path.as_deref().is_some_and(|path| {
+            *checked
+                .entry(path)
+                .or_insert_with(|| local_file_exists(path))
         })
+    })
 }
 
 fn local_file_exists(path: &Path) -> bool {
@@ -2296,8 +2297,18 @@ mod tests {
 
     #[test]
     fn persistent_databases_use_durable_rollback_journals_without_mapped_io() {
+        use kindle_hw::sqlite_pragma::{JournalMode, SynchronousMode};
+
+        let fuse_policy = store_sqlite_policy(Path::new("/mnt/us/aidoku/data/aidoku.sqlite"));
+        assert_eq!(fuse_policy.journal_mode, JournalMode::Delete);
+        assert_eq!(fuse_policy.synchronous, SynchronousMode::Full);
+        assert_eq!(fuse_policy.mmap_size, Some(0));
+        assert!(fuse_policy.recursive_triggers);
+
         let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(directory.path().join("state.sqlite")).unwrap();
+        let db_path = directory.path().join("state.sqlite");
+        let expected_policy = store_sqlite_policy(&db_path);
+        let store = Store::open(&db_path).unwrap();
         let journal: String = store
             .connection
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
@@ -2310,8 +2321,12 @@ mod tests {
             .connection
             .pragma_query_value(None, "mmap_size", |row| row.get(0))
             .unwrap();
-        assert_eq!(journal, "delete");
-        assert_eq!(synchronous, 2);
+        assert!(journal.eq_ignore_ascii_case(expected_policy.journal_mode.as_sql()));
+        let expected_sync = match expected_policy.synchronous {
+            SynchronousMode::Normal => 1,
+            SynchronousMode::Full => 2,
+        };
+        assert_eq!(synchronous, expected_sync);
         assert_eq!(mapped_bytes, 0);
     }
 
@@ -2326,6 +2341,7 @@ mod tests {
                 .unwrap();
             connection.execute_batch("CREATE TABLE retained_data (value TEXT NOT NULL); INSERT INTO retained_data VALUES ('retained')").unwrap();
         }
+        let expected_policy = store_sqlite_policy(&path);
         let store = Store::open(&path).unwrap();
         let value: String = store
             .connection
@@ -2336,7 +2352,7 @@ mod tests {
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .unwrap();
         assert_eq!(value, "retained");
-        assert_eq!(journal, "delete");
+        assert!(journal.eq_ignore_ascii_case(expected_policy.journal_mode.as_sql()));
     }
 
     #[test]

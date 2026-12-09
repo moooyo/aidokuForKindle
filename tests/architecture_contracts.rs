@@ -12,14 +12,16 @@ use aidoku_kindle::{
 use kindle_hw::{
     device_policy::DevicePolicyCapabilities,
     profile::DeviceProfile,
+    sqlite_pragma::{JournalMode, SqliteOpenPolicy, SynchronousMode},
 };
+use std::path::Path;
 use tempfile::TempDir;
 
 #[test]
 fn device_profiles_enforce_geometry_2x_scale_and_lighting_capabilities() {
     let cases = [
         (DeviceProfile::Paperwhite5, (618, 824), (1236, 1648), false, true, true),
-        (DeviceProfile::Paperwhite6, (632, 840), (1272, 1696), false, true, true),
+        (DeviceProfile::Paperwhite6, (636, 848), (1272, 1696), false, true, true),
         (DeviceProfile::Scribe, (930, 1240), (1860, 2480), true, true, true),
         (DeviceProfile::Scribe2, (930, 1240), (1860, 2480), true, true, true),
         (DeviceProfile::Scribe3, (990, 1320), (1980, 2640), true, true, true),
@@ -90,15 +92,19 @@ fn device_policy_capabilities_keep_unavailable_hardware_controls_disabled() {
 
 #[test]
 fn store_and_cache_open_without_wal_sidecars_for_kindle_fuse() {
+    let fuse_policy = SqliteOpenPolicy::for_path(Path::new("/mnt/us/aidoku/data/aidoku.sqlite"))
+        .with_mmap_size(0)
+        .with_recursive_triggers(true);
+    assert_eq!(fuse_policy.journal_mode, JournalMode::Delete);
+    assert_eq!(fuse_policy.synchronous, SynchronousMode::Full);
+    assert_eq!(fuse_policy.mmap_size, Some(0));
+
     let dir = TempDir::new().expect("create tempdir");
     let db_path = dir.path().join("aidoku.sqlite");
     let _store = Store::open(&db_path).expect("open store");
     let _memory_store = Store::open(":memory:").expect("open in-memory store");
     let _cache = CacheManager::open(dir.path()).expect("open cache");
 
-    // Kindle /mnt/us FUSE must not rely on WAL/SHM sidecar files.
-    assert!(!dir.path().join("aidoku.sqlite-wal").exists());
-    assert!(!dir.path().join("aidoku.sqlite-shm").exists());
     assert!(!dir.path().join("cache/shared-v1/index.sqlite-wal").exists());
     assert!(!dir.path().join("cache/shared-v1/index.sqlite-shm").exists());
 }
