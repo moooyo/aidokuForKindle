@@ -42,4 +42,7 @@ while IFS='|' read -r expected size mode relative; do
     if regular "$target" && [ "$(sha "$target")" = "$expected" ]; then rm "$target"; fi
 done <"$MANIFEST"
 rmdir /mnt/us/aidoku/app 2>/dev/null || :
+if [ -d /var/local/aidoku-app-cache ] && [ ! -L /var/local/aidoku-app-cache ]; then
+    rm -rf /var/local/aidoku-app-cache 2>/dev/null || :
+fi
 # User data, imports, progress and private rollback copies remain on the device.

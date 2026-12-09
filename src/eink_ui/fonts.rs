@@ -7,7 +7,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use kindle_eink_ui::{FontRegistry, SharedFontBundle};
-use kindle_fonts::shared_store::{DEFAULT_SHARED_ROOT, FONTS_SUBDIR};
+use kindle_fonts::shared_store::{
+    DEFAULT_SHARED_ROOT, FONTS_SUBDIR, MIN_FULL_CJK_FONT_BYTES, STARTUP_SUBSET_SANS_STEM,
+    SharedAssetStore,
+};
 
 /// Minimal embedded CJK startup font seed (22 KiB) used only on first boot if
 /// no NotoSansSC or StartupSansSC font is already present in the shared store.
@@ -35,46 +38,62 @@ pub fn load_shared_fonts(data_dir: &Path) -> (FontRegistry, FontLoadInfo) {
         .map(PathBuf::from)
         .filter(|p| p.is_file());
 
-    let canonical_root = PathBuf::from(DEFAULT_SHARED_ROOT);
-    let fallback_root = data_dir.join("shared-fonts");
-    let search_dirs = [
-        canonical_root.join(FONTS_SUBDIR),
-        fallback_root.join(FONTS_SUBDIR),
-        data_dir.join("fonts"),
-    ];
-
-    let existing_sans = env_sans.or_else(|| {
-        find_preferred_font(
-            &search_dirs,
-            &["NotoSansSC-Regular", "NotoSansSC", "StartupSansSC"],
-        )
-    });
-    let existing_serif = env_serif.or_else(|| {
-        find_preferred_font(&search_dirs, &["NotoSerifSC-Regular", "NotoSerifSC"])
-    });
-
-    let (bundle, sans_reused) = if existing_sans.is_some() {
-        let store_root = existing_sans
+    let (bundle, sans_reused) = if env_sans.is_some() || env_serif.is_some() {
+        let fallback_bundle = SharedFontBundle::load_from_shared_store_with_startup_fallback(
+            data_dir,
+            "NotoSansSC-Regular",
+            "NotoSerifSC-Regular",
+            Some(SEED_STARTUP_SANS_OTF),
+        );
+        let sans_path = env_sans.or(fallback_bundle.sans_path);
+        let serif_path = env_serif.or(fallback_bundle.serif_path);
+        let store_root = sans_path
             .as_deref()
             .and_then(|p| p.parent())
             .and_then(|p| p.parent())
             .map(Path::to_path_buf)
-            .unwrap_or_else(|| canonical_root.clone());
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_SHARED_ROOT));
         (
-            SharedFontBundle::from_paths(data_dir, store_root, existing_sans, existing_serif),
+            SharedFontBundle::from_paths(data_dir, store_root, sans_path, serif_path),
             true,
         )
     } else {
-        // First boot only: `SharedFontBundle::load_from_shared_store` checks
-        // read-only first and only repacks `SEED_STARTUP_SANS_OTF` if absent.
-        let bundle = SharedFontBundle::load_from_shared_store(
+        let primary = SharedAssetStore::default();
+        let fallback = SharedAssetStore::with_min_free_bytes(data_dir.join("shared-fonts"), 0);
+        let pre_existing_sans = primary
+            .find_existing_with_min_bytes(
+                FONTS_SUBDIR,
+                "NotoSansSC-Regular",
+                "otf",
+                MIN_FULL_CJK_FONT_BYTES,
+            )
+            .ok()
+            .flatten()
+            .or_else(|| {
+                fallback
+                    .find_existing_with_min_bytes(
+                        FONTS_SUBDIR,
+                        "NotoSansSC-Regular",
+                        "otf",
+                        MIN_FULL_CJK_FONT_BYTES,
+                    )
+                    .ok()
+                    .flatten()
+            })
+            .or_else(|| {
+                fallback
+                    .find_existing(FONTS_SUBDIR, STARTUP_SUBSET_SANS_STEM, "otf")
+                    .ok()
+                    .flatten()
+            });
+
+        let bundle = SharedFontBundle::load_from_shared_store_with_startup_fallback(
             data_dir,
-            "StartupSansSC",
-            "NotoSerifSC",
+            "NotoSansSC-Regular",
+            "NotoSerifSC-Regular",
             Some(SEED_STARTUP_SANS_OTF),
-            None,
         );
-        let reused = false;
+        let reused = pre_existing_sans.is_some() && bundle.sans_path == pre_existing_sans;
         (bundle, reused)
     };
 
@@ -95,32 +114,4 @@ pub fn load_shared_fonts(data_dir: &Path) -> (FontRegistry, FontLoadInfo) {
     };
 
     (registry, info)
-}
-
-fn find_preferred_font(dirs: &[PathBuf], prefixes: &[&str]) -> Option<PathBuf> {
-    for prefix in prefixes {
-        for dir in dirs {
-            let Ok(entries) = fs::read_dir(dir) else {
-                continue;
-            };
-            let mut matches: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.is_file()
-                        && p.file_name()
-                            .and_then(|n| n.to_str())
-                            .is_some_and(|name| {
-                                name.starts_with(prefix)
-                                    && (name.ends_with(".otf") || name.ends_with(".ttf"))
-                            })
-                })
-                .collect();
-            matches.sort();
-            if let Some(best) = matches.pop() {
-                return Some(best);
-            }
-        }
-    }
-    None
 }

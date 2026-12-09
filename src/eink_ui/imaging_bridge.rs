@@ -365,6 +365,22 @@ pub fn pack_prepared_page_to_fb(
     dark_mode: bool,
     generation: u64,
 ) -> GrayImageRef {
+    // Fast path: adopt the background-preencoded framebuffer buffer with ZERO
+    // pixel copy or re-encoding whenever dimensions, rotation, and hardware
+    // polarity already match `fb_spec`.
+    if let Some(spec) = prepared.image.preencoded_spec
+        && spec.width == fb_spec.width
+        && spec.height == fb_spec.height
+        && spec.rotation == fb_spec.rotation
+        && spec.invert == fb_spec.invert
+        && prepared.image.width == fb_spec.width
+        && prepared.image.height == fb_spec.height
+    {
+        let mut img = prepared.image.clone();
+        img.generation = generation;
+        return img;
+    }
+
     let rotation = Rotation::from_degrees(fb_spec.rotation);
     let (canvas_w, canvas_h) = match rotation {
         Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),

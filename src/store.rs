@@ -146,7 +146,6 @@ impl Store {
             }
         }
         let connection = Connection::open(path).context("Open application database")?;
-        crate::reader_timing::mark("store_sqlite_connected");
         connection.busy_timeout(Duration::from_secs(5))?;
         // The Kindle userstore is fuse.fsp. Avoid WAL's shared-memory index
         // and the WAL-reset race in the bundled SQLite 3.50.2. Short rollback
@@ -157,7 +156,6 @@ impl Store {
             &store_sqlite_policy()
                 .pragma_batch_sql_for_current_journal_mode(Some(&current_journal_mode)),
         )?;
-        crate::reader_timing::mark("store_pragmas_done");
         if !schema_already_initialized(&connection)? {
             connection.execute_batch(
                 "BEGIN IMMEDIATE;
@@ -1550,7 +1548,6 @@ fn schema_already_initialized(connection: &Connection) -> Result<bool> {
         [],
         |row| row.get(0),
     )?;
-    crate::reader_timing::mark("store_schema_checked");
     Ok(categories_ok)
 }
 

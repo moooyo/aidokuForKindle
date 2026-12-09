@@ -104,6 +104,9 @@ install_payload() {
         printf '%s|%s\n' "$expected" "$relative" >>"$ROOT/installed.tsv"
     done <"$MANIFEST"
     [ -x "$HOME_DIR/app/aidoku" ] && [ -r "$HOME_DIR/launch.sh" ] || fail 'The installed runtime cannot be launched.'
+    if [ -d /var/local/aidoku-app-cache ] && [ ! -L /var/local/aidoku-app-cache ]; then
+        rm -rf /var/local/aidoku-app-cache 2>/dev/null || :
+    fi
     record payload-installed true
     INSTALLED=1
 }

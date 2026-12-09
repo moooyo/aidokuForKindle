@@ -691,3 +691,68 @@ fn fast_first_screen_library_non_flashing_split_waveform_on_ksc_and_kpw6() {
         }
     }
 }
+
+#[test]
+fn pack_prepared_page_uses_zero_copy_fast_path_and_bookmark_cache_tracks_page_turns() {
+    use std::sync::Arc;
+
+    use super::imaging_bridge::pack_prepared_page_to_fb;
+
+    let (_dir, mut rt) =
+        create_demo_runtime(DeviceProfile::Scribe, Rotation::Deg0, false, Screen::Reader);
+    let fb_spec = rt.app().fb_spec;
+    {
+        let session = rt.app().reader.as_ref().expect("reader session active");
+        let prepared = session
+            .current_prepared
+            .as_ref()
+            .expect("prepared page available");
+        let packed = pack_prepared_page_to_fb(prepared, fb_spec, false, 777);
+        assert!(
+            Arc::ptr_eq(&packed.pixels, &prepared.image.pixels),
+            "matching preencoded_spec must adopt prepared.image with zero pixel copy"
+        );
+        assert_eq!(packed.generation, 777);
+        assert_eq!(packed.preencoded_spec, Some(fb_spec));
+
+        // Mismatched polarity must fall back to re-packing canonical_gray.
+        let mut flipped_spec = fb_spec;
+        flipped_spec.invert = !fb_spec.invert;
+        let repacked = pack_prepared_page_to_fb(prepared, flipped_spec, false, 778);
+        assert!(!Arc::ptr_eq(&repacked.pixels, &prepared.image.pixels));
+        assert_eq!(repacked.preencoded_spec, Some(flipped_spec));
+    }
+
+    // Open explicitly at page 1 (store bookmark constraint requires page > 0),
+    // toggle bookmark on, move away and back, and verify cached state.
+    let book_id = rt.app().reader.as_ref().unwrap().book.id.clone();
+    rt.dispatch(Action::OpenReader {
+        book_id,
+        chapter_id: None,
+        page: Some(1),
+    })
+    .expect("open reader at page 1");
+    assert_eq!(rt.app().reader.as_ref().unwrap().page_idx, 1);
+    assert!(!rt.app().reader.as_ref().unwrap().bookmarked);
+
+    rt.dispatch(Action::ToggleBookmark).expect("add bookmark");
+    assert!(rt.app().reader.as_ref().unwrap().bookmarked);
+    assert!(
+        rt.app()
+            .reader
+            .as_ref()
+            .unwrap()
+            .bookmarked_pages
+            .contains(&1)
+    );
+
+    rt.dispatch(Action::ReaderNextPage { swipe: None })
+        .expect("advance to page 2");
+    assert_eq!(rt.app().reader.as_ref().unwrap().page_idx, 2);
+    assert!(!rt.app().reader.as_ref().unwrap().bookmarked);
+
+    rt.dispatch(Action::ReaderPrevPage { swipe: None })
+        .expect("return to page 1");
+    assert_eq!(rt.app().reader.as_ref().unwrap().page_idx, 1);
+    assert!(rt.app().reader.as_ref().unwrap().bookmarked);
+}

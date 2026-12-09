@@ -215,6 +215,13 @@ fn run(process_start: Instant) -> Result<()> {
     fs::create_dir_all(&data_dir)
         .with_context(|| format!("create data directory {}", data_dir.display()))?;
 
+    let _diag_guard = kindle_diag::init_app_diagnostics(
+        &data_dir,
+        "aidoku",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("GIT_SHA").unwrap_or("dev"),
+    );
+
     let config = EinkAppConfig {
         data_dir: data_dir.clone(),
         device: cli.device,

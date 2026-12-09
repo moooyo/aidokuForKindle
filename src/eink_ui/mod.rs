@@ -25,7 +25,7 @@ pub use imaging_bridge::{MangaImageCache, prepare_manga_page_preencoded};
 pub use kindle_comic_kit::ReadingMode;
 pub use source_worker::SourceWorker;
 pub use state::{
-    Action, AidokuEinkApp, LibrarySort, ReaderSubPanel, Screen, SearchTarget,
+    Action, AidokuEinkApp, LibrarySort, ReaderSubPanel, ReadingDirection, Screen, SearchTarget,
 };
 
 /// Startup configuration for [`AidokuEinkApp`].

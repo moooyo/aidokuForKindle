@@ -26,6 +26,7 @@ getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 kindle-bench = { path = "third_party/kindle-dev-kit/crates/kindle-bench" }
 kindle-comic-kit = { path = "third_party/kindle-dev-kit/crates/kindle-comic-kit" }
+kindle-diag = { path = "third_party/kindle-dev-kit/crates/kindle-diag", features = ["log-bridge"] }
 kindle-eink-ui = { path = "third_party/kindle-dev-kit/crates/kindle-eink-ui" }
 kindle-fonts = { path = "third_party/kindle-dev-kit/crates/kindle-fonts" }
 kindle-hot-pages = { path = "third_party/kindle-dev-kit/crates/kindle-hot-pages" }
@@ -127,6 +128,15 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.wasmi]
+opt-level = 3
+
+[profile.release.package.wasmi_core]
+opt-level = 3
+
+[profile.release.package.wasmi_ir]
 opt-level = 3
 
 # Parallel ThinLTO profile for fast day-to-day UI/feature iteration

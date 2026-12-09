@@ -170,7 +170,8 @@ static int run_supervisor_worker(const char *home_dir,
     cfg.user_data = catalog;
     cfg.on_app_exit = on_app_exit_hook;
 
-    struct kindle_sup_mirror_file mirror_files[1];
+    char launcher_bin[PATH_MAX];
+    struct kindle_sup_mirror_file mirror_files[2];
     struct kindle_sup_prefetch_plan prefetch_plan;
     memset(&prefetch_plan, 0, sizeof(prefetch_plan));
 
@@ -180,10 +181,17 @@ static int run_supervisor_worker(const char *home_dir,
         mirror_files[0].dst_leaf = "aidoku";
         mirror_files[0].mode = 0755;
         mirror_files[0].required = true;
+        cfg.mirror_file_count = 1;
+        if (kindle_join_path(launcher_bin, app_dir, "aidoku-launcher")) {
+            mirror_files[1].src_path = launcher_bin;
+            mirror_files[1].dst_leaf = "aidoku-launcher";
+            mirror_files[1].mode = 0755;
+            mirror_files[1].required = false;
+            cfg.mirror_file_count = 2;
+        }
         cfg.cache_dir = "/var/local/aidoku-app-cache/app";
         cfg.cache_exe_leaf = "aidoku";
         cfg.mirror_files = mirror_files;
-        cfg.mirror_file_count = 1;
         cfg.mirror_min_free_bytes = VAR_LOCAL_MIN_FREE_BYTES;
         prefetch_exe = "/var/local/aidoku-app-cache/app/aidoku";
     }
@@ -244,6 +252,16 @@ int main(int argc, char **argv) {
         !load_device_profile(data_dir, profile)) {
         finish_catalog_notification(&catalog);
         return 1;
+    }
+
+    if (argv[0] && strncmp(argv[0], "/var/local/", 11) == 0) {
+        char src_launcher[PATH_MAX];
+        struct stat s_src, s_self;
+        if (kindle_join_path(src_launcher, app_dir, "aidoku-launcher") &&
+            stat(src_launcher, &s_src) == 0 && stat(argv[0], &s_self) == 0 &&
+            (s_src.st_size != s_self.st_size || s_src.st_mtime != s_self.st_mtime)) {
+            execv(src_launcher, argv);
+        }
     }
 
     if (is_foreground) {

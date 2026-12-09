@@ -29,7 +29,7 @@ fi
 cargo test --locked --lib
 cargo test --locked --test architecture_contracts
 cargo test --locked --lib --features kindle eink_ui::
-python3 third_party/kindle-dev-kit/tools/repo_lint.py
+python3 third_party/kindle-dev-kit/tools/repo_lint.py --check-app .
 python3 -m unittest discover -s scripts/tests -v
 sh -n packaging/kindle/launch.sh
 sh -n packaging/kual/set-profile.sh

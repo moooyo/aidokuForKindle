@@ -12,6 +12,7 @@
 //! - Live hardware controls wired through [`AppContext`]: `set_dark_mode`,
 //!   `set_refresh_policy`, and `set_frontlight`.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,7 +39,6 @@ use crate::domain::{Book, Bookmark, Chapter, DownloadJob, Page, Preferences, Pro
 use crate::imaging::{ReaderFit, SpatialDither};
 use crate::input::bundled_dictionary;
 use crate::local::LocalLibrary;
-use crate::reader::ReadingDirection;
 use crate::store::Store;
 use crate::tr;
 
@@ -133,6 +133,26 @@ pub enum SearchTarget {
     CatalogSearch,
 }
 
+/// Reading direction preference for the manga reader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReadingDirection {
+    RightToLeft,
+    LeftToRight,
+    VerticalPages,
+    Vertical,
+}
+
+impl ReadingDirection {
+    pub fn from_preference(value: &str) -> Self {
+        match value {
+            "ltr" => Self::LeftToRight,
+            "vertical-pages" => Self::VerticalPages,
+            "vertical" => Self::Vertical,
+            _ => Self::RightToLeft,
+        }
+    }
+}
+
 /// Active reader session powered by `kindle-comic-kit`.
 pub struct ReaderSession {
     pub book: Book,
@@ -141,6 +161,7 @@ pub struct ReaderSession {
     pub pages: Vec<Page>,
     pub page_idx: usize,
     pub bookmarked: bool,
+    pub bookmarked_pages: HashSet<u32>,
     pub controller: ComicReaderController,
     pub decoder: Arc<AidokuChapterDecoder>,
     pub prefetch: ComicPrefetchPipeline,
@@ -544,7 +565,9 @@ impl AidokuEinkApp {
         cfg.viewport_w = canvas_w;
         cfg.viewport_h = canvas_h;
         cfg.rotation_deg = self.fb_spec.rotation as u16;
-        cfg.invert_y8 = self.fb_spec.invert ^ self.prefs.night_mode;
+        cfg.invert_y8 = self.fb_spec.invert;
+        cfg.dark_mode = self.prefs.night_mode;
+        cfg.pad_to_viewport = true;
         cfg.dst_stride = self.fb_spec.width as usize;
         cfg.crop_borders = self.prefs.crop_borders;
         cfg.dither = self.spatial_dither();
@@ -979,10 +1002,15 @@ impl AidokuEinkApp {
             .unwrap_or(0)
             .min(pages.len().saturating_sub(1));
 
-        let bookmarked = self
+        let bookmarked_pages: HashSet<u32> = self
             .store
-            .has_bookmark(&active_chapter.id, initial_page as u32)
-            .unwrap_or(false);
+            .bookmarks(&book.id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|bm| bm.chapter_id == active_chapter.id)
+            .map(|bm| bm.page)
+            .collect();
+        let bookmarked = bookmarked_pages.contains(&(initial_page as u32));
 
         let (canvas_w, canvas_h) = self.canvas_dimensions();
         let mode = self.reading_mode();
@@ -1017,6 +1045,7 @@ impl AidokuEinkApp {
             pages,
             page_idx: initial_page,
             bookmarked,
+            bookmarked_pages,
             controller,
             decoder,
             prefetch,
@@ -1237,11 +1266,7 @@ impl AidokuEinkApp {
             ComicAction::PageChanged { page_index, intent } => {
                 if let Some(ref mut session) = self.reader {
                     session.page_idx = page_index;
-                    let ch_id = session.chapters[session.chapter_idx].id.clone();
-                    session.bookmarked = self
-                        .store
-                        .has_bookmark(&ch_id, page_index as u32)
-                        .unwrap_or(false);
+                    session.bookmarked = session.bookmarked_pages.contains(&(page_index as u32));
                 }
                 self.reader_chrome_visible = false;
                 self.reader_panel = None;
@@ -1253,6 +1278,7 @@ impl AidokuEinkApp {
                 let page_index = spread.primary_page();
                 if let Some(ref mut session) = self.reader {
                     session.page_idx = page_index;
+                    session.bookmarked = session.bookmarked_pages.contains(&(page_index as u32));
                 }
                 self.reader_chrome_visible = false;
                 self.reader_panel = None;
@@ -1752,6 +1778,11 @@ impl EinkApp for AidokuEinkApp {
                     };
                     if let Ok(active) = self.store.toggle_bookmark(&bm) {
                         session.bookmarked = active;
+                        if active {
+                            session.bookmarked_pages.insert(bm.page);
+                        } else {
+                            session.bookmarked_pages.remove(&bm.page);
+                        }
                         self.toast_message = Some(if active {
                             format!("已添加{}", tr("bookmark"))
                         } else {
