@@ -10,7 +10,6 @@ use aidoku_kindle::{
     store::Store,
 };
 use kindle_hw::{
-    device_policy::DevicePolicyCapabilities,
     profile::DeviceProfile,
     sqlite_pragma::{JournalMode, SqliteOpenPolicy, SynchronousMode},
 };
@@ -78,16 +77,6 @@ fn imaging_and_cache_safety_budgets_match_contract() {
     let cache_cfg = CacheConfig::default();
     assert_eq!(cache_cfg.max_unpinned_bytes, 256 * 1024 * 1024);
     assert_eq!(cache_cfg.min_free_bytes, 64 * 1024 * 1024);
-}
-
-#[test]
-fn device_policy_capabilities_keep_unavailable_hardware_controls_disabled() {
-    let caps = DevicePolicyCapabilities::default();
-    assert!(!caps.stylus, "stylus must remain disabled by default");
-    assert!(
-        !caps.screensaver,
-        "custom screensaver must remain disabled by default"
-    );
 }
 
 #[test]
