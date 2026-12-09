@@ -23,7 +23,6 @@ mkdir -p "$(dirname "$out")"
     -I"$kdk/c/dbus_lipc" \
     -I"$kdk/c/native_query" \
     -I"$kdk/c/launcher" \
-    -I"$kdk/c/kindled" \
     "$kdk/c/dbus_lipc/kindle_dbus.c" \
     "$kdk/c/dbus_lipc/kindle_power_observer.c" \
     "$kdk/c/dbus_lipc/kindle_upstart_dbus.c" \
