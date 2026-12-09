@@ -620,7 +620,7 @@ fn run_kindle_interactive(
     app.set_font_info(font_info);
     let policy = app.refresh_policy_config();
     let dark = app.prefs.night_mode;
-    let landscape = matches!(geom.rotation, Rotation::Deg90 | Rotation::Deg270);
+    let landscape = false;
     let theme = ThemeMetrics::for_profile_oriented(app.device, landscape, dark);
 
     let runtime = EinkRuntime::new(app, hw.backend, theme)
