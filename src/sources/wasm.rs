@@ -4,24 +4,49 @@ use std::{
     collections::{BTreeMap, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::UNIX_EPOCH,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::blocking::Client;
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use wasmi::{Config, Engine, ExternType, Instance, Linker, Module, Store, Val};
 
 use super::{
     SourcePage, abi,
+    cookies::SourceCookieJar,
     wasm_host::{self, Host, MAX_BUFFER},
 };
 use crate::domain::{Book, Chapter, Page, SourceConfig, compound_id};
 
 const FUEL_PER_CALL: u64 = 80_000_000;
 const MAX_CACHED_MODULES: usize = 8;
+const MAX_POOLED_INSTANCES: usize = 8;
+
+/// Normalized filter definition surfaced by an Aidoku WASM source (either from
+/// `get_filters` export or static `Payload/filters.json`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFilter {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub options: Vec<String>,
+    pub option_ids: Vec<String>,
+}
+
+/// Home screen section returned by a source's optional `get_home` export.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HomeSection {
+    pub title: String,
+    pub subtitle: String,
+    pub listing_id: Option<String>,
+    pub books: Vec<Book>,
+}
 
 struct PerSourceLock {
     busy: Mutex<bool>,
@@ -207,17 +232,180 @@ pub(super) fn is_source_locked(source_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PoolKey {
+    source_id: String,
+    package_dir: PathBuf,
+    config_hash: [u8; 32],
+    wasm_mtime_secs: u64,
+    wasm_mtime_nanos: u32,
+    wasm_len: u64,
+}
+
+struct PooledEntry {
+    key: PoolKey,
+    source: WasmSource,
+}
+
+/// Bounded LRU pool of live `WasmSource` instances so repeated calls to the same
+/// source reuse warm WASM linear memory without re-instantiating or re-running `start()`.
+pub(super) struct WasmSourcePool {
+    entries: Mutex<VecDeque<PooledEntry>>,
+    hits: AtomicU64,
+    misses: AtomicU64,
+}
+
+impl Default for WasmSourcePool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WasmSourcePool {
+    pub(super) fn new() -> Self {
+        Self {
+            entries: Mutex::new(VecDeque::with_capacity(MAX_POOLED_INSTANCES)),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+        }
+    }
+
+    pub(super) fn stats(&self) -> (u64, u64) {
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+        )
+    }
+
+    pub(super) fn invalidate(&self, source_id: &str) {
+        if let Ok(mut guard) = self.entries.lock() {
+            guard.retain(|entry| entry.key.source_id != source_id);
+        }
+    }
+
+    pub(super) fn with_source<T>(
+        &self,
+        data_dir: &Path,
+        config: &SourceConfig,
+        client: Client,
+        cookies: Option<Arc<SourceCookieJar>>,
+        operation: impl FnOnce(&mut WasmSource) -> Result<T>,
+    ) -> Result<T> {
+        super::network::check_session()?;
+        let _execution = execution_lock_for(&config.id)?;
+        super::network::check_session()?;
+        ensure!(config.enabled, "The source is disabled");
+
+        let package = resolve_package_dir(data_dir, config);
+        let wasm_path = find_wasm_path(&package)?;
+        let pool_key = compute_pool_key(config, &package, &wasm_path)?;
+
+        let checked_out = {
+            let mut guard = self
+                .entries
+                .lock()
+                .map_err(|_| anyhow!("The WASM source pool lock was poisoned"))?;
+            if let Some(pos) = guard.iter().position(|e| e.key == pool_key) {
+                guard.remove(pos).map(|e| e.source)
+            } else {
+                // Evict stale version of this source if present.
+                guard.retain(|e| e.key.source_id != config.id);
+                None
+            }
+        };
+
+        let mut source = match checked_out {
+            Some(mut existing) => {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                existing.store.data_mut().prepare_for_reused_call();
+                existing
+            }
+            None => {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                WasmSource::instantiate_unlocked(data_dir, config, client, cookies, None)?
+            }
+        };
+
+        let result = operation(&mut source);
+        source.store.data_mut().release_transient_html();
+        let _ = source.store.data().persist_defaults();
+
+        // Only return healthy instances to the pool; drop poisoned/trapped instances
+        // so the next invocation starts with fresh WASM memory.
+        if result.is_ok() {
+            if let Ok(mut guard) = self.entries.lock() {
+                guard.retain(|e| e.key.source_id != config.id);
+                while guard.len() >= MAX_POOLED_INSTANCES {
+                    guard.pop_front();
+                }
+                guard.push_back(PooledEntry {
+                    key: pool_key,
+                    source,
+                });
+            }
+        }
+        result
+    }
+}
+
+fn resolve_package_dir(data_dir: &Path, config: &SourceConfig) -> PathBuf {
+    let package = config
+        .options
+        .get("package_dir")
+        .and_then(serde_json::Value::as_str)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir.join("sources").join(&config.id));
+    if package.is_absolute() {
+        package
+    } else {
+        data_dir.join(package)
+    }
+}
+
+fn find_wasm_path(package: &Path) -> Result<PathBuf> {
+    ["main.wasm", "source.wasm"]
+        .into_iter()
+        .map(|name| package.join(name))
+        .find(|path| path.is_file())
+        .ok_or_else(|| anyhow!("The installed source has no main.wasm; reinstall its .aix package"))
+}
+
+fn compute_pool_key(config: &SourceConfig, package: &Path, wasm_path: &Path) -> Result<PoolKey> {
+    let meta = fs::metadata(wasm_path).context("Inspect the installed source module")?;
+    let (wasm_mtime_secs, wasm_mtime_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+    let mut hasher = Sha256::new();
+    hasher.update(config.id.as_bytes());
+    hasher.update(config.version.to_le_bytes());
+    hasher.update(config.base_url.as_bytes());
+    if let Ok(opts) = serde_json::to_vec(&config.options) {
+        hasher.update(&opts);
+    }
+    let config_hash: [u8; 32] = hasher.finalize().into();
+    Ok(PoolKey {
+        source_id: config.id.clone(),
+        package_dir: package.to_path_buf(),
+        config_hash,
+        wasm_mtime_secs,
+        wasm_mtime_nanos,
+        wasm_len: meta.len(),
+    })
+}
+
 pub struct WasmSource {
     store: Store<Host>,
     instance: Instance,
     config: SourceConfig,
+    package_dir: PathBuf,
     directory: PathBuf,
     listings: Vec<abi::Listing>,
     dynamic_listings_loaded: bool,
-    // Keep the per-source permit for the complete instance lifetime, including
-    // initialization, exports, and final store destruction, while allowing
-    // distinct sources to execute concurrently without global contention.
-    _execution: SourceExecutionPermit,
+    // Keep the per-source permit for direct (non-pooled) WasmSource lifetimes.
+    // Pooled instances acquire the permit in `WasmSourcePool::with_source`.
+    _execution: Option<SourceExecutionPermit>,
 }
 
 impl Drop for WasmSource {
@@ -228,31 +416,34 @@ impl Drop for WasmSource {
 
 impl WasmSource {
     pub fn new(data_dir: &Path, config: &SourceConfig, client: Client) -> Result<Self> {
+        Self::new_with_cookies(data_dir, config, client, None)
+    }
+
+    pub fn new_with_cookies(
+        data_dir: &Path,
+        config: &SourceConfig,
+        client: Client,
+        cookies: Option<Arc<SourceCookieJar>>,
+    ) -> Result<Self> {
         // Serialize concurrent invocations of the *same* source so its
         // preferences and metadata files stay consistent without blocking
         // other sources on a process-global mutex.
         super::network::check_session()?;
         let execution = execution_lock_for(&config.id)?;
         super::network::check_session()?;
+        Self::instantiate_unlocked(data_dir, config, client, cookies, Some(execution))
+    }
+
+    fn instantiate_unlocked(
+        data_dir: &Path,
+        config: &SourceConfig,
+        client: Client,
+        cookies: Option<Arc<SourceCookieJar>>,
+        execution: Option<SourceExecutionPermit>,
+    ) -> Result<Self> {
         ensure!(config.enabled, "The source is disabled");
-        let package = config
-            .options
-            .get("package_dir")
-            .and_then(serde_json::Value::as_str)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| data_dir.join("sources").join(&config.id));
-        let package = if package.is_absolute() {
-            package
-        } else {
-            data_dir.join(package)
-        };
-        let wasm_path = ["main.wasm", "source.wasm"]
-            .into_iter()
-            .map(|name| package.join(name))
-            .find(|path| path.is_file())
-            .ok_or_else(|| {
-                anyhow!("The installed source has no main.wasm; reinstall its .aix package")
-            })?;
+        let package = resolve_package_dir(data_dir, config);
+        let wasm_path = find_wasm_path(&package)?;
         let manifest_path = package.join("source.json");
         let manifest: serde_json::Value = if manifest_path.exists() {
             let bytes = fs::read(manifest_path).context("Read the installed source manifest")?;
@@ -332,7 +523,7 @@ impl WasmSource {
                 )
                 .with_context(|| format!("Link the source import {module_name}.{name}"))?;
         }
-        let mut host = Host::new(client, &directory, config)?;
+        let mut host = Host::new_with_cookies(client, &directory, config, cookies)?;
         host.seed_defaults(super::settings::encoded_defaults(data_dir, config)?);
         let mut store = Store::new(engine, host);
         store.limiter(|state| &mut state.limits);
@@ -353,6 +544,7 @@ impl WasmSource {
             store,
             instance,
             config: config.clone(),
+            package_dir: package,
             directory,
             listings,
             dynamic_listings_loaded: false,
@@ -360,11 +552,26 @@ impl WasmSource {
         })
     }
 
+    pub fn has_process_page_image(&self) -> bool {
+        self.instance
+            .get_func(&self.store, "process_page_image")
+            .is_some()
+    }
+
     pub fn search(&mut self, query: &str, page: u32) -> Result<Vec<Book>> {
         self.search_page(query, page).map(|page| page.books)
     }
 
     pub fn search_page(&mut self, query: &str, page: u32) -> Result<SourcePage> {
+        self.search_page_with_filters(query, page, &[])
+    }
+
+    pub fn search_page_with_filters(
+        &mut self,
+        query: &str,
+        page: u32,
+        filters: &[abi::FilterValue],
+    ) -> Result<SourcePage> {
         ensure!(
             page > 0 && page <= i32::MAX as u32,
             "The source page number must be positive"
@@ -375,17 +582,171 @@ impl WasmSource {
                 .data_mut()
                 .put_buffer(query.as_bytes().to_vec())?;
             arguments.push(query);
-            let filters = source.store.data_mut().put_encoded(&Vec::<()>::new())?;
-            arguments.push(filters);
+            let encoded_filters = if filters.is_empty() {
+                source.store.data_mut().put_encoded(&Vec::<()>::new())?
+            } else {
+                source.store.data_mut().put_encoded(&filters)?
+            };
+            arguments.push(encoded_filters);
             source.call_result(
                 "get_search_manga_list",
-                &[Val::I32(query), Val::I32(page as i32), Val::I32(filters)],
+                &[
+                    Val::I32(query),
+                    Val::I32(page as i32),
+                    Val::I32(encoded_filters),
+                ],
             )
         })?;
         Ok(SourcePage {
             books: self.collect_books(result.entries)?,
             has_next: result.has_next_page,
         })
+    }
+
+    /// Return dynamic filters from the optional `get_filters` WASM export,
+    /// falling back to static `Payload/filters.json` when present.
+    pub fn filters(&mut self) -> Result<Vec<SourceFilter>> {
+        if self
+            .instance
+            .get_func(&self.store, "get_filters")
+            .is_some()
+        {
+            if let Ok(dynamic) = self.call_result::<Vec<abi::DynamicFilter>>("get_filters", &[]) {
+                return Ok(dynamic
+                    .into_iter()
+                    .take(128)
+                    .map(|f| SourceFilter {
+                        title: f.title.unwrap_or_else(|| f.id.clone()),
+                        id: f.id,
+                        kind: f.kind,
+                        options: f.options,
+                        option_ids: f.ids,
+                    })
+                    .collect());
+            }
+        }
+        let path = self.package_dir.join("filters.json");
+        if !path.is_file() {
+            return Ok(Vec::new());
+        }
+        let bytes = fs::read(&path).context("Read source filters.json")?;
+        ensure!(bytes.len() <= 1024 * 1024, "filters.json exceeds 1 MiB");
+        let doc: serde_json::Value =
+            serde_json::from_slice(&bytes).context("Decode source filters.json")?;
+        let items = doc
+            .as_array()
+            .or_else(|| doc.get("filters").and_then(serde_json::Value::as_array))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for item in items.iter().take(128) {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let title = localized_name(obj.get("title").or_else(|| obj.get("name")));
+            let id = obj
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| title.clone());
+            let kind = obj
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("select")
+                .to_owned();
+            let options = obj
+                .get("options")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|v| localized_name(Some(v)))
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let option_ids = obj
+                .get("ids")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !id.is_empty() || !title.is_empty() {
+                out.push(SourceFilter {
+                    id,
+                    title,
+                    kind,
+                    options,
+                    option_ids,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Fetch home screen sections via the optional `get_home` WASM export.
+    pub fn home(&mut self) -> Result<Vec<HomeSection>> {
+        if self.instance.get_func(&self.store, "get_home").is_none() {
+            return Ok(Vec::new());
+        }
+        let layout: abi::HomeLayout = self.call_result("get_home", &[])?;
+        let mut sections = Vec::new();
+        for comp in layout.components.into_iter().take(64) {
+            let title = comp.title.unwrap_or_default();
+            let subtitle = comp.subtitle.unwrap_or_default();
+            match comp.value {
+                abi::HomeComponentValue::BigScroller { entries, .. } => {
+                    let books = self.collect_books(entries)?;
+                    if !books.is_empty() {
+                        sections.push(HomeSection {
+                            title,
+                            subtitle,
+                            listing_id: None,
+                            books,
+                        });
+                    }
+                }
+                abi::HomeComponentValue::Scroller { entries, listing }
+                | abi::HomeComponentValue::MangaList {
+                    entries, listing, ..
+                } => {
+                    let mangas: Vec<abi::Manga> = entries
+                        .into_iter()
+                        .filter_map(|link| match link.value {
+                            Some(abi::HomeLinkValue::Manga(m)) => Some(m),
+                            _ => None,
+                        })
+                        .collect();
+                    let books = self.collect_books(mangas)?;
+                    if !books.is_empty() {
+                        sections.push(HomeSection {
+                            title,
+                            subtitle,
+                            listing_id: listing.map(|l| l.id),
+                            books,
+                        });
+                    }
+                }
+                abi::HomeComponentValue::MangaChapterList {
+                    entries, listing, ..
+                } => {
+                    let mangas: Vec<abi::Manga> = entries.into_iter().map(|e| e.manga).collect();
+                    let books = self.collect_books(mangas)?;
+                    if !books.is_empty() {
+                        sections.push(HomeSection {
+                            title,
+                            subtitle,
+                            listing_id: listing.map(|l| l.id),
+                            books,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(sections)
     }
 
     pub fn browse(&mut self, page: u32, listing: &str) -> Result<Vec<Book>> {

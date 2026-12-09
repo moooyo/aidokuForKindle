@@ -31,6 +31,12 @@ pub enum PairingEvent {
     Repository(String),
     Import(PathBuf),
     Tracking(crate::tracking::TrackingPairRequest),
+    Cookies {
+        source_id: String,
+        cookie_header: String,
+        user_agent: Option<String>,
+        domain: Option<String>,
+    },
 }
 
 pub struct PairingServer {
@@ -473,6 +479,10 @@ fn dispatch(request: Request, peer: SocketAddr, context: &mut ServerContext) -> 
                 None => Response::error(400, "invalid_url"),
             }
         }
+        ("POST", "/api/cookies") => match cookie_import_request(&request.body) {
+            Ok(event) => send_event(context, event),
+            Err(_) => Response::error(400, "invalid_cookies"),
+        },
         ("POST", "/api/import") => {
             if context.upload_count >= MAX_SESSION_UPLOADS
                 || context.upload_bytes.saturating_add(request.body.len())
@@ -602,6 +612,70 @@ fn source_request(bytes: &[u8]) -> Result<SourceConfig> {
         languages: vec![],
         enabled: true,
         options,
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CookieImportRequest {
+    source_id: String,
+    #[serde(alias = "cookie_header")]
+    cookies: String,
+    #[serde(default)]
+    user_agent: Option<String>,
+    #[serde(default)]
+    domain: Option<String>,
+}
+
+fn cookie_import_request(bytes: &[u8]) -> Result<PairingEvent> {
+    let request: CookieImportRequest = serde_json::from_slice(bytes)?;
+    let source_id = request.source_id.trim();
+    if source_id.is_empty()
+        || source_id.len() > 160
+        || !source_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        bail!("Invalid source identifier");
+    }
+    let cookie_header = request.cookies.trim();
+    if cookie_header.is_empty()
+        || cookie_header.len() > 32 * 1024
+        || cookie_header.chars().any(char::is_control)
+    {
+        bail!("Invalid cookie header");
+    }
+    let user_agent = match request.user_agent {
+        Some(ua) => {
+            let trimmed = ua.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.len() > 1024 || trimmed.chars().any(char::is_control) {
+                bail!("Invalid User-Agent header");
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        None => None,
+    };
+    let domain = match request.domain {
+        Some(dom) => {
+            let trimmed = dom.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+                bail!("Invalid cookie domain");
+            } else {
+                Some(trimmed.to_owned())
+            }
+        }
+        None => None,
+    };
+    Ok(PairingEvent::Cookies {
+        source_id: source_id.to_owned(),
+        cookie_header: cookie_header.to_owned(),
+        user_agent,
+        domain,
     })
 }
 
@@ -1026,5 +1100,48 @@ mod tests {
         drop(server);
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(TcpStream::connect(address).is_err());
+    }
+
+    #[test]
+    fn authenticated_cookie_import_endpoint_emits_cookies_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let server =
+            PairingServer::start_at(dir.path().to_path_buf(), Ipv4Addr::LOCALHOST, Ipv4Addr::LOCALHOST)
+                .unwrap();
+        let payload = serde_json::json!({
+            "source_id": "zh.cf-source",
+            "cookies": "cf_clearance=abc123; session=xyz",
+            "user_agent": "Mozilla/5.0 TestAgent/131.0",
+            "domain": "https://manga.example.org"
+        })
+        .to_string();
+        let address = server.url().strip_prefix("http://").unwrap().to_owned();
+        let mut stream = TcpStream::connect(&address).unwrap();
+        write!(
+            stream,
+            "POST /api/cookies HTTP/1.1\r\nHost: {address}\r\nOrigin: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+            server.url(),
+            server.token(),
+            payload.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "response: {response}");
+
+        match server.events.recv_timeout(Duration::from_secs(2)).unwrap() {
+            PairingEvent::Cookies {
+                source_id,
+                cookie_header,
+                user_agent,
+                domain,
+            } => {
+                assert_eq!(source_id, "zh.cf-source");
+                assert_eq!(cookie_header, "cf_clearance=abc123; session=xyz");
+                assert_eq!(user_agent.as_deref(), Some("Mozilla/5.0 TestAgent/131.0"));
+                assert_eq!(domain.as_deref(), Some("https://manga.example.org"));
+            }
+            other => panic!("expected Cookies event, got {other:?}"),
+        }
     }
 }

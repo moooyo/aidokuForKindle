@@ -20,14 +20,14 @@ const MAX_EXTRACTED_BYTES: u64 = 96 * 1024 * 1024;
 const MAX_PACKAGE_ENTRIES: usize = 512;
 const MAX_SOURCE_JSON_BYTES: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repository {
     pub name: String,
     pub url: String,
     pub sources: Vec<RepositorySource>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositorySource {
     pub id: String,
     pub name: String,

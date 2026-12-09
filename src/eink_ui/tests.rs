@@ -756,3 +756,152 @@ fn pack_prepared_page_uses_zero_copy_fast_path_and_bookmark_cache_tracks_page_tu
     assert_eq!(rt.app().reader.as_ref().unwrap().page_idx, 1);
     assert!(rt.app().reader.as_ref().unwrap().bookmarked);
 }
+
+#[test]
+fn unified_kindle_reader_kit_comic_view_extensions_and_compositors_work_on_ksc_and_kpw6() {
+    use kindle_reader_kit::{
+        ComicLayoutMode, ControlProfile, PageScene, ReaderAction, ReaderPanelTab,
+    };
+
+    use super::imaging_bridge::{render_vertical_strip_to_fb, split_wide_spread_to_fb};
+    use super::views::render_unified_comic_reader;
+
+    for profile in DUAL_DEVICES {
+        let min_touch = if profile.is_scribe() { 56 } else { 48 };
+        let (_dir, mut rt) = create_demo_runtime(profile, Rotation::Deg0, false, Screen::Reader);
+
+        // 1. Clean full-bleed comic page uses `PageScene::FullBleedRaster` and renders cleanly.
+        {
+            let session = rt.app().reader.as_ref().expect("reader session active");
+            assert!(matches!(session.scene, Some(PageScene::FullBleedRaster(_))));
+            assert!(matches!(
+                session.unified.panel.profile,
+                ControlProfile::Comic(_)
+            ));
+            let ext_ids: Vec<&str> = session
+                .unified
+                .panel
+                .extensions
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect();
+            assert_eq!(ext_ids, vec!["source_settings", "download", "tracking"]);
+            let ext_labels: Vec<&str> = session
+                .unified
+                .panel
+                .extensions
+                .iter()
+                .map(|s| s.label.as_str())
+                .collect();
+            assert_eq!(ext_labels, vec!["图源设置", "下载", "追踪"]);
+        }
+
+        // 2. Drive unified `ReaderAction` tabs, `BlueNoise` dither, contrast/sharpen,
+        // and all 3 Aidoku extension slots through `AidokuEinkApp`.
+        for tab in [
+            ReaderPanelTab::Toc,
+            ReaderPanelTab::Bookmarks,
+            ReaderPanelTab::Display,
+            ReaderPanelTab::ModeSettings,
+            ReaderPanelTab::Extensions,
+        ] {
+            rt.dispatch(Action::Reader(ReaderAction::SelectTab(tab)))
+                .expect("select unified tab");
+            rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        }
+
+        rt.dispatch(Action::Reader(ReaderAction::SetComicDither(
+            SpatialDither::BlueNoise,
+        )))
+        .expect("set BlueNoise dither");
+        assert_eq!(rt.app().spatial_dither(), SpatialDither::BlueNoise);
+
+        rt.dispatch(Action::Reader(ReaderAction::SetComicLayout(
+            ComicLayoutMode::DoubleSpread,
+        )))
+        .expect("set DoubleSpread");
+        rt.dispatch(Action::Reader(ReaderAction::SetComicContrast(20)))
+            .expect("set contrast");
+        rt.dispatch(Action::Reader(ReaderAction::SetComicSharpenPercent(80)))
+            .expect("set sharpen");
+
+        for ext in ["source_settings", "download", "tracking"] {
+            rt.dispatch(Action::Reader(ReaderAction::Extension(ext.to_owned())))
+                .expect("trigger extension");
+            assert!(
+                rt.app().toast_message.is_some(),
+                "extension {ext} should surface feedback toast"
+            );
+        }
+
+        // 3. Directly exercise `kindle_reader_kit::render_reader_view` via `render_unified_comic_reader`.
+        let theme = *rt.theme();
+        let mut reader_arena = kindle_eink_ui::FrameArena::<ReaderAction>::new();
+        {
+            let mut ui = reader_arena.begin(&theme);
+            let node = render_unified_comic_reader(rt.app(), &mut ui);
+            assert!(node.is_some(), "render_unified_comic_reader must build tree");
+        }
+        assert!(reader_arena.node_count() > 5);
+
+        // 4. Verify `VerticalStripCompositor` multi-image seam stitching and
+        // `DoubleSpreadComposer::split_wide_spread` helper on this device's geometry.
+        let fb_spec = rt.app().fb_spec;
+        let strip0 = vec![50u8; 100 * 200];
+        let strip1 = vec![190u8; 100 * 200];
+        let stitched = render_vertical_strip_to_fb(
+            &[(&strip0, 100, 200), (&strip1, 100, 200)],
+            100,
+            fb_spec,
+            SpatialDither::BlueNoise,
+            false,
+            0,
+            0.0,
+            901,
+        )
+        .expect("multi-image vertical strip render");
+        assert_eq!(stitched.preencoded_spec, Some(fb_spec));
+        assert_eq!(stitched.class, SurfaceClass::PhotoRaw);
+
+        let wide = vec![120u8; 240 * 120];
+        let halves = split_wide_spread_to_fb(
+            &wide,
+            240,
+            120,
+            true,
+            fb_spec,
+            SpatialDither::Bayer8,
+            false,
+            902,
+        )
+        .expect("wide spread split");
+        assert_eq!(halves[0].preencoded_spec, Some(fb_spec));
+        assert_eq!(halves[1].preencoded_spec, Some(fb_spec));
+    }
+
+    // 5. Verify SourceWorker reuses a single Arc<SourceManager> across calls instead of
+    // reopening SQLite on every task, and invalidates cleanly on update_sources.
+    let worker_dir = TempDir::new().expect("tempdir");
+    let (_, rt_for_loop) =
+        create_demo_runtime(DeviceProfile::Scribe, Rotation::Deg0, false, Screen::Library);
+    let event_loop = EventLoopCore::new(rt_for_loop).expect("event loop");
+    let mut worker = super::source_worker::SourceWorker::spawn(
+        event_loop.proxy(),
+        worker_dir.path().to_path_buf(),
+        Vec::new(),
+        true,
+    )
+    .expect("spawn SourceWorker");
+    let mgr1 = worker.shared_manager().expect("open mgr1");
+    let mgr2 = worker.shared_manager().expect("open mgr2");
+    assert!(
+        std::sync::Arc::ptr_eq(&mgr1, &mgr2),
+        "SourceWorker must reuse the same SourceManager across calls"
+    );
+    worker.update_sources(Vec::new());
+    let mgr3 = worker.shared_manager().expect("open mgr3 after update");
+    assert!(
+        !std::sync::Arc::ptr_eq(&mgr1, &mgr3),
+        "update_sources must refresh the shared SourceManager"
+    );
+}

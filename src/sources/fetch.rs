@@ -20,6 +20,7 @@ use reqwest::{
 };
 
 use super::{
+    cookies::{self, SourceCookieJar},
     transfer::{
         DownloadLimits, FetchPriority, NetworkControl, RequestPolicy, TransferCoordinator,
         TransferPermit, TransferToken,
@@ -51,6 +52,7 @@ pub(super) struct PageFetcher {
     cache: CacheManager,
     transfers: Arc<TransferCoordinator>,
     client: Client,
+    cookies: Arc<SourceCookieJar>,
     policies: Arc<BTreeMap<String, SourcePolicy>>,
     default_policy: RequestPolicy,
     network: NetworkControl,
@@ -68,6 +70,7 @@ impl PageFetcher {
         data_dir: &Path,
         configurations: &[SourceConfig],
         client: Client,
+        cookies: Arc<SourceCookieJar>,
         limits: DownloadLimits,
     ) -> Result<Self> {
         let transfers = TransferCoordinator::open(data_dir, limits)?;
@@ -100,6 +103,7 @@ impl PageFetcher {
             cache: CacheManager::open(data_dir)?,
             transfers,
             client,
+            cookies,
             policies: Arc::new(policies),
             default_policy,
             network,
@@ -370,12 +374,50 @@ impl PageFetcher {
             {
                 request = request.header("Accept", "image/*");
             }
+            let mut explicit_cookie: Option<String> = None;
+            let mut has_user_agent = false;
             for (name, value) in &headers {
+                if name.eq_ignore_ascii_case("cookie") {
+                    explicit_cookie = Some(value.clone());
+                    continue;
+                }
+                if name.eq_ignore_ascii_case("user-agent") {
+                    has_user_agent = true;
+                }
                 request = request.header(name, value);
+            }
+            if let Some(sid) = source_id {
+                if let Some(jar_cookie) = self.cookies.cookie_header_for(sid, &url) {
+                    let merged =
+                        cookies::merge_cookie_headers(explicit_cookie.as_deref(), &jar_cookie);
+                    request = request.header(reqwest::header::COOKIE, merged);
+                } else if let Some(explicit) = explicit_cookie {
+                    request = request.header(reqwest::header::COOKIE, explicit);
+                }
+                if !has_user_agent
+                    && let Some(ua) = self.cookies.user_agent_for(sid)
+                {
+                    request = request.header(reqwest::header::USER_AGENT, ua);
+                }
+            } else if let Some(explicit) = explicit_cookie {
+                request = request.header(reqwest::header::COOKIE, explicit);
             }
             let response = request.timeout(remaining).send();
             token.check_active()?;
             let response = response.context("Request the comic image")?;
+            if let Some(sid) = source_id {
+                let set_cookies: Vec<&str> = response
+                    .headers()
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .collect();
+                if !set_cookies.is_empty() {
+                    let _ = self
+                        .cookies
+                        .store_response_cookies(sid, response.url(), &set_cookies);
+                }
+            }
             if !response.status().is_redirection() {
                 return Ok((
                     response

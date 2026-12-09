@@ -1,29 +1,120 @@
 //! Non-blocking background worker bridge moving ALL `SourceManager`, WASM,
-//! HTTP, and chapter download operations off the E-ink UI thread.
+//! HTTP, repository, and chapter download operations off the E-ink UI thread.
 //!
 //! Built directly on `kindle_eink_ui::{AppProxy, BackgroundWorker}` so the main
 //! `poll(2)` loop wakes cleanly via `WakePipe` only when background results arrive.
+//! Reuses a single persistent [`SourceManager`] (keeping its SQLite cache index,
+//! live `WasmSourcePool`, RFC 6265 `SourceCookieJar`, and rate-limit state warm
+//! across all background jobs).
 
 use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use kindle_eink_ui::{AppProxy, BackgroundWorker};
 
 use crate::domain::{Book, Chapter, DownloadJob, Page, SourceConfig};
-use crate::sources::{FetchPriority, SourceManager};
+use crate::sources::{FetchPriority, RepositorySource, SourceManager};
 
 use super::state::Action;
 
+/// Aggregate live download queue summary displayed in Settings, Downloads,
+/// and the unified reader's `"下载"` extension slot.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DownloadQueueStatus {
+    pub active: usize,
+    pub queued: usize,
+    pub paused: usize,
+    pub completed: usize,
+    pub failed: usize,
+}
+
+impl DownloadQueueStatus {
+    pub fn from_jobs(jobs: &[DownloadJob]) -> Self {
+        let mut status = Self::default();
+        for job in jobs {
+            match job.state.as_str() {
+                "downloading" => status.active += 1,
+                "queued" => status.queued += 1,
+                "paused" => status.paused += 1,
+                "completed" => status.completed += 1,
+                "failed" => status.failed += 1,
+                _ => {}
+            }
+        }
+        status
+    }
+
+    pub fn pending(&self) -> usize {
+        self.active + self.queued
+    }
+}
+
+#[derive(Clone)]
+struct SharedManagerSlot {
+    data_dir: PathBuf,
+    sources: Arc<RwLock<Vec<SourceConfig>>>,
+    manager: Arc<RwLock<Option<Arc<SourceManager>>>>,
+}
+
+impl SharedManagerSlot {
+    fn new(data_dir: PathBuf, sources: Vec<SourceConfig>) -> Self {
+        Self {
+            data_dir,
+            sources: Arc::new(RwLock::new(sources)),
+            manager: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    fn get_or_open(&self) -> anyhow::Result<Arc<SourceManager>> {
+        if let Ok(guard) = self.manager.read()
+            && let Some(mgr) = guard.as_ref()
+        {
+            return Ok(Arc::clone(mgr));
+        }
+        let sources_snapshot = self
+            .sources
+            .read()
+            .map_err(|_| anyhow::anyhow!("Source config lock poisoned"))?
+            .clone();
+        let mut guard = self
+            .manager
+            .write()
+            .map_err(|_| anyhow::anyhow!("SourceManager lock poisoned"))?;
+        if let Some(mgr) = guard.as_ref() {
+            return Ok(Arc::clone(mgr));
+        }
+        let created = Arc::new(SourceManager::new(&self.data_dir, &sources_snapshot)?);
+        *guard = Some(Arc::clone(&created));
+        Ok(created)
+    }
+
+    fn update_sources(&self, sources: Vec<SourceConfig>) {
+        if let Ok(mut guard) = self.sources.write() {
+            *guard = sources;
+        }
+        if let Ok(mut mgr) = self.manager.write() {
+            *mgr = None;
+        }
+    }
+
+    fn sources_snapshot(&self) -> Vec<SourceConfig> {
+        self.sources
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+}
+
 /// Non-blocking handle owned by `AidokuEinkApp` to dispatch source catalog,
-/// search, chapter/page metadata, remote page fetch, and background chapter
-/// download jobs without ever blocking `EinkApp::update()`.
+/// search, filters, repository install/refresh, chapter/page metadata, remote
+/// page fetch, and background chapter download jobs without ever blocking
+/// `EinkApp::update()`.
 pub struct SourceWorker {
     worker: BackgroundWorker<Action>,
     proxy: AppProxy<Action>,
-    data_dir: PathBuf,
-    sources: Arc<Vec<SourceConfig>>,
+    slot: SharedManagerSlot,
     offline: bool,
     paused_chapters: Arc<Mutex<HashSet<String>>>,
     cancelled_chapters: Arc<Mutex<HashSet<String>>>,
@@ -40,8 +131,7 @@ impl SourceWorker {
         Ok(Self {
             worker,
             proxy,
-            data_dir,
-            sources: Arc::new(sources),
+            slot: SharedManagerSlot::new(data_dir, sources),
             offline,
             paused_chapters: Arc::new(Mutex::new(HashSet::new())),
             cancelled_chapters: Arc::new(Mutex::new(HashSet::new())),
@@ -49,7 +139,13 @@ impl SourceWorker {
     }
 
     pub fn update_sources(&mut self, sources: Vec<SourceConfig>) {
-        self.sources = Arc::new(sources);
+        self.slot.update_sources(sources);
+    }
+
+    /// Access or initialize the shared pooled [`SourceManager`] (used by tests
+    /// and companion cookie import helpers).
+    pub fn shared_manager(&self) -> anyhow::Result<Arc<SourceManager>> {
+        self.slot.get_or_open()
     }
 
     /// Asynchronously load a source's browse catalog page off the UI thread.
@@ -57,13 +153,13 @@ impl SourceWorker {
         if self.offline {
             return;
         }
-        let data_dir = self.data_dir.clone();
-        let sources = Arc::clone(&self.sources);
+        let slot = self.slot.clone();
         let _ = self.worker.try_submit(move |token| {
             if token.is_cancelled() {
                 return None;
             }
-            let result = SourceManager::new(&data_dir, &sources)
+            let result = slot
+                .get_or_open()
                 .and_then(|mgr| mgr.browse_page(&source_id, page, &listing));
             if token.is_cancelled() {
                 return None;
@@ -83,18 +179,108 @@ impl SourceWorker {
         });
     }
 
+    /// Asynchronously fetch a source's filter definitions (`get_filters` / `filters.json`).
+    pub fn fetch_source_filters(&self, source_id: String) {
+        if self.offline {
+            return;
+        }
+        let slot = self.slot.clone();
+        let _ = self.worker.try_submit(move |token| {
+            if token.is_cancelled() {
+                return None;
+            }
+            let result = slot
+                .get_or_open()
+                .and_then(|mgr| mgr.filters(&source_id));
+            if token.is_cancelled() {
+                return None;
+            }
+            Some(match result {
+                Ok(filters) => Action::SourceFiltersLoaded {
+                    source_id,
+                    filters,
+                    error: None,
+                },
+                Err(err) => Action::SourceFiltersLoaded {
+                    source_id,
+                    filters: Vec::new(),
+                    error: Some(err.to_string()),
+                },
+            })
+        });
+    }
+
+    /// Asynchronously fetch a source repository index (`index.min.json`).
+    pub fn fetch_repository(&self, url: String) {
+        if self.offline {
+            return;
+        }
+        let slot = self.slot.clone();
+        let _ = self.worker.try_submit(move |token| {
+            if token.is_cancelled() {
+                return None;
+            }
+            let result = slot
+                .get_or_open()
+                .and_then(|mgr| mgr.fetch_repository(&url));
+            if token.is_cancelled() {
+                return None;
+            }
+            Some(match result {
+                Ok(repo) => Action::RepositoryLoaded {
+                    url,
+                    repository: Some(repo),
+                    error: None,
+                },
+                Err(err) => Action::RepositoryLoaded {
+                    url,
+                    repository: None,
+                    error: Some(err.to_string()),
+                },
+            })
+        });
+    }
+
+    /// Asynchronously install or update a `.aix` source package from a repository.
+    pub fn install_repository_source(&self, source: RepositorySource) {
+        if self.offline {
+            return;
+        }
+        let slot = self.slot.clone();
+        let _ = self.worker.try_submit(move |token| {
+            if token.is_cancelled() {
+                return None;
+            }
+            let result = slot
+                .get_or_open()
+                .and_then(|mgr| mgr.install_repository_source(&source));
+            if token.is_cancelled() {
+                return None;
+            }
+            Some(match result {
+                Ok(config) => Action::RepositorySourceInstalled {
+                    config: Some(config),
+                    error: None,
+                },
+                Err(err) => Action::RepositorySourceInstalled {
+                    config: None,
+                    error: Some(err.to_string()),
+                },
+            })
+        });
+    }
+
     /// Asynchronously search enabled online sources off the UI thread.
     pub fn fetch_search(&self, query: String) {
         if self.offline || query.trim().is_empty() {
             return;
         }
-        let data_dir = self.data_dir.clone();
-        let sources = Arc::clone(&self.sources);
+        let slot = self.slot.clone();
         let _ = self.worker.try_submit(move |token| {
             if token.is_cancelled() {
                 return None;
             }
-            let mgr = match SourceManager::new(&data_dir, &sources) {
+            let mgr = match slot.get_or_open() {
                 Ok(m) => m,
                 Err(err) => {
                     return Some(Action::SourceSearchCompleted {
@@ -104,6 +290,7 @@ impl SourceWorker {
                     });
                 }
             };
+            let sources = slot.sources_snapshot();
             let mut books = Vec::new();
             let mut seen = HashSet::new();
             let mut last_error = None;
@@ -137,14 +324,13 @@ impl SourceWorker {
         if self.offline || book.source_id == "local" {
             return;
         }
-        let data_dir = self.data_dir.clone();
-        let sources = Arc::clone(&self.sources);
+        let slot = self.slot.clone();
         let _ = self.worker.try_submit(move |token| {
             if token.is_cancelled() {
                 return None;
             }
             let book_id = book.id.clone();
-            let res = SourceManager::new(&data_dir, &sources).and_then(|mgr| mgr.chapters(&book));
+            let res = slot.get_or_open().and_then(|mgr| mgr.chapters(&book));
             if token.is_cancelled() {
                 return None;
             }
@@ -168,15 +354,15 @@ impl SourceWorker {
         if self.offline || book.source_id == "local" {
             return;
         }
-        let data_dir = self.data_dir.clone();
-        let sources = Arc::clone(&self.sources);
+        let slot = self.slot.clone();
         let _ = self.worker.try_submit(move |token| {
             if token.is_cancelled() {
                 return None;
             }
             let book_id = book.id.clone();
             let chapter_id = chapter.id.clone();
-            let res = SourceManager::new(&data_dir, &sources)
+            let res = slot
+                .get_or_open()
                 .and_then(|mgr| mgr.pages(&book, &chapter));
             if token.is_cancelled() {
                 return None;
@@ -198,20 +384,31 @@ impl SourceWorker {
         });
     }
 
-    /// Asynchronously fetch a single remote page image into the local disk cache.
-    pub fn fetch_remote_page(&self, chapter_id: String, page_idx: usize, page: Page) {
+    /// Asynchronously fetch a single remote page image into the local disk cache,
+    /// injecting per-source cookies and running `process_page_image` when exported.
+    pub fn fetch_remote_page(
+        &self,
+        source_id: String,
+        chapter_id: String,
+        page_idx: usize,
+        page: Page,
+    ) {
         if self.offline || page.url.is_empty() {
             return;
         }
-        let data_dir = self.data_dir.clone();
-        let sources = Arc::clone(&self.sources);
+        let slot = self.slot.clone();
         let _ = self.worker.try_submit(move |token| {
             if token.is_cancelled() {
                 return None;
             }
-            let path = SourceManager::new(&data_dir, &sources)
-                .ok()
-                .and_then(|mgr| mgr.fetch_page(&page, FetchPriority::Interactive, None).ok());
+            let path = slot.get_or_open().ok().and_then(|mgr| {
+                if source_id.is_empty() || source_id == "local" {
+                    mgr.fetch_page(&page, FetchPriority::Interactive, None).ok()
+                } else {
+                    mgr.fetch_page_for_source(&source_id, &page, FetchPriority::Interactive, None)
+                        .ok()
+                }
+            });
             if token.is_cancelled() {
                 return None;
             }
@@ -238,14 +435,13 @@ impl SourceWorker {
                 cancelled.remove(&ch.id);
             }
         }
-        let data_dir = self.data_dir.clone();
-        let sources = Arc::clone(&self.sources);
+        let slot = self.slot.clone();
         let proxy = self.proxy.clone();
         let paused = Arc::clone(&self.paused_chapters);
         let cancelled = Arc::clone(&self.cancelled_chapters);
 
         let _ = self.worker.try_submit(move |token| {
-            let mgr = match SourceManager::new(&data_dir, &sources) {
+            let mgr = match slot.get_or_open() {
                 Ok(m) => m,
                 Err(err) => {
                     for (ch, _) in chapters {
@@ -342,7 +538,17 @@ impl SourceWorker {
                     if page.local_path.as_ref().is_some_and(|p| p.is_file()) {
                         completed += 1;
                     } else if !page.url.is_empty() {
-                        match mgr.fetch_page(page, FetchPriority::Background, Some(&ch.id)) {
+                        let fetch_res = if book.source_id.is_empty() || book.source_id == "local" {
+                            mgr.fetch_page(page, FetchPriority::Background, Some(&ch.id))
+                        } else {
+                            mgr.fetch_page_for_source(
+                                &book.source_id,
+                                page,
+                                FetchPriority::Background,
+                                Some(&ch.id),
+                            )
+                        };
+                        match fetch_res {
                             Ok(local_path) => {
                                 page.local_path = Some(local_path);
                                 completed += 1;

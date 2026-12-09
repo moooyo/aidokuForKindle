@@ -17,6 +17,7 @@ dependencies = [
  "chrono",
  "clap",
  "ego-tree",
+ "encoding_rs",
  "flate2",
  "getrandom 0.3.4",
  "image",
@@ -29,6 +30,7 @@ dependencies = [
  "kindle-hw",
  "kindle-imaging",
  "kindle-ime",
+ "kindle-reader-kit",
  "libc",
  "png",
  "postcard",
@@ -364,6 +366,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -520,6 +528,20 @@ name = "embedded-io"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
+name = "encoding_rs"
+version = "0.8.44"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89253175e704ab869b04f9db224d38630e0211a53841a79181deae0889e169f5"
+dependencies = [
+ "cfg-if",
+ "core_detect",
+ "multiversion_no_op",
+ "rustversion",
+ "scopeguard",
+ "simdutf8",
+]
 
 [[package]]
 name = "equivalent"
@@ -1109,6 +1131,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kindle-book-kit"
+version = "0.1.0"
+dependencies = [
+ "kindle-eink-ui",
+ "kindle-hw",
+ "kindle-text-layout",
+]
+
+[[package]]
 name = "kindle-comic-kit"
 version = "0.1.0"
 dependencies = [
@@ -1205,6 +1236,18 @@ dependencies = [
  "kindle-storage",
  "libc",
  "log",
+]
+
+[[package]]
+name = "kindle-reader-kit"
+version = "0.1.0"
+dependencies = [
+ "kindle-book-kit",
+ "kindle-comic-kit",
+ "kindle-eink-ui",
+ "kindle-hw",
+ "kindle-imaging",
+ "kindle-text-layout",
 ]
 
 [[package]]
@@ -1360,6 +1403,12 @@ name = "multi-stash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "685a9ac4b61f4e728e1d2c6a7844609c16527aeb5e6c865915c08e619c16410f"
+
+[[package]]
+name = "multiversion_no_op"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "new_debug_unreachable"
@@ -1970,6 +2019,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
+name = "simdutf8"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
 name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2182,19 +2237,7 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "socket2",
- "tokio-macros",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "tokio-macros"
-version = "2.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]

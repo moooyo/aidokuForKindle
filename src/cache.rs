@@ -76,6 +76,7 @@ mod spatial_dither_serde {
         match val {
             Some(SpatialDither::Off) => serializer.serialize_some("off"),
             Some(SpatialDither::Bayer8) => serializer.serialize_some("bayer8_v1"),
+            Some(SpatialDither::BlueNoise) => serializer.serialize_some("blue_noise_v1"),
             Some(SpatialDither::FloydSteinberg) => serializer.serialize_some("floyd_steinberg_v1"),
             None => serializer.serialize_none(),
         }
@@ -90,6 +91,9 @@ mod spatial_dither_serde {
             None => Ok(None),
             Some("off") | Some("Off") | Some("none") => Ok(Some(SpatialDither::Off)),
             Some("bayer8") | Some("bayer8_v1") | Some("Bayer8") => Ok(Some(SpatialDither::Bayer8)),
+            Some("blue_noise") | Some("blue_noise_v1") | Some("BlueNoise") => {
+                Ok(Some(SpatialDither::BlueNoise))
+            }
             Some("floyd_steinberg")
             | Some("floyd_steinberg_v1")
             | Some("FloydSteinberg")

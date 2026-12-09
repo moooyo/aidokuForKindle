@@ -21,6 +21,7 @@ anyhow = "1"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 ego-tree = "0.10"
+encoding_rs = "0.8"
 flate2 = "1"
 getrandom = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
@@ -33,6 +34,7 @@ kindle-hot-pages = { path = "third_party/kindle-dev-kit/crates/kindle-hot-pages"
 kindle-hw = { path = "third_party/kindle-dev-kit/crates/kindle-hw" }
 kindle-imaging = { path = "third_party/kindle-dev-kit/crates/kindle-imaging", features = ["webp-luma", "turbo-jpeg", "png-luma"] }
 kindle-ime = { path = "third_party/kindle-dev-kit/crates/kindle-ime" }
+kindle-reader-kit = { path = "third_party/kindle-dev-kit/crates/kindle-reader-kit" }
 libc = "0.2"
 postcard = { version = "1.1", features = ["alloc", "use-std"] }
 png = "0.18"
@@ -44,7 +46,7 @@ scraper = "0.24"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs"] }
+tokio = { version = "1", features = ["rt", "time"] }
 url = "2"
 wasmi = "0.46"
 zip = { version = "4", default-features = false, features = ["deflate"] }
@@ -77,6 +79,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.kindle-imaging]
+opt-level = 3
+
+[profile.release.package.kindle-reader-kit]
 opt-level = 3
 
 [profile.release.package.kindle-text-layout]

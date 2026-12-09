@@ -110,3 +110,110 @@ pub struct Listing {
     pub name: String,
     pub kind: ListingKind,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FilterValue {
+    pub id: String,
+    pub value: FilterValueKind,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub enum FilterValueKind {
+    #[default]
+    None,
+    Text(String),
+    Sort {
+        index: i32,
+        ascending: bool,
+    },
+    Check(i32),
+    Select(String),
+    MultiSelect {
+        included: Vec<String>,
+        excluded: Vec<String>,
+    },
+    Range {
+        from: Option<f32>,
+        to: Option<f32>,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DynamicFilter {
+    pub id: String,
+    pub title: Option<String>,
+    pub kind: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HomeLayout {
+    pub components: Vec<HomeComponent>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HomeComponent {
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub value: HomeComponentValue,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub enum HomeComponentValue {
+    #[default]
+    Empty,
+    ImageScroller {
+        links: Vec<HomeLink>,
+    },
+    BigScroller {
+        entries: Vec<Manga>,
+        auto_scroll_interval: Option<f32>,
+    },
+    Scroller {
+        entries: Vec<HomeLink>,
+        listing: Option<Listing>,
+    },
+    MangaList {
+        ranking: bool,
+        page_size: Option<i32>,
+        entries: Vec<HomeLink>,
+        listing: Option<Listing>,
+    },
+    MangaChapterList {
+        page_size: Option<i32>,
+        entries: Vec<MangaWithChapter>,
+        listing: Option<Listing>,
+    },
+    Filters(Vec<HomeFilterItem>),
+    Links(Vec<HomeLink>),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HomeLink {
+    pub title: String,
+    pub image_url: Option<String>,
+    pub subtitle: Option<String>,
+    pub value: Option<HomeLinkValue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum HomeLinkValue {
+    Url(String),
+    Listing(Listing),
+    Manga(Manga),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MangaWithChapter {
+    pub manga: Manga,
+    pub chapter: Chapter,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HomeFilterItem {
+    pub title: String,
+    pub values: Option<Vec<FilterValue>>,
+}

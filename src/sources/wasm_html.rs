@@ -5,8 +5,8 @@
 //! documents directly; no Swift AidokuRunner code is included.
 
 use std::{
-    collections::{BTreeMap, HashSet},
-    sync::Arc,
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Result, bail, ensure};
@@ -45,12 +45,43 @@ pub enum HtmlOutput {
     Text(String),
 }
 
+#[derive(Debug, Default)]
+struct DomOverlay {
+    removed: HashSet<NodeId>,
+    text_overrides: HashMap<NodeId, String>,
+    html_overrides: HashMap<NodeId, String>,
+    attr_overrides: HashMap<(NodeId, String), Option<String>>,
+    prepended: HashMap<NodeId, Vec<String>>,
+    appended: HashMap<NodeId, Vec<String>>,
+}
+
+impl DomOverlay {
+    fn is_removed(&self, node: NodeRef<'_, Node>) -> bool {
+        if self.removed.is_empty() {
+            return false;
+        }
+        if self.removed.contains(&node.id()) {
+            return true;
+        }
+        node.ancestors().any(|anc| self.removed.contains(&anc.id()))
+    }
+
+    fn effective_attr(&self, element: ElementRef<'_>, key: &str) -> Option<String> {
+        let lower = key.to_ascii_lowercase();
+        if let Some(overridden) = self.attr_overrides.get(&(element.id(), lower)) {
+            return overridden.clone();
+        }
+        element.attr(key).map(str::to_owned)
+    }
+}
+
 #[derive(Debug)]
 struct HtmlDocument {
     html: Html,
     base_url: String,
     input_bytes: usize,
     node_count: usize,
+    overlay: Mutex<DomOverlay>,
 }
 
 #[derive(Debug, Clone)]
@@ -102,10 +133,6 @@ impl HtmlStore {
                 );
                 return Ok(HtmlOutput::Text(unescape_text(text)));
             }
-            "set_attr" | "remove_attr" | "set_text" | "set_html" | "prepend" | "append"
-            | "add_class" | "remove_class" | "remove" => {
-                bail!("Unsupported Aidoku HTML mutation: html::{name}")
-            }
             _ => {}
         }
 
@@ -113,7 +140,149 @@ impl HtmlStore {
             return Ok(HtmlOutput::Int(-1));
         };
 
-        let first = handle.nodes.first().copied();
+        // Handle DOM mutation helpers via the document's overlay map.
+        if matches!(
+            name,
+            "remove"
+                | "set_text"
+                | "set_attr"
+                | "remove_attr"
+                | "add_class"
+                | "remove_class"
+                | "set_html"
+                | "prepend"
+                | "append"
+        ) {
+            ensure!(
+                text.len() <= MAX_HTML_BYTES && other.len() <= MAX_HTML_BYTES,
+                "Aidoku HTML mutation payload exceeds its byte limit"
+            );
+            let mut overlay = handle
+                .document
+                .overlay
+                .lock()
+                .map_err(|_| anyhow::anyhow!("HTML document overlay lock poisoned"))?;
+            match name {
+                "remove" => {
+                    for &id in &handle.nodes {
+                        overlay.removed.insert(id);
+                    }
+                }
+                "set_text" => {
+                    for &id in &handle.nodes {
+                        overlay.text_overrides.insert(id, text.to_owned());
+                        overlay.html_overrides.remove(&id);
+                        overlay.prepended.remove(&id);
+                        overlay.appended.remove(&id);
+                    }
+                }
+                "set_html" => {
+                    let parsed = Html::parse_fragment(text);
+                    let plain = parsed.root_element().text().collect::<String>();
+                    for &id in &handle.nodes {
+                        overlay.html_overrides.insert(id, text.to_owned());
+                        overlay.text_overrides.insert(id, plain.clone());
+                        overlay.prepended.remove(&id);
+                        overlay.appended.remove(&id);
+                    }
+                }
+                "prepend" => {
+                    let parsed = Html::parse_fragment(text);
+                    let plain = parsed.root_element().text().collect::<String>();
+                    for &id in &handle.nodes {
+                        overlay.prepended.entry(id).or_default().insert(0, plain.clone());
+                    }
+                }
+                "append" => {
+                    let parsed = Html::parse_fragment(text);
+                    let plain = parsed.root_element().text().collect::<String>();
+                    for &id in &handle.nodes {
+                        overlay.appended.entry(id).or_default().push(plain.clone());
+                    }
+                }
+                "set_attr" => {
+                    let key = text.to_ascii_lowercase();
+                    for &id in &handle.nodes {
+                        overlay
+                            .attr_overrides
+                            .insert((id, key.clone()), Some(other.to_owned()));
+                    }
+                }
+                "remove_attr" => {
+                    let key = text.to_ascii_lowercase();
+                    for &id in &handle.nodes {
+                        overlay.attr_overrides.insert((id, key.clone()), None);
+                    }
+                }
+                "add_class" => {
+                    let to_add: Vec<&str> = text.split_whitespace().collect();
+                    for &id in &handle.nodes {
+                        let Some(node) = handle.document.html.tree.get(id) else {
+                            continue;
+                        };
+                        let Some(element) = ElementRef::wrap(node) else {
+                            continue;
+                        };
+                        let current = overlay
+                            .effective_attr(element, "class")
+                            .unwrap_or_default();
+                        let mut classes: Vec<String> =
+                            current.split_whitespace().map(str::to_owned).collect();
+                        for cls in &to_add {
+                            if !classes.iter().any(|c| c == cls) {
+                                classes.push((*cls).to_owned());
+                            }
+                        }
+                        overlay
+                            .attr_overrides
+                            .insert((id, "class".to_owned()), Some(classes.join(" ")));
+                    }
+                }
+                "remove_class" => {
+                    let to_remove: HashSet<&str> = text.split_whitespace().collect();
+                    for &id in &handle.nodes {
+                        let Some(node) = handle.document.html.tree.get(id) else {
+                            continue;
+                        };
+                        let Some(element) = ElementRef::wrap(node) else {
+                            continue;
+                        };
+                        let current = overlay
+                            .effective_attr(element, "class")
+                            .unwrap_or_default();
+                        let remaining: Vec<&str> = current
+                            .split_whitespace()
+                            .filter(|c| !to_remove.contains(c))
+                            .collect();
+                        overlay
+                            .attr_overrides
+                            .insert((id, "class".to_owned()), Some(remaining.join(" ")));
+                    }
+                }
+                _ => unreachable!(),
+            }
+            return Ok(HtmlOutput::Int(0));
+        }
+
+        let overlay = handle
+            .document
+            .overlay
+            .lock()
+            .map_err(|_| anyhow::anyhow!("HTML document overlay lock poisoned"))?;
+        let active_nodes: Vec<NodeId> = handle
+            .nodes
+            .iter()
+            .copied()
+            .filter(|id| {
+                handle
+                    .document
+                    .html
+                    .tree
+                    .get(*id)
+                    .is_some_and(|node| !overlay.is_removed(node))
+            })
+            .collect();
+        let first = active_nodes.first().copied();
         let first_node = first.and_then(|id| handle.document.html.tree.get(id));
 
         let output = match name {
@@ -122,15 +291,16 @@ impl HtmlStore {
             } else {
                 first_node.map(node_kind).unwrap_or(0)
             }),
-            "size" => HtmlOutput::Int(handle.nodes.len().min(i32::MAX as usize) as i32),
+            "size" => HtmlOutput::Int(active_nodes.len().min(i32::MAX as usize) as i32),
             "get" | "first" | "last" => {
                 let id = match name {
                     "first" => first,
-                    "last" => handle.nodes.last().copied(),
+                    "last" => active_nodes.last().copied(),
                     _ => usize::try_from(index)
                         .ok()
-                        .and_then(|value| handle.nodes.get(value).copied()),
+                        .and_then(|value| active_nodes.get(value).copied()),
                 };
+                drop(overlay);
                 return match id {
                     Some(id) => self.store(Handle {
                         document: handle.document,
@@ -146,7 +316,7 @@ impl HtmlStore {
                 };
                 let mut selected = Vec::new();
                 let mut seen = HashSet::new();
-                for id in &handle.nodes {
+                for id in &active_nodes {
                     let Some(node) = handle.document.html.tree.get(*id) else {
                         continue;
                     };
@@ -156,11 +326,13 @@ impl HtmlStore {
                                 .document
                                 .html
                                 .select(&selector)
+                                .filter(|element| !overlay.is_removed(**element))
                                 .map(|element| element.id())
                                 .collect()
                         } else if let Some(element) = ElementRef::wrap(node) {
                             element
                                 .select(&selector)
+                                .filter(|element| !overlay.is_removed(**element))
                                 .map(|element| element.id())
                                 .collect()
                         } else {
@@ -172,6 +344,7 @@ impl HtmlStore {
                         }
                     }
                 }
+                drop(overlay);
                 if name == "select_first" {
                     selected.truncate(1);
                     if selected.is_empty() {
@@ -187,36 +360,51 @@ impl HtmlStore {
             "children" | "child_nodes" | "parent" | "siblings" | "next" | "previous" => {
                 let mut selected = Vec::new();
                 let mut seen = HashSet::new();
-                for id in &handle.nodes {
+                for id in &active_nodes {
                     let Some(node) = handle.document.html.tree.get(*id) else {
                         continue;
                     };
                     let relatives: Vec<_> = match name {
                         "children" => node
                             .children()
-                            .filter(|child| child.value().is_element())
+                            .filter(|child| {
+                                child.value().is_element() && !overlay.is_removed(*child)
+                            })
                             .collect(),
-                        "child_nodes" => node.children().collect(),
-                        "parent" => node.parent().into_iter().collect(),
+                        "child_nodes" => node
+                            .children()
+                            .filter(|child| !overlay.is_removed(*child))
+                            .collect(),
+                        "parent" => node
+                            .parent()
+                            .filter(|parent| !overlay.is_removed(*parent))
+                            .into_iter()
+                            .collect(),
                         "siblings" => node
                             .parent()
                             .map(|parent| {
                                 parent
                                     .children()
                                     .filter(|sibling| {
-                                        sibling.id() != node.id() && sibling.value().is_element()
+                                        sibling.id() != node.id()
+                                            && sibling.value().is_element()
+                                            && !overlay.is_removed(*sibling)
                                     })
                                     .collect()
                             })
                             .unwrap_or_default(),
                         "next" => node
                             .next_siblings()
-                            .find(|sibling| sibling.value().is_element())
+                            .find(|sibling| {
+                                sibling.value().is_element() && !overlay.is_removed(*sibling)
+                            })
                             .into_iter()
                             .collect(),
                         "previous" => node
                             .prev_siblings()
-                            .find(|sibling| sibling.value().is_element())
+                            .find(|sibling| {
+                                sibling.value().is_element() && !overlay.is_removed(*sibling)
+                            })
                             .into_iter()
                             .collect(),
                         _ => Vec::new(),
@@ -227,6 +415,7 @@ impl HtmlStore {
                         }
                     }
                 }
+                drop(overlay);
                 let list = matches!(name, "children" | "child_nodes" | "siblings");
                 if !list {
                     selected.truncate(1);
@@ -243,12 +432,11 @@ impl HtmlStore {
             "base_uri" => HtmlOutput::Text(handle.document.base_url.clone()),
             "has_attr" | "attr" => {
                 let key = text.strip_prefix("abs:").unwrap_or(text);
-                let attribute = handle
-                    .nodes
+                let attribute = active_nodes
                     .iter()
                     .filter_map(|id| handle.document.html.tree.get(*id))
                     .filter_map(ElementRef::wrap)
-                    .find_map(|element| element.attr(key).map(str::to_owned));
+                    .find_map(|element| overlay.effective_attr(element, key));
                 if name == "has_attr" {
                     HtmlOutput::Int(i32::from(attribute.is_some()))
                 } else if let Some(value) = attribute {
@@ -266,9 +454,8 @@ impl HtmlStore {
                 match name {
                     "id" => HtmlOutput::Text(
                         element
-                            .and_then(|value| value.value().id())
-                            .unwrap_or_default()
-                            .into(),
+                            .and_then(|value| overlay.effective_attr(value, "id"))
+                            .unwrap_or_default(),
                     ),
                     "tag_name" => HtmlOutput::Text(
                         element
@@ -277,27 +464,30 @@ impl HtmlStore {
                     ),
                     "class_name" => HtmlOutput::Text(
                         element
-                            .and_then(|value| value.attr("class"))
-                            .unwrap_or_default()
-                            .into(),
+                            .and_then(|value| overlay.effective_attr(value, "class"))
+                            .unwrap_or_default(),
                     ),
-                    _ => {
-                        HtmlOutput::Int(i32::from(element.is_some_and(|value| {
-                            value.value().classes().any(|class| class == text)
-                        })))
-                    }
+                    _ => HtmlOutput::Int(i32::from(element.is_some_and(|value| {
+                        overlay
+                            .effective_attr(value, "class")
+                            .is_some_and(|classes| classes.split_whitespace().any(|c| c == text))
+                    }))),
                 }
             }
             "text" | "untrimmed_text" | "own_text" | "data" => {
                 let mut content = String::new();
-                for id in &handle.nodes {
+                for id in &active_nodes {
                     let Some(node) = handle.document.html.tree.get(*id) else {
                         continue;
                     };
                     if handle.list && !content.is_empty() && name != "data" {
                         append_limited(&mut content, " ", MAX_HTML_BYTES)?;
                     }
-                    append_limited(&mut content, &node_text(node, name)?, MAX_HTML_BYTES)?;
+                    append_limited(
+                        &mut content,
+                        &node_text(node, name, &overlay)?,
+                        MAX_HTML_BYTES,
+                    )?;
                 }
                 if matches!(name, "text" | "own_text") {
                     let mut normalized = String::with_capacity(content.len());
@@ -313,11 +503,15 @@ impl HtmlStore {
             }
             "html" | "outer_html" => {
                 let mut output = String::new();
-                for id in &handle.nodes {
+                for id in &active_nodes {
                     let Some(node) = handle.document.html.tree.get(*id) else {
                         continue;
                     };
-                    if node.value().is_document() || node.value().is_fragment() {
+                    if name == "html"
+                        && let Some(overridden) = overlay.html_overrides.get(id)
+                    {
+                        append_limited(&mut output, overridden, MAX_HTML_BYTES)?;
+                    } else if node.value().is_document() || node.value().is_fragment() {
                         append_limited(&mut output, &handle.document.html.html(), MAX_HTML_BYTES)?;
                     } else if let Some(element) = ElementRef::wrap(node) {
                         append_limited(
@@ -391,6 +585,7 @@ impl HtmlStore {
                 base_url: base,
                 input_bytes,
                 node_count,
+                overlay: Mutex::new(DomOverlay::default()),
             }),
             nodes: vec![root],
             list: false,
@@ -470,18 +665,68 @@ fn node_kind(node: NodeRef<'_, Node>) -> i32 {
     }
 }
 
-fn node_text(node: NodeRef<'_, Node>, operation: &str) -> Result<String> {
+fn node_text(node: NodeRef<'_, Node>, operation: &str, overlay: &DomOverlay) -> Result<String> {
+    if overlay.is_removed(node) {
+        return Ok(String::new());
+    }
     if operation == "own_text" {
         let mut output = String::new();
-        for value in node.children().filter_map(|child| child.value().as_text()) {
-            append_limited(&mut output, value, MAX_HTML_BYTES)?;
+        if let Some(prepended) = overlay.prepended.get(&node.id()) {
+            for piece in prepended {
+                append_limited(&mut output, piece, MAX_HTML_BYTES)?;
+            }
+        }
+        if let Some(overridden) = overlay.text_overrides.get(&node.id()) {
+            append_limited(&mut output, overridden, MAX_HTML_BYTES)?;
+        } else {
+            for child in node.children() {
+                if overlay.removed.contains(&child.id()) {
+                    continue;
+                }
+                if let Some(value) = child.value().as_text() {
+                    append_limited(&mut output, value, MAX_HTML_BYTES)?;
+                }
+            }
+        }
+        if let Some(appended) = overlay.appended.get(&node.id()) {
+            for piece in appended {
+                append_limited(&mut output, piece, MAX_HTML_BYTES)?;
+            }
         }
         return Ok(output);
     }
     let mut output = String::new();
+    let mut removed_depth = 0usize;
+    let mut override_depth = 0usize;
     for edge in node.traverse() {
         match edge {
             Edge::Open(current) => {
+                if removed_depth > 0 {
+                    removed_depth += 1;
+                    continue;
+                }
+                if overlay.removed.contains(&current.id()) {
+                    removed_depth = 1;
+                    continue;
+                }
+                if override_depth > 0 {
+                    override_depth += 1;
+                    continue;
+                }
+                if let Some(prepended) = overlay.prepended.get(&current.id())
+                    && operation != "data"
+                {
+                    for piece in prepended {
+                        append_limited(&mut output, piece, MAX_HTML_BYTES)?;
+                    }
+                }
+                if let Some(overridden) = overlay.text_overrides.get(&current.id()) {
+                    if operation != "data" {
+                        append_limited(&mut output, overridden, MAX_HTML_BYTES)?;
+                    }
+                    override_depth = 1;
+                    continue;
+                }
                 if let Node::Text(value) = current.value() {
                     let data = current
                         .parent()
@@ -502,6 +747,29 @@ fn node_text(node: NodeRef<'_, Node>, operation: &str) -> Result<String> {
                 }
             }
             Edge::Close(current) => {
+                if removed_depth > 0 {
+                    removed_depth -= 1;
+                    continue;
+                }
+                if override_depth > 0 {
+                    override_depth -= 1;
+                    if override_depth == 0
+                        && let Some(appended) = overlay.appended.get(&current.id())
+                        && operation != "data"
+                    {
+                        for piece in appended {
+                            append_limited(&mut output, piece, MAX_HTML_BYTES)?;
+                        }
+                    }
+                    continue;
+                }
+                if let Some(appended) = overlay.appended.get(&current.id())
+                    && operation != "data"
+                {
+                    for piece in appended {
+                        append_limited(&mut output, piece, MAX_HTML_BYTES)?;
+                    }
+                }
                 if operation == "text"
                     && current
                         .value()
@@ -721,7 +989,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_mutation_is_an_error_and_invalid_selectors_are_reported() {
+    fn unknown_capability_is_an_error_and_invalid_selectors_are_reported() {
         let mut store = HtmlStore::default();
         let root = descriptor(store.dispatch("parse", 0, 0, "<p>Text</p>", "").unwrap());
         assert_eq!(
@@ -730,8 +998,80 @@ mod tests {
         );
         assert!(
             store
-                .dispatch("set_text", root, 0, "Replacement", "")
+                .dispatch("nonexistent_op", root, 0, "", "")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn html_remove_and_overlay_mutations_strip_ads_and_override_attrs_and_text() {
+        let mut store = HtmlStore::default();
+        let root = descriptor(
+            store
+                .dispatch(
+                    "parse",
+                    0,
+                    0,
+                    "<article><p>Real synopsis</p><div class='ad'><span>Buy now!</span></div><p class='note'>Keep me</p></article>",
+                    "https://example.test/",
+                )
+                .unwrap(),
+        );
+        let ads = descriptor(store.dispatch("select", root, 0, ".ad", "").unwrap());
+        assert_eq!(descriptor(store.dispatch("remove", ads, 0, "", "").unwrap()), 0);
+
+        let article = descriptor(store.dispatch("select_first", root, 0, "article", "").unwrap());
+        assert_eq!(
+            text(store.dispatch("text", article, 0, "", "").unwrap()),
+            "Real synopsis Keep me"
+        );
+        // Removed nodes are no longer matched by subsequent CSS selections.
+        assert_eq!(
+            descriptor(store.dispatch("select_first", root, 0, ".ad span", "").unwrap()),
+            -5
+        );
+
+        // Text, attribute, and class overrides work cleanly via the overlay map.
+        let note = descriptor(store.dispatch("select_first", root, 0, "p.note", "").unwrap());
+        assert_eq!(
+            descriptor(store.dispatch("set_text", note, 0, "Updated note", "").unwrap()),
+            0
+        );
+        assert_eq!(
+            text(store.dispatch("text", article, 0, "", "").unwrap()),
+            "Real synopsis Updated note"
+        );
+        assert_eq!(
+            descriptor(store.dispatch("set_attr", note, 0, "data-id", "42").unwrap()),
+            0
+        );
+        assert_eq!(
+            text(store.dispatch("attr", note, 0, "data-id", "").unwrap()),
+            "42"
+        );
+        assert_eq!(
+            descriptor(store.dispatch("remove_attr", note, 0, "data-id", "").unwrap()),
+            0
+        );
+        assert_eq!(
+            descriptor(store.dispatch("has_attr", note, 0, "data-id", "").unwrap()),
+            0
+        );
+        assert_eq!(
+            descriptor(store.dispatch("add_class", note, 0, "featured", "").unwrap()),
+            0
+        );
+        assert_eq!(
+            descriptor(store.dispatch("has_class", note, 0, "featured", "").unwrap()),
+            1
+        );
+        assert_eq!(
+            descriptor(store.dispatch("remove_class", note, 0, "note", "").unwrap()),
+            0
+        );
+        assert_eq!(
+            descriptor(store.dispatch("has_class", note, 0, "note", "").unwrap()),
+            0
         );
     }
 

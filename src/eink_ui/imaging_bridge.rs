@@ -24,8 +24,9 @@ use kindle_eink_ui::{GrayImageRef, Rotation, SurfaceClass, SurfaceGeometry};
 use kindle_hw::epdc::{FrameRenderSpec, encode_native_gray};
 use kindle_hw::profile::DeviceProfile;
 use kindle_imaging::{
-    FitMode, FitOptions, SourceRect, SpatialDither, apply_spatial_dither, plan_image_fit,
-    preencode_native_gray, resize_gray_triangle_q15,
+    DoubleSpreadComposer, FitMode, FitOptions, SourceRect, SpatialDither, SpreadOrder,
+    VerticalStripCompositor, apply_lut_inplace, apply_spatial_dither, apply_unsharp_mask_gray8,
+    build_linear_contrast_lut, plan_image_fit, preencode_native_gray, resize_gray_triangle_q15,
 };
 
 use crate::domain::Page;
@@ -514,7 +515,126 @@ pub fn render_panel_box_to_fb(
     ))
 }
 
-/// Slice a continuous vertical strip page at `offset_y` into the full viewport.
+/// Post-process a prepared manga page with optional linear contrast, unsharp-mask
+/// sharpening, and spatial dithering when non-default adjustments are active,
+/// preserving the zero-copy fast path when `contrast == 0 && sharpen <= 0.05`.
+#[allow(clippy::too_many_arguments)]
+pub fn pack_prepared_page_with_adjustments(
+    prepared: &PreparedComicPage,
+    fb_spec: FrameRenderSpec,
+    dark_mode: bool,
+    contrast: i32,
+    sharpen: f32,
+    dither: SpatialDither,
+    generation: u64,
+) -> GrayImageRef {
+    let needs_post = contrast != 0 || (sharpen.is_finite() && sharpen > 0.05);
+    if !needs_post {
+        return pack_prepared_page_to_fb(prepared, fb_spec, dark_mode, generation);
+    }
+    let rotation = Rotation::from_degrees(fb_spec.rotation);
+    let (canvas_w, canvas_h) = match rotation {
+        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
+        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
+    };
+    if let Some(ref canonical) = prepared.canonical_gray {
+        let mut pixels = canonical.to_vec();
+        if contrast != 0 {
+            let lut = build_linear_contrast_lut(contrast);
+            apply_lut_inplace(&mut pixels, &lut);
+        }
+        if sharpen.is_finite() && sharpen > 0.05 {
+            apply_unsharp_mask_gray8(
+                &mut pixels,
+                prepared.display_width as usize,
+                prepared.display_height as usize,
+                sharpen,
+            );
+        }
+        let _ = apply_spatial_dither(
+            &mut pixels,
+            prepared.display_width as usize,
+            prepared.display_height as usize,
+            dither,
+        );
+        if dark_mode {
+            for p in &mut pixels {
+                *p = 255u8.saturating_sub(*p);
+            }
+        }
+        return pack_upright_buffer_to_fb(
+            &pixels,
+            prepared.display_width,
+            prepared.display_height,
+            canvas_w,
+            canvas_h,
+            fb_spec,
+            if dark_mode { 0x00 } else { 0xFF },
+            generation,
+        );
+    }
+    pack_prepared_page_to_fb(prepared, fb_spec, dark_mode, generation)
+}
+
+/// Slice a multi-image continuous vertical webtoon strip at `offset_y` using
+/// [`kindle_imaging::VerticalStripCompositor`], scaling each strip image to full
+/// viewport width and slicing seamlessly across adjacent strip boundaries.
+#[allow(clippy::too_many_arguments)]
+pub fn render_vertical_strip_to_fb(
+    strip_pages: &[(&[u8], u32, u32)],
+    offset_y: u32,
+    fb_spec: FrameRenderSpec,
+    dither: SpatialDither,
+    dark_mode: bool,
+    contrast: i32,
+    sharpen: f32,
+    generation: u64,
+) -> Option<GrayImageRef> {
+    let rotation = Rotation::from_degrees(fb_spec.rotation);
+    let (canvas_w, canvas_h) = match rotation {
+        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
+        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
+    };
+    if strip_pages.is_empty() || canvas_w == 0 || canvas_h == 0 {
+        return None;
+    }
+    let mut compositor = VerticalStripCompositor::new(canvas_w).with_background(0xFF);
+    for &(pixels, w, h) in strip_pages {
+        if w > 0 && h > 0 && pixels.len() >= (w as usize) * (h as usize) {
+            let _ = compositor.push_image(pixels.to_vec(), w, h);
+        }
+    }
+    if compositor.tile_count() == 0 {
+        return None;
+    }
+    let clamped_off = offset_y.min(compositor.total_height().saturating_sub(canvas_h));
+    let mut frame = compositor.render_viewport(clamped_off, canvas_h).ok()?;
+    if contrast != 0 {
+        let lut = build_linear_contrast_lut(contrast);
+        apply_lut_inplace(&mut frame, &lut);
+    }
+    if sharpen.is_finite() && sharpen > 0.05 {
+        apply_unsharp_mask_gray8(&mut frame, canvas_w as usize, canvas_h as usize, sharpen);
+    }
+    let _ = apply_spatial_dither(&mut frame, canvas_w as usize, canvas_h as usize, dither);
+    if dark_mode {
+        for p in &mut frame {
+            *p = 255u8.saturating_sub(*p);
+        }
+    }
+    Some(pack_upright_buffer_to_fb(
+        &frame,
+        canvas_w,
+        canvas_h,
+        canvas_w,
+        canvas_h,
+        fb_spec,
+        if dark_mode { 0x00 } else { 0xFF },
+        generation,
+    ))
+}
+
+/// Slice a single continuous vertical strip page at `offset_y` into the full viewport.
 #[allow(clippy::too_many_arguments)]
 pub fn render_vertical_slice_to_fb(
     canonical_gray: &[u8],
@@ -526,55 +646,21 @@ pub fn render_vertical_slice_to_fb(
     dark_mode: bool,
     generation: u64,
 ) -> Option<GrayImageRef> {
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
-    };
-    if src_w == 0 || src_h == 0 {
-        return None;
-    }
-    // Scale the strip to full viewport width; compute matching source window.
-    let scale = (canvas_w as f64) / (src_w as f64);
-    let scaled_h = ((src_h as f64) * scale).round().max(1.0) as u32;
-    let clamped_off = offset_y.min(scaled_h.saturating_sub(canvas_h));
-    let vis_scaled_h = scaled_h.saturating_sub(clamped_off).min(canvas_h).max(1);
-
-    let sy = ((clamped_off as f64) / scale).floor() as u32;
-    let sh = ((vis_scaled_h as f64) / scale).ceil().max(1.0) as u32;
-    let crop = SourceRect {
-        x: 0,
-        y: sy.min(src_h.saturating_sub(1)),
-        width: src_w,
-        height: sh.min(src_h.saturating_sub(sy.min(src_h.saturating_sub(1)))).max(1),
-    };
-    let mut resized =
-        resize_gray_triangle_q15(canonical_gray, src_w, src_h, crop, canvas_w, vis_scaled_h).ok()?;
-    let _ = apply_spatial_dither(
-        &mut resized,
-        canvas_w as usize,
-        vis_scaled_h as usize,
-        dither,
-    );
-    if dark_mode {
-        for p in &mut resized {
-            *p = 255u8.saturating_sub(*p);
-        }
-    }
-    Some(pack_upright_buffer_to_fb(
-        &resized,
-        canvas_w,
-        vis_scaled_h,
-        canvas_w,
-        canvas_h,
+    render_vertical_strip_to_fb(
+        &[(canonical_gray, src_w, src_h)],
+        offset_y,
         fb_spec,
-        if dark_mode { 0x00 } else { 0xFF },
+        dither,
+        dark_mode,
+        0,
+        0.0,
         generation,
-    ))
+    )
 }
 
 /// Composite two pages side-by-side (`left`, `right`) onto the full framebuffer
-/// canvas for [`kindle_comic_kit::ReadingMode::DoubleSpread`].
+/// canvas via [`kindle_imaging::DoubleSpreadComposer`] for
+/// [`kindle_comic_kit::ReadingMode::DoubleSpread`].
 pub fn render_double_spread_to_fb(
     left: Option<&PreparedComicPage>,
     right: Option<&PreparedComicPage>,
@@ -587,66 +673,60 @@ pub fn render_double_spread_to_fb(
         Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
         Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
     };
-    let gutter = 8u32;
-    let half_w = canvas_w.saturating_sub(gutter) / 2;
-    if half_w == 0 || canvas_h == 0 {
+    if canvas_w < 2 || canvas_h == 0 {
         return None;
     }
     let paper = if dark_mode { 0x00u8 } else { 0xFFu8 };
-    let mut canvas = vec![paper; (canvas_w as usize) * (canvas_h as usize)];
 
-    let mut blit_half = |page: &PreparedComicPage, x_origin: u32, align_right: bool| {
-        let Some(ref src) = page.canonical_gray else {
-            return;
-        };
-        let Some(plan) = plan_image_fit(
-            page.display_width,
-            page.display_height,
-            half_w,
-            canvas_h,
-            FitMode::Contain,
-            FitOptions {
-                allow_upscale: true,
-            },
-        ) else {
-            return;
-        };
-        let Ok(mut resized) = resize_gray_triangle_q15(
-            src,
-            page.display_width,
-            page.display_height,
-            SourceRect::full(page.display_width, page.display_height),
-            plan.dst_width,
-            plan.dst_height,
-        ) else {
-            return;
-        };
+    // When both pages are present with canonical gray buffers, compose directly
+    // via `kindle_imaging::DoubleSpreadComposer` (LTR order here because caller
+    // already resolved `left` and `right` slots according to RTL/LTR spread rules).
+    let mut canvas = if let (Some(l), Some(r)) = (left, right)
+        && let (Some(l_gray), Some(r_gray)) = (&l.canonical_gray, &r.canonical_gray)
+    {
+        let composer = DoubleSpreadComposer::new(SpreadOrder::Ltr)
+            .with_gutter(8)
+            .with_background(0xFF);
+        let composed = composer
+            .compose_pair(
+                (l_gray, l.display_width, l.display_height),
+                (r_gray, r.display_width, r.display_height),
+                canvas_w,
+                canvas_h,
+            )
+            .ok()?;
+        let mut pixels = composed.pixels;
         if dark_mode {
-            for p in &mut resized {
+            for p in &mut pixels {
                 *p = 255u8.saturating_sub(*p);
             }
         }
-        let ox = if align_right {
-            x_origin + half_w.saturating_sub(plan.dst_width)
-        } else {
-            x_origin
-        };
-        let oy = canvas_h.saturating_sub(plan.dst_height) / 2;
-        for row in 0..plan.dst_height as usize {
-            let dst_off = ((oy as usize) + row) * (canvas_w as usize) + (ox as usize);
-            let src_off = row * (plan.dst_width as usize);
-            canvas[dst_off..dst_off + plan.dst_width as usize]
-                .copy_from_slice(&resized[src_off..src_off + plan.dst_width as usize]);
+        pixels
+    } else {
+        // Single-sided spread fallback (e.g. cover or trailing lone page).
+        let single = left.or(right)?;
+        let src = single.canonical_gray.as_ref()?;
+        let mut pixels = src.to_vec();
+        if dark_mode {
+            for p in &mut pixels {
+                *p = 255u8.saturating_sub(*p);
+            }
         }
+        return Some(pack_upright_buffer_to_fb(
+            &pixels,
+            single.display_width,
+            single.display_height,
+            canvas_w,
+            canvas_h,
+            fb_spec,
+            paper,
+            generation,
+        ));
     };
 
-    if let Some(l) = left {
-        blit_half(l, 0, true);
+    if canvas.len() != (canvas_w as usize) * (canvas_h as usize) {
+        canvas.resize((canvas_w as usize) * (canvas_h as usize), paper);
     }
-    if let Some(r) = right {
-        blit_half(r, half_w + gutter, false);
-    }
-
     let preencoded = preencode_native_gray(
         &canvas,
         canvas_w,
@@ -661,6 +741,73 @@ pub fn render_double_spread_to_fb(
         generation,
         SurfaceClass::PhotoRaw,
     ))
+}
+
+/// Split a wide landscape two-page spread into two portrait half-frames in reading
+/// order via [`kindle_imaging::DoubleSpreadComposer::split_wide_spread`] (ideal for KPW6).
+#[allow(clippy::too_many_arguments)]
+pub fn split_wide_spread_to_fb(
+    canonical_gray: &[u8],
+    src_w: u32,
+    src_h: u32,
+    rtl: bool,
+    fb_spec: FrameRenderSpec,
+    dither: SpatialDither,
+    dark_mode: bool,
+    generation: u64,
+) -> Option<[GrayImageRef; 2]> {
+    if !DoubleSpreadComposer::is_wide_spread(src_w, src_h) {
+        return None;
+    }
+    let rotation = Rotation::from_degrees(fb_spec.rotation);
+    let (canvas_w, canvas_h) = match rotation {
+        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
+        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
+    };
+    let composer = DoubleSpreadComposer::new(if rtl {
+        SpreadOrder::Rtl
+    } else {
+        SpreadOrder::Ltr
+    })
+    .with_background(0xFF);
+    let [mut first, mut second] = composer
+        .split_wide_spread(canonical_gray, src_w, src_h, canvas_w, canvas_h)
+        .ok()?;
+    for half in [&mut first, &mut second] {
+        let _ = apply_spatial_dither(
+            &mut half.pixels,
+            half.width as usize,
+            half.height as usize,
+            dither,
+        );
+        if dark_mode {
+            for p in &mut half.pixels {
+                *p = 255u8.saturating_sub(*p);
+            }
+        }
+    }
+    let paper = if dark_mode { 0x00 } else { 0xFF };
+    let img0 = pack_upright_buffer_to_fb(
+        &first.pixels,
+        first.width,
+        first.height,
+        canvas_w,
+        canvas_h,
+        fb_spec,
+        paper,
+        generation,
+    );
+    let img1 = pack_upright_buffer_to_fb(
+        &second.pixels,
+        second.width,
+        second.height,
+        canvas_w,
+        canvas_h,
+        fb_spec,
+        paper,
+        generation.wrapping_add(1),
+    );
+    Some([img0, img1])
 }
 
 /// Decode a manga page through `kindle-imaging` and pre-encode it into the exact

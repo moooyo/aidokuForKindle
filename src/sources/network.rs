@@ -55,6 +55,55 @@ pub(super) fn with_session<T>(
     result
 }
 
+/// Snapshot the current thread's network session stack so scoped worker threads
+/// (e.g. parallel `net.send_all`) enforce the exact same epoch fence.
+pub(super) fn snapshot_sessions() -> Vec<(NetworkControl, u64)> {
+    NETWORK_SESSIONS.with(|sessions| {
+        sessions
+            .borrow()
+            .iter()
+            .map(|s| (s.control.clone(), s.epoch))
+            .collect()
+    })
+}
+
+/// Execute `work` on a worker thread under a captured network session snapshot.
+pub(super) fn with_sessions_snapshot<T>(
+    snapshot: &[(NetworkControl, u64)],
+    work: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    if snapshot.is_empty() {
+        return work();
+    }
+    for (control, epoch) in snapshot {
+        control.check_epoch(*epoch)?;
+    }
+    NETWORK_SESSIONS.with(|sessions| {
+        let mut guard = sessions.borrow_mut();
+        for (control, epoch) in snapshot {
+            guard.push(NetworkSession {
+                control: control.clone(),
+                epoch: *epoch,
+            });
+        }
+    });
+    struct SnapshotGuard(usize);
+    impl Drop for SnapshotGuard {
+        fn drop(&mut self) {
+            NETWORK_SESSIONS.with(|sessions| {
+                let mut guard = sessions.borrow_mut();
+                for _ in 0..self.0 {
+                    guard.pop();
+                }
+            });
+        }
+    }
+    let _guard = SnapshotGuard(snapshot.len());
+    let result = work();
+    check_session()?;
+    result
+}
+
 /// Standalone source adapters remain usable without a manager session.
 pub(super) fn check_session() -> Result<()> {
     NETWORK_SESSIONS.with(|sessions| {
@@ -192,7 +241,7 @@ pub fn image_headers(client: &Client, config: &SourceConfig) -> Result<BTreeMap<
     if config.kind.eq_ignore_ascii_case("mangadex") {
         return Ok([
             ("Accept".into(), "image/*".into()),
-            ("User-Agent".into(), "AidokuForKindle/0.1".into()),
+            ("User-Agent".into(), super::DEFAULT_USER_AGENT.into()),
         ]
         .into());
     }
@@ -275,7 +324,7 @@ fn request(
         .request(method, url)
         .timeout(Duration::from_secs(30))
         .header("Accept", "application/json")
-        .header("User-Agent", "AidokuForKindle/0.1");
+        .header("User-Agent", super::DEFAULT_USER_AGENT);
     if let Some(token) = bearer.filter(|token| !token.is_empty()) {
         builder = builder.bearer_auth(token);
     } else if !config.token.is_empty() {
@@ -852,7 +901,7 @@ fn mangadex_pages(client: &Client, config: &SourceConfig, chapter: &Chapter) -> 
                 .push(hash)
                 .push(file);
             let mut headers = BTreeMap::new();
-            headers.insert("User-Agent".into(), "AidokuForKindle/0.1".into());
+            headers.insert("User-Agent".into(), super::DEFAULT_USER_AGENT.into());
             Ok(Page {
                 url: url.into(),
                 headers,

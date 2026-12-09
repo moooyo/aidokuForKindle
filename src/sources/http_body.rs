@@ -1,29 +1,47 @@
 //! Owns the timer context required by reqwest's async read-timeout body when
 //! that body is consumed through its blocking Response adapter on std threads.
 
-use std::sync::OnceLock;
+use std::sync::{OnceLock, mpsc};
+use std::thread;
 
 use anyhow::{Result, anyhow};
-use tokio::runtime::Runtime;
+use tokio::runtime::Handle;
 
-static BODY_TIMERS: OnceLock<std::result::Result<Runtime, String>> = OnceLock::new();
+static BODY_TIMERS: OnceLock<std::result::Result<Handle, String>> = OnceLock::new();
 
 pub(super) fn with_context<T>(read: impl FnOnce() -> T) -> Result<T> {
-    let runtime = BODY_TIMERS
+    let handle = BODY_TIMERS
         .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .thread_name("aidoku-body-timer")
-                .enable_time()
-                .build()
-                .map_err(|error| error.to_string())
+            let (tx, rx) = mpsc::sync_channel::<std::result::Result<Handle, String>>(1);
+            let spawned = thread::Builder::new()
+                .name("aidoku-body-timer".into())
+                .spawn(move || {
+                    match tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build()
+                    {
+                        Ok(runtime) => {
+                            let handle = runtime.handle().clone();
+                            let _ = tx.send(Ok(handle));
+                            runtime.block_on(std::future::pending::<()>());
+                        }
+                        Err(error) => {
+                            let _ = tx.send(Err(error.to_string()));
+                        }
+                    }
+                });
+            if let Err(error) = spawned {
+                return Err(error.to_string());
+            }
+            rx.recv()
+                .unwrap_or_else(|error| Err(error.to_string()))
         })
         .as_ref()
         .map_err(|error| anyhow!("The source body timer is unavailable: {error}"))?;
     // The blocking adapter polls ReadTimeoutBody on the calling thread. Its
-    // lazy Sleep must register with a live timer driver; callers do not need
-    // to provide a Tokio runtime or change their blocking API contract.
-    let _timer_context = runtime.enter();
+    // lazy Sleep must register with a live timer driver; a single current-thread
+    // timer loop avoids pulling in tokio's multi-threaded scheduler.
+    let _timer_context = handle.enter();
     Ok(read())
 }
 

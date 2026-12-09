@@ -217,6 +217,7 @@ impl Preferences {
     pub fn normalized_dither_method(&self) -> &'static str {
         match self.dither_method.as_str() {
             "hardware" => "hardware",
+            "blue_noise" => "blue_noise",
             "floyd" | "floyd_steinberg" => "floyd_steinberg",
             _ => "bayer8",
         }
@@ -226,10 +227,12 @@ impl Preferences {
         use crate::imaging::SpatialDither;
         if !self.dither {
             SpatialDither::Off
-        } else if self.normalized_dither_method() == "floyd_steinberg" {
-            SpatialDither::FloydSteinberg
         } else {
-            SpatialDither::Bayer8
+            match self.normalized_dither_method() {
+                "blue_noise" => SpatialDither::BlueNoise,
+                "floyd_steinberg" => SpatialDither::FloydSteinberg,
+                _ => SpatialDither::Bayer8,
+            }
         }
     }
 
@@ -246,6 +249,7 @@ fn deserialize_dither_method<'de, D: serde::Deserializer<'de>>(
 ) -> Result<String, D::Error> {
     let value = String::deserialize(deserializer)?;
     Ok(match value.as_str() {
+        "blue_noise" => "blue_noise",
         "floyd" | "floyd_steinberg" => "floyd_steinberg",
         // Persisted Y4/software choices migrate to the requested software menu.
         _ => "bayer8",

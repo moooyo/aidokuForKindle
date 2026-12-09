@@ -1,6 +1,7 @@
 //! Source access is blocking and must be called from the application's worker pool.
 
 mod abi;
+pub mod cookies;
 mod fetch;
 mod http_body;
 pub mod network;
@@ -15,22 +16,29 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use reqwest::blocking::Client;
+use sha2::{Digest, Sha256};
 
 use crate::{
     cache::CacheManager,
     domain::{Book, Chapter, Page, SourceConfig},
 };
+pub use cookies::{SourceCookieJar, import_source_cookies};
 pub use repository::{Repository, RepositorySource};
 pub use settings::SourceSetting;
 pub use transfer::{
     DownloadLimits, FetchPriority, NetworkControl, NetworkInterrupted, is_network_interrupted,
 };
+pub use wasm::{HomeSection, SourceFilter};
+
+/// Realistic mobile browser User-Agent used by default for source metadata,
+/// WASM source requests, and image downloads.
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SourcePage {
@@ -44,7 +52,10 @@ pub struct SourceManager {
     configurations: BTreeMap<String, SourceConfig>,
     client: Client,
     public_client: Client,
+    wasm_client: Client,
     fetcher: fetch::PageFetcher,
+    cookies: Arc<SourceCookieJar>,
+    wasm_pool: Arc<wasm::WasmSourcePool>,
 }
 
 #[derive(Clone)]
@@ -52,6 +63,7 @@ struct HttpClients {
     source: Client,
     public: Client,
     image: Client,
+    wasm: Client,
 }
 
 static HTTP_CLIENTS: Mutex<Option<HttpClients>> = Mutex::new(None);
@@ -73,8 +85,14 @@ impl SourceManager {
             .canonicalize()
             .context("Resolve the application data directory")?;
         let clients = shared_http_clients()?;
-        let fetcher =
-            fetch::PageFetcher::open(&data_dir, configurations, clients.image.clone(), limits)?;
+        let cookies = Arc::new(SourceCookieJar::new(data_dir.clone()));
+        let fetcher = fetch::PageFetcher::open(
+            &data_dir,
+            configurations,
+            clients.image.clone(),
+            Arc::clone(&cookies),
+            limits,
+        )?;
         Ok(Self {
             data_dir,
             configurations: configurations
@@ -83,12 +101,42 @@ impl SourceManager {
                 .collect(),
             client: clients.source,
             public_client: clients.public,
+            wasm_client: clients.wasm,
             fetcher,
+            cookies,
+            wasm_pool: Arc::new(wasm::WasmSourcePool::new()),
         })
     }
 
     pub fn cache(&self) -> &CacheManager {
         self.fetcher.cache()
+    }
+
+    pub fn cookie_jar(&self) -> &Arc<SourceCookieJar> {
+        &self.cookies
+    }
+
+    /// Import companion clearance cookies (e.g. `cf_clearance`) and optional
+    /// browser User-Agent for `source_id`, persisting them under `data_dir`.
+    pub fn import_source_cookies(
+        &self,
+        source_id: &str,
+        cookie_header: &str,
+        user_agent: Option<&str>,
+    ) -> Result<usize> {
+        let base_url = self
+            .configurations
+            .get(source_id)
+            .map(|cfg| cfg.base_url.as_str())
+            .filter(|url| !url.is_empty())
+            .unwrap_or("https://localhost");
+        self.cookies
+            .import_source_cookies(source_id, base_url, cookie_header, user_agent)
+    }
+
+    /// Return `(hits, misses)` for this manager's live `WasmSource` pool.
+    pub fn wasm_pool_stats(&self) -> (u64, u64) {
+        self.wasm_pool.stats()
     }
 
     pub fn network_control(&self) -> NetworkControl {
@@ -127,8 +175,65 @@ impl SourceManager {
         priority: FetchPriority,
         pin_owner: Option<&str>,
     ) -> Result<PathBuf> {
-        self.fetcher
-            .fetch_for_source(page, priority, pin_owner, Some(source_id))
+        let raw_path = self
+            .fetcher
+            .fetch_for_source(page, priority, pin_owner, Some(source_id))?;
+        self.maybe_process_page_image(source_id, &raw_path)
+    }
+
+    fn maybe_process_page_image(&self, source_id: &str, raw_path: &Path) -> Result<PathBuf> {
+        let Some(config) = self.configurations.get(source_id) else {
+            return Ok(raw_path.to_path_buf());
+        };
+        if !config.enabled || !config.kind.eq_ignore_ascii_case("wasm") {
+            return Ok(raw_path.to_path_buf());
+        }
+        let has_hook = self
+            .with_network_session(|| {
+                self.with_wasm(config, |source| Ok(source.has_process_page_image()))
+            })
+            .unwrap_or(false);
+        if !has_hook {
+            return Ok(raw_path.to_path_buf());
+        }
+
+        let raw_bytes = fs::read(raw_path).context("Read fetched page image for processing")?;
+        let mut digest = Sha256::new();
+        digest.update(source_id.as_bytes());
+        digest.update(config.version.to_le_bytes());
+        digest.update(&raw_bytes);
+        let processed_dir = settings::state_directory(&self.data_dir, source_id).join("processed-pages");
+        let processed_path = processed_dir.join(format!("{:x}.png", digest.finalize()));
+        if processed_path.is_file() {
+            return Ok(processed_path);
+        }
+
+        let processed_bytes = self.with_network_session(|| {
+            self.with_wasm(config, |source| source.process_page_image(&raw_bytes, None))
+        })?;
+        fs::create_dir_all(&processed_dir).context("Create processed page cache directory")?;
+        settings::atomic_write_cached(&processed_path, &processed_bytes)
+            .context("Write processed page image")?;
+        Ok(processed_path)
+    }
+
+    /// Run a WASM source's optional `process_page_image` hook directly over raw image bytes.
+    pub fn process_page_image(
+        &self,
+        source_id: &str,
+        image_bytes: &[u8],
+        context: Option<&BTreeMap<String, String>>,
+    ) -> Result<Vec<u8>> {
+        self.with_network_session(|| {
+            let config = self.configuration(source_id)?;
+            if config.kind.eq_ignore_ascii_case("wasm") {
+                self.with_wasm(config, |source| {
+                    source.process_page_image(image_bytes, context)
+                })
+            } else {
+                Ok(image_bytes.to_vec())
+            }
+        })
     }
 
     /// Compatibility entry point. The returned canonical cache path is the
@@ -146,7 +251,7 @@ impl SourceManager {
         self.with_network_session(|| {
             let config = self.configuration(source_id)?;
             if config.kind.eq_ignore_ascii_case("wasm") {
-                self.wasm(config)?.search_page(query, page)
+                self.with_wasm(config, |source| source.search_page(query, page))
             } else {
                 network::search_page(&self.client, config, query, page)
             }
@@ -162,7 +267,7 @@ impl SourceManager {
         self.with_network_session(|| {
             let config = self.configuration(source_id)?;
             if config.kind.eq_ignore_ascii_case("wasm") {
-                self.wasm(config)?.browse_page(page, sort)
+                self.with_wasm(config, |source| source.browse_page(page, sort))
             } else {
                 network::browse_page(&self.client, config, page, sort)
             }
@@ -176,7 +281,7 @@ impl SourceManager {
         self.with_network_session(|| {
             let config = self.configuration(&book.source_id)?;
             if config.kind.eq_ignore_ascii_case("wasm") {
-                self.wasm(config)?.details(book)
+                self.with_wasm(config, |source| source.details(book))
             } else {
                 network::details(&self.client, config, book)
             }
@@ -187,7 +292,7 @@ impl SourceManager {
         self.with_network_session(|| {
             let config = self.configuration(&book.source_id)?;
             if config.kind.eq_ignore_ascii_case("wasm") {
-                self.wasm(config)?.chapters(book)
+                self.with_wasm(config, |source| source.chapters(book))
             } else {
                 network::chapters(&self.client, config, book)
             }
@@ -202,7 +307,7 @@ impl SourceManager {
         self.with_network_session(|| {
             let config = self.configuration(&book.source_id)?;
             if config.kind.eq_ignore_ascii_case("wasm") {
-                self.wasm(config)?.pages(book, chapter)
+                self.with_wasm(config, |source| source.pages(book, chapter))
             } else {
                 network::pages(&self.client, config, book, chapter)
             }
@@ -216,7 +321,7 @@ impl SourceManager {
     fn listings_current(&self, source_id: &str) -> Result<Vec<(String, String)>> {
         let config = self.configuration(source_id)?;
         if config.kind.eq_ignore_ascii_case("wasm") {
-            self.wasm(config)?.listings()
+            self.with_wasm(config, |source| source.listings())
         } else {
             Ok(vec![
                 ("popular".into(), "Popular".into()),
@@ -239,6 +344,28 @@ impl SourceManager {
         }
     }
 
+    pub fn filters(&self, source_id: &str) -> Result<Vec<SourceFilter>> {
+        self.with_network_session(|| {
+            let config = self.configuration(source_id)?;
+            if config.kind.eq_ignore_ascii_case("wasm") {
+                self.with_wasm(config, |source| source.filters())
+            } else {
+                Ok(Vec::new())
+            }
+        })
+    }
+
+    pub fn home(&self, source_id: &str) -> Result<Vec<HomeSection>> {
+        self.with_network_session(|| {
+            let config = self.configuration(source_id)?;
+            if config.kind.eq_ignore_ascii_case("wasm") {
+                self.with_wasm(config, |source| source.home())
+            } else {
+                Ok(Vec::new())
+            }
+        })
+    }
+
     pub fn fetch_repository(&self, url: &str) -> Result<Repository> {
         self.with_network_session(|| Repository::fetch(&self.public_client, url))
     }
@@ -254,7 +381,7 @@ impl SourceManager {
     fn image_request_current(&self, source_id: &str, url: &str) -> Result<Page> {
         let config = self.configuration(source_id)?;
         if config.kind.eq_ignore_ascii_case("wasm") {
-            self.wasm(config)?.image_request(url, None)
+            self.with_wasm(config, |source| source.image_request(url, None))
         } else {
             Ok(Page {
                 url: url.into(),
@@ -275,7 +402,7 @@ impl SourceManager {
         self.with_network_session(|| {
             let config = self.configuration(&book.source_id)?;
             if config.kind.eq_ignore_ascii_case("wasm") {
-                self.wasm(config)?.cover_request(&book.cover)
+                self.with_wasm(config, |source| source.cover_request(&book.cover))
             } else {
                 Ok(Page {
                     url: book.cover.clone(),
@@ -297,6 +424,7 @@ impl SourceManager {
         value: serde_json::Value,
     ) -> Result<SourceConfig> {
         let _execution = wasm::execution_lock_for(source_id)?;
+        self.wasm_pool.invalidate(source_id);
         settings::with_option(&self.data_dir, self.configuration(source_id)?, key, value)
     }
 
@@ -312,9 +440,20 @@ impl SourceManager {
         Ok(config)
     }
 
-    fn wasm(&self, config: &SourceConfig) -> Result<wasm::WasmSource> {
-        wasm::WasmSource::new(&self.data_dir, config, self.client.clone())
-            .with_context(|| format!("Load source {}", config.name))
+    fn with_wasm<T>(
+        &self,
+        config: &SourceConfig,
+        operation: impl FnOnce(&mut wasm::WasmSource) -> Result<T>,
+    ) -> Result<T> {
+        self.wasm_pool
+            .with_source(
+                &self.data_dir,
+                config,
+                self.wasm_client.clone(),
+                Some(Arc::clone(&self.cookies)),
+                operation,
+            )
+            .with_context(|| format!("Run source {}", config.name))
     }
 
     fn with_network_session<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -332,7 +471,7 @@ fn shared_http_clients() -> Result<HttpClients> {
     let client_builder = || {
         reqwest::blocking::ClientBuilder::from(
             reqwest::Client::builder()
-                .user_agent("AidokuForKindle/0.1")
+                .user_agent(DEFAULT_USER_AGENT)
                 .connect_timeout(Duration::from_secs(10))
                 .read_timeout(Duration::from_secs(30)),
         )
@@ -369,10 +508,17 @@ fn shared_http_clients() -> Result<HttpClients> {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .context("Create the image download client")?;
+    // WASM sources handle redirects manually in `wasm_host` so Set-Cookie is
+    // captured per hop and sensitive headers are stripped on cross-origin jumps.
+    let wasm_client = client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("Create the WASM source HTTP client")?;
     let clients = HttpClients {
         source: client,
         public: public_client,
         image: image_client,
+        wasm: wasm_client,
     };
     *shared = Some(clients.clone());
     Ok(clients)
@@ -511,5 +657,174 @@ mod tests {
         );
         origin_server.join().unwrap();
         target_server.join().unwrap();
+    }
+
+    #[test]
+    fn pooled_wasm_source_reuses_live_instance_without_rerunning_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = dir.path().join("sources/en.pooled");
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(
+            payload.join("source.json"),
+            br#"{"info":{"id":"en.pooled","name":"Pooled","version":1}}"#,
+        )
+        .unwrap();
+
+        let empty_page = postcard::to_allocvec(&abi::MangaPageResult::default()).unwrap();
+        let result_len = (8 + empty_page.len()) as i32;
+        let mut header_bytes = Vec::new();
+        header_bytes.extend_from_slice(&result_len.to_le_bytes());
+        header_bytes.extend_from_slice(&result_len.to_le_bytes());
+        header_bytes.extend_from_slice(&empty_page);
+        let escaped: String = header_bytes
+            .iter()
+            .map(|b| format!("\\{b:02x}"))
+            .collect();
+
+        // Guest increments a global `$starts` inside `start()` and writes it into
+        // `defaults.set("starts", ...)` only if `start()` is invoked, OR traps if
+        // `start()` is called a second time on the same live linear memory.
+        // Here we store a counter in linear memory + verify `start()` sets defaults
+        // once while `get_search_manga_list` tracks call count across pooled calls.
+        let wat = format!(
+            r#"(module
+            (memory (export "memory") 1)
+            (global $start_calls (mut i32) (i32.const 0))
+            (data (i32.const 1024) "{escaped}")
+            (func (export "start")
+                global.get $start_calls
+                i32.const 1
+                i32.add
+                global.set $start_calls
+                ;; Trap if start() is ever invoked more than once on this instance.
+                global.get $start_calls
+                i32.const 1
+                i32.gt_s
+                if
+                    unreachable
+                end)
+            (func (export "free_result") (param i32))
+            (func (export "get_search_manga_list") (param i32 i32 i32) (result i32)
+                i32.const 1024)
+            (func (export "get_manga_update") (param i32 i32 i32) (result i32)
+                i32.const 0)
+            (func (export "get_page_list") (param i32 i32) (result i32)
+                i32.const 0))"#
+        );
+        fs::write(payload.join("main.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+
+        let config = SourceConfig {
+            id: "en.pooled".into(),
+            name: "Pooled".into(),
+            kind: "wasm".into(),
+            version: 1,
+            enabled: true,
+            options: [("package_dir".into(), serde_json::json!(payload))].into(),
+            ..SourceConfig::default()
+        };
+        let manager = SourceManager::new(dir.path(), &[config]).unwrap();
+
+        assert_eq!(manager.wasm_pool_stats(), (0, 0));
+        assert!(manager.search_page("en.pooled", "a", 1).unwrap().books.is_empty());
+        assert_eq!(manager.wasm_pool_stats(), (0, 1));
+        assert!(manager.search_page("en.pooled", "b", 1).unwrap().books.is_empty());
+        assert!(manager.search_page("en.pooled", "c", 1).unwrap().books.is_empty());
+        assert_eq!(manager.wasm_pool_stats(), (2, 1));
+    }
+
+    #[test]
+    fn fetch_page_for_source_runs_wasm_process_page_image_unscrambler() {
+        // Build a 4x2 scrambled PNG: left half = 200, right half = 40.
+        let mut scrambled = image::RgbaImage::new(4, 2);
+        for y in 0..2 {
+            for x in 0..2 {
+                scrambled.put_pixel(x, y, image::Rgba([200, 200, 200, 255]));
+            }
+            for x in 2..4 {
+                scrambled.put_pixel(x, y, image::Rgba([40, 40, 40, 255]));
+            }
+        }
+        let mut png_buf = std::io::Cursor::new(Vec::new());
+        scrambled
+            .write_to(&mut png_buf, image::ImageFormat::Png)
+            .unwrap();
+        let png_bytes = png_buf.into_inner();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let page_url = format!("http://{}/scrambled.png", listener.local_addr().unwrap());
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            png_bytes.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(&png_bytes);
+        let (_req, server) = serve_once(listener, response);
+
+        let dir = tempfile::tempdir().unwrap();
+        let payload = dir.path().join("sources/en.unscramble");
+        fs::create_dir_all(&payload).unwrap();
+        fs::write(
+            payload.join("source.json"),
+            br#"{"info":{"id":"en.unscramble","name":"Unscramble","version":1}}"#,
+        )
+        .unwrap();
+
+        // Guest `process_page_image(img_rid, _ctx_rid)` swaps left (0..2) and right (2..4)
+        // halves onto a fresh 4x2 canvas and returns the Postcard-encoded output image RID!
+        let wat = r#"(module
+            (import "canvas" "new_context" (func $new_ctx (param f32 f32) (result i32)))
+            (import "canvas" "copy_image" (func $copy (param i32 i32 f32 f32 f32 f32 f32 f32 f32 f32) (result i32)))
+            (import "canvas" "get_image" (func $get_img (param i32) (result i32)))
+            (memory (export "memory") 1)
+            (func (export "free_result") (param i32))
+            (func (export "get_search_manga_list") (param i32 i32 i32) (result i32) i32.const 0)
+            (func (export "get_manga_update") (param i32 i32 i32) (result i32) i32.const 0)
+            (func (export "get_page_list") (param i32 i32) (result i32) i32.const 0)
+            (func (export "process_page_image") (param $img i32) (param $ctx_arg i32) (result i32)
+                (local $ctx i32)
+                (local $out_img i32)
+                f32.const 4.0 f32.const 2.0 call $new_ctx local.set $ctx
+                ;; Right half -> left half
+                local.get $ctx local.get $img
+                f32.const 2.0 f32.const 0.0 f32.const 2.0 f32.const 2.0
+                f32.const 0.0 f32.const 0.0 f32.const 2.0 f32.const 2.0
+                call $copy drop
+                ;; Left half -> right half
+                local.get $ctx local.get $img
+                f32.const 0.0 f32.const 0.0 f32.const 2.0 f32.const 2.0
+                f32.const 2.0 f32.const 0.0 f32.const 2.0 f32.const 2.0
+                call $copy drop
+                local.get $ctx call $get_img local.set $out_img
+                ;; Write Aidoku result envelope at offset 256: [len=9, cap=9, zigzag(out_img)]
+                i32.const 256 i32.const 9 i32.store
+                i32.const 260 i32.const 9 i32.store
+                ;; Postcard varint zigzag encoding for small positive i32: (n << 1)
+                i32.const 264 local.get $out_img i32.const 1 i32.shl i32.store8
+                i32.const 256))"#;
+        fs::write(payload.join("main.wasm"), wat::parse_str(wat).unwrap()).unwrap();
+
+        let config = SourceConfig {
+            id: "en.unscramble".into(),
+            name: "Unscramble".into(),
+            kind: "wasm".into(),
+            version: 1,
+            enabled: true,
+            options: [("package_dir".into(), serde_json::json!(payload))].into(),
+            ..SourceConfig::default()
+        };
+        let manager = SourceManager::new(dir.path(), &[config]).unwrap();
+        let page = Page {
+            url: page_url,
+            ..Page::default()
+        };
+        let processed_path = manager
+            .fetch_page_for_source("en.unscramble", &page, FetchPriority::Interactive, None)
+            .unwrap();
+        let decoded = image::open(&processed_path).unwrap().into_rgba8();
+        assert_eq!(decoded.dimensions(), (4, 2));
+        // Left pixel must now be 40 (previously right), right pixel must now be 200 (previously left).
+        assert_eq!(decoded.get_pixel(0, 0).0[0], 40);
+        assert_eq!(decoded.get_pixel(3, 0).0[0], 200);
+        server.join().unwrap();
     }
 }

@@ -4,11 +4,15 @@
 //! Copyright (c) 2022-2025 Skittyblock; see aidoku-rs.LICENSE.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     fs,
     io::Read,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -20,7 +24,10 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use wasmi::{Caller, Extern, Memory, StoreLimits, StoreLimitsBuilder, Val};
 
-use super::wasm_html::{HtmlOutput, HtmlStore};
+use super::{
+    cookies::{self, SourceCookieJar},
+    wasm_html::{HtmlOutput, HtmlStore},
+};
 use crate::domain::SourceConfig;
 
 pub(super) const MAX_BUFFER: usize = 16 * 1024 * 1024;
@@ -32,6 +39,42 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_DEFAULTS_BYTES: usize = 1024 * 1024;
 const MAX_CANVAS_POOL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CANVAS_SIDE: u32 = 8_192;
+const MAX_SEND_ALL_CONCURRENCY: usize = 4;
+const MAX_REDIRECTS: usize = 5;
+
+/// Persistent per-source rate-limit window shared across pooled and fresh
+/// `WasmSource` invocations so rapid sequential calls still respect `net.set_rate_limit`.
+pub(super) struct RateLimitState {
+    requests: VecDeque<Instant>,
+    permits: usize,
+    period: Duration,
+}
+
+impl Default for RateLimitState {
+    fn default() -> Self {
+        Self {
+            requests: VecDeque::new(),
+            permits: 4,
+            period: Duration::from_secs(1),
+        }
+    }
+}
+
+static SHARED_RATE_LIMITERS: OnceLock<Mutex<BTreeMap<String, Arc<Mutex<RateLimitState>>>>> =
+    OnceLock::new();
+
+pub(super) fn rate_limiter_for(directory: &Path, source_id: &str) -> Arc<Mutex<RateLimitState>> {
+    let key = format!("{}|{source_id}", directory.to_string_lossy());
+    let table = SHARED_RATE_LIMITERS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Ok(mut guard) = table.lock() {
+        return Arc::clone(
+            guard
+                .entry(key)
+                .or_insert_with(|| Arc::new(Mutex::new(RateLimitState::default()))),
+        );
+    }
+    Arc::new(Mutex::new(RateLimitState::default()))
+}
 
 #[derive(Clone, Copy, Debug)]
 struct CanvasTransform {
@@ -101,26 +144,66 @@ struct Defaults {
     values: BTreeMap<String, Vec<u8>>,
 }
 
+static NEXT_HOST_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    // `scraper::Html` uses non-atomic `StrTendril` (`!Send`). Keeping transient
+    // per-call HTML documents in a thread-local map keyed by `host_id` keeps
+    // `Host` and `wasmi::Store<Host>` cleanly `Send` (with zero `unsafe`) so
+    // live `WasmSource` instances can be pooled across worker threads.
+    static THREAD_HTML_STORES: RefCell<BTreeMap<u64, HtmlStore>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+fn with_html_store<R>(host_id: u64, f: impl FnOnce(&mut HtmlStore) -> R) -> R {
+    THREAD_HTML_STORES.with(|stores| {
+        let mut map = stores.borrow_mut();
+        let store = map.entry(host_id).or_default();
+        f(store)
+    })
+}
+
+fn clear_html_store(host_id: u64) {
+    THREAD_HTML_STORES.with(|stores| {
+        stores.borrow_mut().remove(&host_id);
+    });
+}
+
 pub(super) struct Host {
     pub limits: StoreLimits,
     pub client: Client,
+    host_id: u64,
+    source_id: String,
+    cookies: Option<Arc<SourceCookieJar>>,
     resources: BTreeMap<i32, Resource>,
     next: i32,
-    html: HtmlStore,
     defaults: Defaults,
     defaults_path: PathBuf,
     defaults_dirty: Cell<bool>,
     #[cfg(test)]
     defaults_writes: Cell<u64>,
-    requests: VecDeque<Instant>,
-    rate_permits: usize,
-    rate_period: Duration,
+    rate_limiter: Arc<Mutex<RateLimitState>>,
     deadline: Instant,
     log: Vec<String>,
 }
 
+impl Drop for Host {
+    fn drop(&mut self) {
+        clear_html_store(self.host_id);
+    }
+}
+
 impl Host {
+    #[cfg(test)]
     pub fn new(client: Client, directory: &Path, config: &SourceConfig) -> Result<Self> {
+        Self::new_with_cookies(client, directory, config, None)
+    }
+
+    pub fn new_with_cookies(
+        client: Client,
+        directory: &Path,
+        config: &SourceConfig,
+        cookies: Option<Arc<SourceCookieJar>>,
+    ) -> Result<Self> {
         fs::create_dir_all(directory).context("Create the source state directory")?;
         let defaults_path = directory.join("defaults.json");
         let existed = defaults_path.exists();
@@ -155,6 +238,8 @@ impl Host {
             }
         }
         let defaults_dirty = Cell::new(!existed || defaults.values.len() != original_count);
+        let rate_limiter = rate_limiter_for(directory, &config.id);
+        let host_id = NEXT_HOST_ID.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
             limits: StoreLimitsBuilder::new()
                 .memory_size(64 * 1024 * 1024)
@@ -164,17 +249,17 @@ impl Host {
                 .tables(2)
                 .build(),
             client,
+            host_id,
+            source_id: config.id.clone(),
+            cookies,
             resources: BTreeMap::new(),
             next: 1,
-            html: HtmlStore::default(),
             defaults,
             defaults_path,
             defaults_dirty,
             #[cfg(test)]
             defaults_writes: Cell::new(0),
-            requests: VecDeque::new(),
-            rate_permits: 4,
-            rate_period: Duration::from_secs(1),
+            rate_limiter,
             deadline: Instant::now() + Duration::from_secs(45),
             log: Vec::new(),
         })
@@ -182,6 +267,16 @@ impl Host {
 
     pub fn reset_deadline(&mut self) {
         self.deadline = Instant::now() + Duration::from_secs(45);
+    }
+
+    pub fn prepare_for_reused_call(&mut self) {
+        self.reset_deadline();
+        self.log.clear();
+    }
+
+    /// Release any transient per-call HTML documents before parking this host in the pool.
+    pub fn release_transient_html(&mut self) {
+        clear_html_store(self.host_id);
     }
 
     pub fn seed_defaults(&mut self, values: BTreeMap<String, Vec<u8>>) {
@@ -331,15 +426,201 @@ impl Host {
         if let Some(Resource::Request(target)) = self.resources.get_mut(&id) {
             target.response = None;
         }
-        let url = reqwest::Url::parse(&request.url)
-            .context("The source supplied an invalid request URL")?;
+        let outcome = execute_http_request(
+            &self.client,
+            &self.source_id,
+            self.cookies.as_deref(),
+            &self.rate_limiter,
+            self.deadline,
+            request,
+        )?;
+        match outcome {
+            SendOutcome::Ok(response) => {
+                self.ensure_resource_change(0, response_bytes(&response))?;
+                if let Some(Resource::Request(target)) = self.resources.get_mut(&id) {
+                    target.response = Some(response);
+                }
+                Ok(0)
+            }
+            SendOutcome::TransportError(message) => Ok(self.network_failure(&message)),
+        }
+    }
+
+    fn send_all(&mut self, ids: &[i32]) -> Result<Vec<i32>> {
+        super::network::check_session()?;
+        let mut prepared: Vec<(usize, i32, Option<Request>)> = Vec::with_capacity(ids.len());
+        let mut statuses = vec![0i32; ids.len()];
+        for (idx, &id) in ids.iter().enumerate() {
+            let Some(Resource::Request(request)) = self.resources.get(&id) else {
+                statuses[idx] = -1;
+                continue;
+            };
+            let req = request.clone();
+            if let Some(Resource::Request(target)) = self.resources.get_mut(&id) {
+                target.response = None;
+            }
+            prepared.push((idx, id, Some(req)));
+        }
+
+        if prepared.is_empty() {
+            return Ok(statuses);
+        }
+
+        // Single request fast path without spawning threads.
+        if prepared.len() == 1 {
+            let (idx, id, req) = prepared.pop().unwrap();
+            let outcome = execute_http_request(
+                &self.client,
+                &self.source_id,
+                self.cookies.as_deref(),
+                &self.rate_limiter,
+                self.deadline,
+                req.unwrap(),
+            )?;
+            match outcome {
+                SendOutcome::Ok(response) => {
+                    self.ensure_resource_change(0, response_bytes(&response))?;
+                    if let Some(Resource::Request(target)) = self.resources.get_mut(&id) {
+                        target.response = Some(response);
+                    }
+                    statuses[idx] = 0;
+                }
+                SendOutcome::TransportError(msg) => {
+                    statuses[idx] = self.network_failure(&msg);
+                }
+            }
+            return Ok(statuses);
+        }
+
+        let concurrency = prepared.len().min(MAX_SEND_ALL_CONCURRENCY);
+        let session_snapshot = super::network::snapshot_sessions();
+        let next_job = AtomicUsize::new(0);
+        let outcomes: Mutex<Vec<(usize, i32, Result<SendOutcome>)>> =
+            Mutex::new(Vec::with_capacity(prepared.len()));
+        let client = &self.client;
+        let source_id = &self.source_id;
+        let cookies = self.cookies.as_deref();
+        let rate_limiter = &self.rate_limiter;
+        let deadline = self.deadline;
+
+        std::thread::scope(|scope| {
+            for _ in 0..concurrency {
+                let prepared_ref = &prepared;
+                let next_ref = &next_job;
+                let outcomes_ref = &outcomes;
+                let snapshot_ref = &session_snapshot;
+                scope.spawn(move || {
+                    loop {
+                        let job_idx = next_ref.fetch_add(1, Ordering::AcqRel);
+                        if job_idx >= prepared_ref.len() {
+                            break;
+                        }
+                        let (orig_idx, req_id, ref req_opt) = prepared_ref[job_idx];
+                        let req = req_opt.clone().expect("prepared request");
+                        let res = super::network::with_sessions_snapshot(snapshot_ref, || {
+                            execute_http_request(
+                                client,
+                                source_id,
+                                cookies,
+                                rate_limiter,
+                                deadline,
+                                req,
+                            )
+                        });
+                        if let Ok(mut guard) = outcomes_ref.lock() {
+                            guard.push((orig_idx, req_id, res));
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut results = outcomes
+            .into_inner()
+            .map_err(|_| anyhow!("Parallel send_all outcome lock poisoned"))?;
+        results.sort_by_key(|(orig_idx, _, _)| *orig_idx);
+
+        for (orig_idx, req_id, result) in results {
+            match result? {
+                SendOutcome::Ok(response) => {
+                    self.ensure_resource_change(0, response_bytes(&response))?;
+                    if let Some(Resource::Request(target)) = self.resources.get_mut(&req_id) {
+                        target.response = Some(response);
+                    }
+                    statuses[orig_idx] = 0;
+                }
+                SendOutcome::TransportError(msg) => {
+                    statuses[orig_idx] = self.network_failure(&msg);
+                }
+            }
+        }
+        Ok(statuses)
+    }
+
+    fn network_failure(&mut self, message: &str) -> i32 {
+        if self.log.len() < 64 {
+            self.log.push(message.chars().take(512).collect());
+        }
+        // A transport failure is recoverable by a source's mirror or retry logic.
+        -10
+    }
+}
+
+enum SendOutcome {
+    Ok(Response),
+    TransportError(String),
+}
+
+fn is_sensitive_redirect_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "x-api-key"
+            | "x-auth-token"
+            | "x-source-secret"
+    )
+}
+
+fn execute_http_request(
+    client: &Client,
+    source_id: &str,
+    cookies: Option<&SourceCookieJar>,
+    rate_limiter: &Mutex<RateLimitState>,
+    deadline: Instant,
+    request: Request,
+) -> Result<SendOutcome> {
+    super::network::check_session()?;
+    let mut url = reqwest::Url::parse(&request.url)
+        .context("The source supplied an invalid request URL")?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https"),
+        "Sources may only request HTTP or HTTPS URLs"
+    );
+    let mut method = match request.method {
+        0 => reqwest::Method::GET,
+        1 => reqwest::Method::POST,
+        2 => reqwest::Method::PUT,
+        3 => reqwest::Method::HEAD,
+        4 => reqwest::Method::DELETE,
+        5 => reqwest::Method::PATCH,
+        6 => reqwest::Method::OPTIONS,
+        _ => bail!("The source requested an unsupported HTTP method"),
+    };
+    let mut req_headers = request.headers;
+    let mut req_body = request.body;
+
+    wait_for_rate_limit_shared(rate_limiter, deadline)?;
+    super::network::check_session()?;
+
+    for redirect in 0..=MAX_REDIRECTS {
+        super::network::check_session()?;
         ensure!(
             matches!(url.scheme(), "http" | "https"),
             "Sources may only request HTTP or HTTPS URLs"
         );
-        self.wait_for_rate_limit()?;
-        super::network::check_session()?;
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let remaining = deadline.saturating_duration_since(Instant::now());
         ensure!(
             !remaining.is_zero(),
             "The source operation exceeded its time limit"
@@ -349,32 +630,56 @@ impl Host {
         } else {
             Duration::from_secs(20).min(remaining)
         };
-        let method = match request.method {
-            0 => reqwest::Method::GET,
-            1 => reqwest::Method::POST,
-            2 => reqwest::Method::PUT,
-            3 => reqwest::Method::HEAD,
-            4 => reqwest::Method::DELETE,
-            5 => reqwest::Method::PATCH,
-            6 => reqwest::Method::OPTIONS,
-            _ => bail!("The source requested an unsupported HTTP method"),
-        };
+
         let mut headers = HeaderMap::new();
-        for (name, value) in &request.headers {
+        let mut explicit_cookie: Option<String> = None;
+        let mut has_user_agent = false;
+        for (name, value) in &req_headers {
+            if name.eq_ignore_ascii_case("cookie") {
+                explicit_cookie = Some(value.clone());
+                continue;
+            }
+            if name.eq_ignore_ascii_case("user-agent") {
+                has_user_agent = true;
+            }
             headers.insert(
                 HeaderName::from_bytes(name.as_bytes()).context("Invalid source request header")?,
                 HeaderValue::from_str(value).context("Invalid source request header value")?,
             );
         }
-        let response = self
-            .client
-            .request(method, url)
+
+        // Inject RFC 6265 cookies matching this hop's URL, merged with any explicit source Cookie header.
+        if let Some(jar) = cookies {
+            if let Some(jar_cookie) = jar.cookie_header_for(source_id, &url) {
+                let merged = cookies::merge_cookie_headers(explicit_cookie.as_deref(), &jar_cookie);
+                if let Ok(val) = HeaderValue::from_str(&merged) {
+                    headers.insert(reqwest::header::COOKIE, val);
+                }
+            } else if let Some(explicit) = explicit_cookie
+                && let Ok(val) = HeaderValue::from_str(&explicit)
+            {
+                headers.insert(reqwest::header::COOKIE, val);
+            }
+            if !has_user_agent
+                && let Some(ua) = jar.user_agent_for(source_id)
+                && let Ok(val) = HeaderValue::from_str(&ua)
+            {
+                headers.insert(reqwest::header::USER_AGENT, val);
+            }
+        } else if let Some(explicit) = explicit_cookie
+            && let Ok(val) = HeaderValue::from_str(&explicit)
+        {
+            headers.insert(reqwest::header::COOKIE, val);
+        }
+
+        let response = client
+            .request(method.clone(), url.clone())
             .headers(headers)
-            .body(request.body)
+            .body(req_body.clone())
             .timeout(timeout)
             .send();
         super::network::check_session()?;
-        let response = match response {
+        let mut response = match response {
             Ok(response) => response,
             Err(error) if error.is_builder() || error.is_redirect() => {
                 return Err(error).context("The source HTTP request violated its request policy");
@@ -387,13 +692,56 @@ impl Host {
                 } else {
                     "transport"
                 };
-                return Ok(
-                    self.network_failure(&format!("The source HTTP request failed ({reason})"))
-                );
+                return Ok(SendOutcome::TransportError(format!(
+                    "The source HTTP request failed ({reason})"
+                )));
             }
         };
-        let response_url = response.url().to_string();
+
+        // Persist any Set-Cookie headers returned by this hop before following redirects.
+        if let Some(jar) = cookies {
+            let set_cookies: Vec<&str> = response
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .collect();
+            if !set_cookies.is_empty() {
+                let _ = jar.store_response_cookies(source_id, response.url(), &set_cookies);
+            }
+        }
+
         let code = response.status().as_u16();
+        if response.status().is_redirection()
+            && let Some(loc_header) = response.headers().get(reqwest::header::LOCATION)
+        {
+            ensure!(
+                redirect < MAX_REDIRECTS,
+                "The source exceeded its redirect limit"
+            );
+            let loc = loc_header
+                .to_str()
+                .context("The source redirect has an invalid Location header")?;
+            let next = url
+                .join(loc)
+                .context("The source redirect has an invalid URL")?;
+            ensure!(
+                matches!(next.scheme(), "http" | "https"),
+                "Sources may only redirect to HTTP or HTTPS URLs"
+            );
+            if next.origin() != url.origin() {
+                // Strip sensitive authentication headers when crossing origins.
+                req_headers.retain(|name, _| !is_sensitive_redirect_header(name));
+            }
+            if code == 303 || ((code == 301 || code == 302) && method == reqwest::Method::POST) {
+                method = reqwest::Method::GET;
+                req_body.clear();
+            }
+            url = next;
+            continue;
+        }
+
+        let response_url = response.url().to_string();
         let mut response_headers = BTreeMap::<String, String>::new();
         for (key, value) in response.headers() {
             if let Ok(value) = value.to_str() {
@@ -408,70 +756,64 @@ impl Host {
         }
         let mut body = Vec::new();
         let body_read = super::http_body::with_context(|| {
-            response.take(MAX_BUFFER as u64 + 1).read_to_end(&mut body)
+            (&mut response)
+                .take(MAX_BUFFER as u64 + 1)
+                .read_to_end(&mut body)
         })?;
         super::network::check_session()?;
         if body_read.is_err() {
-            return Ok(
-                self.network_failure("The source HTTP response failed while reading its body")
-            );
+            return Ok(SendOutcome::TransportError(
+                "The source HTTP response failed while reading its body".to_owned(),
+            ));
         }
         ensure!(
             body.len() <= MAX_BUFFER,
             "The source HTTP response exceeds 16 MiB"
         );
-        let response = Response {
+        return Ok(SendOutcome::Ok(Response {
             url: response_url,
             code,
             headers: response_headers,
             body,
-        };
-        self.ensure_resource_change(0, response_bytes(&response))?;
-        if let Some(Resource::Request(target)) = self.resources.get_mut(&id) {
-            target.response = Some(response);
-        }
-        Ok(0)
+        }));
     }
+    bail!("The source exceeded its redirect limit")
+}
 
-    fn network_failure(&mut self, message: &str) -> i32 {
-        if self.log.len() < 64 {
-            self.log.push(message.chars().take(512).collect());
-        }
-        // A transport failure is recoverable by a source's mirror or retry logic.
-        -10
-    }
-
-    fn wait_for_rate_limit(&mut self) -> Result<()> {
-        let now = Instant::now();
-        while self
-            .requests
-            .front()
-            .is_some_and(|time| now.duration_since(*time) >= self.rate_period)
-        {
-            self.requests.pop_front();
-        }
-        if self.requests.len() >= self.rate_permits {
-            let wait = self
-                .requests
-                .front()
-                .map(|time| self.rate_period.saturating_sub(now.duration_since(*time)))
-                .unwrap_or_default();
-            ensure!(
-                wait <= self.deadline.saturating_duration_since(now),
-                "The source rate limit exceeds the operation deadline"
-            );
-            sleep_checked(wait)?;
+fn wait_for_rate_limit_shared(limiter: &Mutex<RateLimitState>, deadline: Instant) -> Result<()> {
+    loop {
+        let wait_opt = {
+            let mut state = limiter
+                .lock()
+                .map_err(|_| anyhow!("The source rate limiter lock was poisoned"))?;
             let now = Instant::now();
-            while self
+            while state
                 .requests
                 .front()
-                .is_some_and(|time| now.duration_since(*time) >= self.rate_period)
+                .is_some_and(|time| now.duration_since(*time) >= state.period)
             {
-                self.requests.pop_front();
+                state.requests.pop_front();
             }
-        }
-        self.requests.push_back(Instant::now());
-        Ok(())
+            if state.requests.len() < state.permits {
+                state.requests.push_back(now);
+                None
+            } else {
+                let wait = state
+                    .requests
+                    .front()
+                    .map(|time| state.period.saturating_sub(now.duration_since(*time)))
+                    .unwrap_or_default();
+                Some(wait)
+            }
+        };
+        let Some(wait) = wait_opt else {
+            return Ok(());
+        };
+        ensure!(
+            wait <= deadline.saturating_duration_since(Instant::now()),
+            "The source rate limit exceeds the operation deadline"
+        );
+        sleep_checked(wait.max(Duration::from_millis(1)))?;
     }
 }
 
@@ -691,7 +1033,8 @@ pub(super) fn dispatch(
             "destroy" => {
                 let id = int(params, 0)?;
                 caller.data_mut().resources.remove(&id);
-                caller.data_mut().html.destroy(id);
+                let host_id = caller.data().host_id;
+                with_html_store(host_id, |store| store.destroy(id));
                 Ok(())
             }
             "buffer_len" => {
@@ -855,9 +1198,11 @@ fn dispatch_net(
             2 => 3_600,
             _ => 1,
         };
-        caller.data_mut().rate_permits = (permits as usize).min(64);
-        caller.data_mut().rate_period =
-            Duration::from_secs((period as u64).saturating_mul(multiplier).min(86_400));
+        if let Ok(mut state) = caller.data().rate_limiter.lock() {
+            state.permits = (permits as usize).min(64);
+            state.period =
+                Duration::from_secs((period as u64).saturating_mul(multiplier).min(86_400));
+        }
         return Ok(());
     }
     if name == "send_all" {
@@ -872,10 +1217,10 @@ fn dispatch_net(
             .chunks_exact(4)
             .map(|bytes| i32::from_le_bytes(bytes.try_into().expect("Four-byte request ID")))
             .collect::<Vec<_>>();
+        let result_codes = caller.data_mut().send_all(&ids)?;
         let mut statuses = Vec::with_capacity(bytes.len());
         let mut failed = false;
-        for id in ids {
-            let status = caller.data_mut().send(id)?;
+        for status in result_codes {
             failed |= status != 0;
             statuses.extend_from_slice(&status.to_le_bytes());
         }
@@ -1039,13 +1384,12 @@ fn dispatch_net(
                     }
                 }
                 "html" => {
-                    let html = String::from_utf8(response.body)
-                        .context("The source HTML response is not UTF-8")?;
-                    match caller
-                        .data_mut()
-                        .html
-                        .dispatch("parse", 0, 0, &html, &response.url)?
-                    {
+                    let content_type = response.headers.get("content-type").map(String::as_str);
+                    let html = decode_html_bytes(&response.body, content_type);
+                    let host_id = caller.data().host_id;
+                    match with_html_store(host_id, |store| {
+                        store.dispatch("parse", 0, 0, &html, &response.url)
+                    })? {
                         HtmlOutput::Int(value) => value,
                         HtmlOutput::Text(_) => {
                             bail!("The HTML parser returned an invalid descriptor")
@@ -1450,10 +1794,10 @@ fn dispatch_html(
         ),
         _ => (int(params, 0)?, 0, String::new(), String::new()),
     };
-    let output = caller
-        .data_mut()
-        .html
-        .dispatch(name, rid, index, &input, &other)?;
+    let host_id = caller.data().host_id;
+    let output = with_html_store(host_id, |store| {
+        store.dispatch(name, rid, index, &input, &other)
+    })?;
     let value = match output {
         HtmlOutput::Int(value) => value,
         HtmlOutput::Text(value) => caller.data_mut().put_buffer(value.into_bytes())?,
@@ -1461,37 +1805,408 @@ fn dispatch_html(
     output_int(results, value)
 }
 
+fn decode_html_bytes(body: &[u8], content_type: Option<&str>) -> String {
+    if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(body) {
+        let (decoded, _) = enc.decode_without_bom_handling(&body[bom_len..]);
+        return decoded.into_owned();
+    }
+    if let Some(enc) = content_type
+        .and_then(extract_charset_from_content_type)
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+    {
+        let (decoded, _, _) = enc.decode(body);
+        return decoded.into_owned();
+    }
+    if let Some(enc) = sniff_meta_charset(body)
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+    {
+        let (decoded, _, _) = enc.decode(body);
+        return decoded.into_owned();
+    }
+    if let Ok(utf8) = std::str::from_utf8(body) {
+        return utf8.to_owned();
+    }
+    let (decoded, _, _) = encoding_rs::UTF_8.decode(body);
+    decoded.into_owned()
+}
+
+fn extract_charset_from_content_type(header: &str) -> Option<&str> {
+    for part in header.split(';').skip(1) {
+        let trimmed = part.trim();
+        if let Some((key, val)) = trimmed.split_once('=')
+            && key.trim().eq_ignore_ascii_case("charset")
+        {
+            let cleaned = val.trim().trim_matches(|c| c == '"' || c == '\'');
+            if !cleaned.is_empty() {
+                return Some(cleaned);
+            }
+        }
+    }
+    None
+}
+
+fn sniff_meta_charset(body: &[u8]) -> Option<String> {
+    let prefix = &body[..body.len().min(4096)];
+    let lower: String = prefix
+        .iter()
+        .map(|&b| {
+            if b.is_ascii() {
+                (b as char).to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let bytes = lower.as_bytes();
+    let mut pos = 0;
+    while let Some(idx) = lower[pos..].find("charset") {
+        let after = pos + idx + "charset".len();
+        let rest = &lower[after..];
+        let trimmed = rest.trim_start();
+        if let Some(after_eq) = trimmed.strip_prefix('=') {
+            let val_start = after_eq.trim_start();
+            let (val_slice, quote) = if let Some(s) = val_start.strip_prefix('"') {
+                (s, Some('"'))
+            } else if let Some(s) = val_start.strip_prefix('\'') {
+                (s, Some('\''))
+            } else {
+                (val_start, None)
+            };
+            let end = match quote {
+                Some(q) => val_slice.find(q).unwrap_or(val_slice.len()),
+                None => val_slice
+                    .find(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '>' | '"' | '\'' | '/'))
+                    .unwrap_or(val_slice.len()),
+            };
+            let candidate = val_slice[..end].trim();
+            if !candidate.is_empty() && candidate.len() <= 40 {
+                return Some(candidate.to_owned());
+            }
+        }
+        pos = after.min(bytes.len());
+    }
+    None
+}
+
 fn parse_date(value: &str, swift_format: &str, timezone: &str) -> Option<i64> {
     use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone};
-    if let Ok(date) = DateTime::parse_from_rfc3339(value) {
+    let normalized = normalize_non_english_months(value.trim());
+    let candidate = normalized.as_str();
+    if let Ok(date) = DateTime::parse_from_rfc3339(candidate) {
         return Some(date.timestamp());
     }
-    if let Ok(date) = DateTime::parse_from_rfc2822(value) {
+    if let Ok(date) = DateTime::parse_from_rfc2822(candidate) {
         return Some(date.timestamp());
     }
     let format = date_format(swift_format);
-    if let Ok(date) = DateTime::parse_from_str(value, &format) {
+    if let Ok(date) = DateTime::parse_from_str(candidate, &format) {
         return Some(date.timestamp());
     }
-    let date = NaiveDateTime::parse_from_str(value, &format)
+    let date = NaiveDateTime::parse_from_str(candidate, &format)
         .ok()
         .or_else(|| {
-            NaiveDate::parse_from_str(value, &format)
+            NaiveDate::parse_from_str(candidate, &format)
                 .ok()?
                 .and_hms_opt(0, 0, 0)
         })?;
-    match timezone {
-        "current" => chrono::Local
+    let tz = timezone.trim();
+    if tz == "current" {
+        return chrono::Local
             .from_local_datetime(&date)
             .single()
-            .map(|date| date.timestamp()),
-        "" | "UTC" | "GMT" | "Etc/UTC" => Some(date.and_utc().timestamp()),
-        "Asia/Shanghai" | "Asia/Hong_Kong" | "Asia/Taipei" => {
-            Some(date.and_utc().timestamp() - 8 * 3_600)
-        }
-        "Asia/Tokyo" | "Asia/Seoul" => Some(date.and_utc().timestamp() - 9 * 3_600),
-        _ => None,
+            .map(|date| date.timestamp());
     }
+    let offset_secs = timezone_offset_seconds(tz)?;
+    Some(date.and_utc().timestamp() - offset_secs)
+}
+
+fn timezone_offset_seconds(tz: &str) -> Option<i64> {
+    // Direct numeric offsets: "+08:00", "-0500", "UTC+8", "GMT-05:30", "Etc/GMT-9" (POSIX sign inverted).
+    let stripped = tz
+        .strip_prefix("UTC")
+        .or_else(|| tz.strip_prefix("GMT"))
+        .unwrap_or(tz);
+    if stripped.is_empty() || matches!(tz, "" | "Z" | "UTC" | "GMT" | "Etc/UTC" | "Etc/GMT") {
+        return Some(0);
+    }
+    if let Some(etc_rest) = tz.strip_prefix("Etc/GMT") {
+        // POSIX Etc/GMT+N means UTC-N and Etc/GMT-N means UTC+N.
+        if let Ok(hours) = etc_rest.parse::<i64>()
+            && (-14..=14).contains(&hours)
+        {
+            return Some(-hours * 3_600);
+        }
+    }
+    if let Some(offset) = parse_numeric_offset_secs(stripped) {
+        return Some(offset);
+    }
+
+    let hours_x2: i64 = match tz {
+        // Americas
+        "Pacific/Honolulu" | "HST" => -20,
+        "America/Anchorage" | "AKST" => -18,
+        "AKDT" => -16,
+        "America/Los_Angeles" | "America/Vancouver" | "America/Tijuana" | "US/Pacific" | "PST" => -16,
+        "PDT" => -14,
+        "America/Denver" | "America/Phoenix" | "America/Edmonton" | "US/Mountain" | "MST" => -14,
+        "MDT" => -12,
+        "America/Chicago" | "America/Mexico_City" | "America/Winnipeg" | "US/Central" | "CST" => -12,
+        "CDT" => -10,
+        "America/New_York" | "America/Toronto" | "America/Bogota" | "America/Lima" | "US/Eastern" | "EST" => -10,
+        "America/Santiago" | "America/Halifax" | "America/Caracas" | "EDT" | "AST" => -8,
+        "America/Sao_Paulo" | "America/Argentina/Buenos_Aires" | "America/Montevideo" | "BRT" | "ART" => -6,
+        "America/St_Johns" => -7,
+        // Europe & Atlantic
+        "Europe/London" | "Europe/Dublin" | "Europe/Lisbon" | "Atlantic/Reykjavik" | "WET" => 0,
+        "Europe/Paris" | "Europe/Berlin" | "Europe/Madrid" | "Europe/Rome" | "Europe/Amsterdam"
+        | "Europe/Brussels" | "Europe/Warsaw" | "Europe/Prague" | "Europe/Vienna"
+        | "Europe/Zurich" | "Europe/Stockholm" | "Europe/Oslo" | "Europe/Copenhagen"
+        | "Europe/Budapest" | "Europe/Belgrade" | "CET" | "BST" | "WEST" => 2,
+        "Europe/Athens" | "Europe/Helsinki" | "Europe/Kyiv" | "Europe/Kiev"
+        | "Europe/Bucharest" | "Europe/Sofia" | "Africa/Cairo" | "Africa/Johannesburg"
+        | "Asia/Jerusalem" | "EET" | "CEST" => 4,
+        "Europe/Moscow" | "Europe/Istanbul" | "Europe/Minsk" | "Asia/Riyadh"
+        | "Asia/Baghdad" | "Africa/Nairobi" | "MSK" | "TRT" | "EEST" => 6,
+        "Africa/Lagos" => 2,
+        // Asia
+        "Asia/Tehran" => 7,
+        "Asia/Dubai" | "Asia/Baku" | "Asia/Tbilisi" | "Asia/Yerevan" | "GST" => 8,
+        "Asia/Kabul" => 9,
+        "Asia/Karachi" | "Asia/Tashkent" | "Asia/Yekaterinburg" | "PKT" => 10,
+        "Asia/Kolkata" | "Asia/Calcutta" | "Asia/Colombo" | "IST" => 11,
+        "Asia/Kathmandu" => return Some(5 * 3_600 + 45 * 60),
+        "Asia/Dhaka" | "Asia/Almaty" | "Asia/Omsk" => 12,
+        "Asia/Yangon" | "Asia/Rangoon" => 13,
+        "Asia/Bangkok" | "Asia/Ho_Chi_Minh" | "Asia/Saigon" | "Asia/Jakarta"
+        | "Asia/Phnom_Penh" | "Asia/Novosibirsk" | "ICT" | "WIB" => 14,
+        "Asia/Shanghai" | "Asia/Chongqing" | "Asia/Harbin" | "Asia/Hong_Kong"
+        | "Asia/Taipei" | "Asia/Macau" | "Asia/Singapore" | "Asia/Kuala_Lumpur"
+        | "Asia/Manila" | "Asia/Makassar" | "Australia/Perth" | "SGT" | "HKT" | "WITA" => 16,
+        "Asia/Tokyo" | "Asia/Seoul" | "Asia/Jayapura" | "JST" | "KST" | "WIT" => 18,
+        "Asia/Vladivostok" | "Pacific/Guam" => 20,
+        // Oceania / Pacific
+        "Australia/Adelaide" | "Australia/Darwin" | "ACST" => 19,
+        "Australia/Brisbane" | "Australia/Sydney" | "Australia/Melbourne"
+        | "Australia/Hobart" | "AEST" => 20,
+        "AEDT" => 22,
+        "Pacific/Auckland" | "Pacific/Fiji" | "NZST" => 24,
+        "NZDT" => 26,
+        _ => return None,
+    };
+    Some(hours_x2 * 1_800)
+}
+
+fn parse_numeric_offset_secs(raw: &str) -> Option<i64> {
+    let sign = if raw.starts_with('+') {
+        1i64
+    } else if raw.starts_with('-') {
+        -1i64
+    } else {
+        return None;
+    };
+    let digits = &raw[1..];
+    let (h, m) = if let Some((hs, ms)) = digits.split_once(':') {
+        (hs.parse::<i64>().ok()?, ms.parse::<i64>().ok()?)
+    } else if digits.len() == 4 {
+        (
+            digits[..2].parse::<i64>().ok()?,
+            digits[2..].parse::<i64>().ok()?,
+        )
+    } else if digits.len() <= 2 {
+        (digits.parse::<i64>().ok()?, 0)
+    } else {
+        return None;
+    };
+    if (0..=14).contains(&h) && (0..60).contains(&m) {
+        Some(sign * (h * 3_600 + m * 60))
+    } else {
+        None
+    }
+}
+
+/// Normalize common non-English month names (Chinese, Japanese, Korean, Spanish,
+/// French, German, Portuguese, Italian, Russian, Indonesian, Polish, Turkish)
+/// into English month names so chrono `%b`/`%B` parsers succeed across locales.
+fn normalize_non_english_months(input: &str) -> String {
+    // Only allocate/scan replacements if non-ASCII or known foreign month words appear.
+    const REPLACEMENTS: &[(&str, &str)] = &[
+        // Chinese / Japanese / Korean numeric & traditional months (longest first: 12, 11, 10 before 1/2).
+        ("十二月", "December"),
+        ("十一月", "November"),
+        ("十月", "October"),
+        ("九月", "September"),
+        ("八月", "August"),
+        ("七月", "July"),
+        ("六月", "June"),
+        ("五月", "May"),
+        ("四月", "April"),
+        ("三月", "March"),
+        ("二月", "February"),
+        ("一月", "January"),
+        ("12月", "Dec"),
+        ("11月", "Nov"),
+        ("10月", "Oct"),
+        ("9月", "Sep"),
+        ("8月", "Aug"),
+        ("7月", "Jul"),
+        ("6月", "Jun"),
+        ("5月", "May"),
+        ("4月", "Apr"),
+        ("3月", "Mar"),
+        ("2月", "Feb"),
+        ("1月", "Jan"),
+        ("12월", "Dec"),
+        ("11월", "Nov"),
+        ("10월", "Oct"),
+        ("9월", "Sep"),
+        ("8월", "Aug"),
+        ("7월", "Jul"),
+        ("6월", "Jun"),
+        ("5월", "May"),
+        ("4월", "Apr"),
+        ("3월", "Mar"),
+        ("2월", "Feb"),
+        ("1월", "Jan"),
+        // Full foreign month names (Spanish, French, German, Portuguese, Italian, Russian, Indonesian, Polish, Turkish)
+        ("septiembre", "September"),
+        ("noviembre", "November"),
+        ("diciembre", "December"),
+        ("febrero", "February"),
+        ("enero", "January"),
+        ("marzo", "March"),
+        ("abril", "April"),
+        ("mayo", "May"),
+        ("junio", "June"),
+        ("julio", "July"),
+        ("agosto", "August"),
+        ("octubre", "October"),
+        ("janvier", "January"),
+        ("février", "February"),
+        ("fevrier", "February"),
+        ("mars", "March"),
+        ("avril", "April"),
+        ("mai", "May"),
+        ("juin", "June"),
+        ("juillet", "July"),
+        ("août", "August"),
+        ("aout", "August"),
+        ("septembre", "September"),
+        ("octobre", "October"),
+        ("novembre", "November"),
+        ("décembre", "December"),
+        ("decembre", "December"),
+        ("januar", "January"),
+        ("februar", "February"),
+        ("märz", "March"),
+        ("maerz", "March"),
+        ("juni", "June"),
+        ("juli", "July"),
+        ("oktober", "October"),
+        ("dezember", "December"),
+        ("janeiro", "January"),
+        ("fevereiro", "February"),
+        ("março", "March"),
+        ("marco", "March"),
+        ("maio", "May"),
+        ("junho", "June"),
+        ("julho", "July"),
+        ("setembro", "September"),
+        ("outubro", "October"),
+        ("novembro", "November"),
+        ("dezembro", "December"),
+        ("gennaio", "January"),
+        ("febbraio", "February"),
+        ("aprile", "April"),
+        ("maggio", "May"),
+        ("giugno", "June"),
+        ("luglio", "July"),
+        ("settembre", "September"),
+        ("ottobre", "October"),
+        ("dicembre", "December"),
+        ("января", "January"),
+        ("январь", "January"),
+        ("февраля", "February"),
+        ("февраль", "February"),
+        ("марта", "March"),
+        ("март", "March"),
+        ("апреля", "April"),
+        ("апрель", "April"),
+        ("мая", "May"),
+        ("май", "May"),
+        ("июня", "June"),
+        ("июнь", "June"),
+        ("июля", "July"),
+        ("июль", "July"),
+        ("августа", "August"),
+        ("август", "August"),
+        ("сентября", "September"),
+        ("сентябрь", "September"),
+        ("октября", "October"),
+        ("октябрь", "October"),
+        ("ноября", "November"),
+        ("ноябрь", "November"),
+        ("декабря", "December"),
+        ("декабрь", "December"),
+        ("januari", "January"),
+        ("februari", "February"),
+        ("maret", "March"),
+        ("mei", "May"),
+        ("agustus", "August"),
+        ("desember", "December"),
+        ("styczeń", "January"),
+        ("stycznia", "January"),
+        ("luty", "February"),
+        ("lutego", "February"),
+        ("kwiecień", "April"),
+        ("kwietnia", "April"),
+        ("październik", "October"),
+        ("grudzień", "December"),
+        ("ocak", "January"),
+        ("şubat", "February"),
+        ("nisan", "April"),
+        ("mayıs", "May"),
+        ("haziran", "June"),
+        ("temmuz", "July"),
+        ("ağustos", "August"),
+        ("eylül", "September"),
+        ("ekim", "October"),
+        ("kasım", "November"),
+        ("aralık", "December"),
+    ];
+
+    let mut out = input.to_owned();
+    // Apply CJK replacements directly (no word boundary needed).
+    for &(pat, repl) in &REPLACEMENTS[..36] {
+        if out.contains(pat) {
+            out = out.replace(pat, repl);
+        }
+    }
+    // Apply alphabetic foreign month replacements case-insensitively on word tokens
+    // without relying on byte-offset equality between original and lowercased UTF-8.
+    let mut rebuilt = String::with_capacity(out.len());
+    let mut word = String::new();
+    let flush_word = |w: &mut String, dst: &mut String| {
+        if w.is_empty() {
+            return;
+        }
+        let low = w.to_lowercase();
+        if let Some(&(_, repl)) = REPLACEMENTS[36..].iter().find(|&&(pat, _)| pat == low) {
+            dst.push_str(repl);
+        } else {
+            dst.push_str(w);
+        }
+        w.clear();
+    };
+    for ch in out.chars() {
+        if ch.is_alphabetic() {
+            word.push(ch);
+        } else {
+            flush_word(&mut word, &mut rebuilt);
+            rebuilt.push(ch);
+        }
+    }
+    flush_word(&mut word, &mut rebuilt);
+    rebuilt
 }
 
 fn date_format(format: &str) -> String {
@@ -1979,5 +2694,186 @@ mod tests {
                 f32.const 4096.0 f32.const 4096.0 call $new_ctx drop))"#;
         let err = run_guest(host_cap, oom_wat).unwrap_err();
         assert!(format!("{err:#}").contains("32 MiB"));
+    }
+
+    #[test]
+    fn expanded_parse_date_covers_global_timezones_and_non_english_months() {
+        // Americas / Europe / Asia / Pacific IANA timezones & numeric offsets.
+        let utc_midnight = 1_704_153_600; // 2024-01-02 00:00:00 UTC
+        assert_eq!(
+            parse_date("2024-01-01 19:00:00", "yyyy-MM-dd HH:mm:ss", "America/New_York"),
+            Some(utc_midnight)
+        );
+        assert_eq!(
+            parse_date("2024-01-01 16:00:00", "yyyy-MM-dd HH:mm:ss", "America/Los_Angeles"),
+            Some(utc_midnight)
+        );
+        assert_eq!(
+            parse_date("2024-01-02 01:00:00", "yyyy-MM-dd HH:mm:ss", "Europe/Paris"),
+            Some(utc_midnight)
+        );
+        assert_eq!(
+            parse_date("2024-01-02 05:30:00", "yyyy-MM-dd HH:mm:ss", "Asia/Kolkata"),
+            Some(utc_midnight)
+        );
+        assert_eq!(
+            parse_date("2024-01-02 10:00:00", "yyyy-MM-dd HH:mm:ss", "Australia/Sydney"),
+            Some(utc_midnight)
+        );
+        assert_eq!(
+            parse_date("2024-01-02 12:00:00", "yyyy-MM-dd HH:mm:ss", "Pacific/Auckland"),
+            Some(utc_midnight)
+        );
+        assert_eq!(
+            parse_date("2024-01-02 08:00:00", "yyyy-MM-dd HH:mm:ss", "UTC+8"),
+            Some(utc_midnight)
+        );
+
+        // Non-English month names (Japanese, Spanish, French, German, Russian).
+        assert_eq!(
+            parse_date("02 1月 2024", "dd MMM yyyy", "UTC"),
+            Some(utc_midnight)
+        );
+        assert_eq!(
+            parse_date("02 enero 2024", "dd MMMM yyyy", "UTC"),
+            Some(utc_midnight)
+        );
+        assert_eq!(
+            parse_date("02 janvier 2024", "dd MMMM yyyy", "UTC"),
+            Some(utc_midnight)
+        );
+        assert_eq!(
+            parse_date("02 März 2024", "dd MMMM yyyy", "UTC"),
+            Some(1_709_337_600)
+        );
+        assert_eq!(
+            parse_date("02 января 2024", "dd MMMM yyyy", "UTC"),
+            Some(utc_midnight)
+        );
+    }
+
+    #[test]
+    fn decode_html_bytes_decodes_shift_jis_and_gbk_via_header_and_meta() {
+        let (sjis_bytes, _, _) =
+            encoding_rs::SHIFT_JIS.encode("<html><head><title>漫画テスト</title></head></html>");
+        let decoded_sjis = decode_html_bytes(&sjis_bytes, Some("text/html; charset=Shift_JIS"));
+        assert!(decoded_sjis.contains("漫画テスト"), "got: {decoded_sjis}");
+
+        let (gbk_bytes, _, _) = encoding_rs::GBK
+            .encode("<html><head><meta charset=\"gbk\"><title>中文漫画</title></head></html>");
+        let decoded_gbk = decode_html_bytes(&gbk_bytes, Some("text/html"));
+        assert!(decoded_gbk.contains("中文漫画"), "got: {decoded_gbk}");
+    }
+
+    #[test]
+    fn net_send_follows_cross_origin_redirect_strips_auth_and_persists_cookies() {
+        use std::io::Write;
+        use std::sync::mpsc;
+
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_url = format!("http://{}/final", target.local_addr().unwrap());
+        let (target_tx, target_rx) = mpsc::channel();
+        let target_srv = std::thread::spawn(move || {
+            let (mut conn, _) = target.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            target_tx
+                .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                .unwrap();
+            conn.write_all(
+                b"HTTP/1.1 200 OK\r\nSet-Cookie: final_tok=ok42; Path=/\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+            )
+            .unwrap();
+        });
+
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_url = format!("http://{}/start", origin.local_addr().unwrap());
+        let (origin_tx, origin_rx) = mpsc::channel();
+        let target_url_clone = target_url.clone();
+        let origin_srv = std::thread::spawn(move || {
+            let (mut conn, _) = origin.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = conn.read(&mut buf).unwrap();
+            origin_tx
+                .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                .unwrap();
+            let reply = format!(
+                "HTTP/1.1 302 Found\r\nSet-Cookie: hop=1; Path=/\r\nLocation: {target_url_clone}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            conn.write_all(reply.as_bytes()).unwrap();
+        });
+
+        let directory = tempfile::tempdir().unwrap();
+        let jar = Arc::new(SourceCookieJar::new(directory.path().to_path_buf()));
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let cfg = SourceConfig {
+            id: "en.redirect-test".into(),
+            ..SourceConfig::default()
+        };
+        let mut host =
+            Host::new_with_cookies(client, &directory.path().join("state"), &cfg, Some(Arc::clone(&jar)))
+                .unwrap();
+        let req_id = host
+            .put(Resource::Request(Request {
+                url: origin_url,
+                headers: BTreeMap::from([
+                    ("authorization".into(), "Bearer secret-token".into()),
+                    ("x-api-key".into(), "secret-key".into()),
+                    ("accept".into(), "text/html".into()),
+                ]),
+                ..Request::default()
+            }))
+            .unwrap();
+        assert_eq!(host.send(req_id).unwrap(), 0);
+
+        let first_req = origin_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(first_req.contains("secret-token"));
+        let second_req = target_rx
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(second_req.starts_with("get /final"));
+        assert!(!second_req.contains("secret-token"));
+        assert!(!second_req.contains("secret-key"));
+        assert!(!second_req.contains("authorization"));
+
+        // Both hop cookies are persisted in the RFC 6265 jar.
+        let final_cookie = jar
+            .cookie_header_for("en.redirect-test", &reqwest::Url::parse(&target_url).unwrap())
+            .unwrap();
+        assert!(final_cookie.contains("final_tok=ok42"));
+
+        origin_srv.join().unwrap();
+        target_srv.join().unwrap();
+    }
+
+    #[test]
+    fn shared_rate_limiter_persists_across_host_instances() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_dir = directory.path().join("state");
+        let cfg = SourceConfig {
+            id: "en.rate-persist".into(),
+            ..SourceConfig::default()
+        };
+        let client = Client::builder().no_proxy().build().unwrap();
+        let h1 = Host::new(client.clone(), &state_dir, &cfg).unwrap();
+        {
+            let mut rl = h1.rate_limiter.lock().unwrap();
+            rl.permits = 2;
+            rl.period = Duration::from_secs(3);
+            rl.requests.push_back(Instant::now());
+        }
+        drop(h1);
+
+        let h2 = Host::new(client, &state_dir, &cfg).unwrap();
+        let rl = h2.rate_limiter.lock().unwrap();
+        assert_eq!(rl.permits, 2);
+        assert_eq!(rl.period, Duration::from_secs(3));
+        assert_eq!(rl.requests.len(), 1);
     }
 }
