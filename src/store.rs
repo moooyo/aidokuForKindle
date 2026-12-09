@@ -19,6 +19,7 @@ use crate::domain::{
 
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 
+#[cfg(test)]
 #[path = "store/automatic_updates.rs"]
 mod automatic_updates;
 #[path = "store/categories.rs"]
@@ -29,10 +30,12 @@ pub mod download_management;
 pub mod migration;
 #[path = "store/page_queries.rs"]
 mod page_queries;
+#[cfg(test)]
 #[path = "store/source_management.rs"]
 pub mod source_management;
 #[path = "store/storage_queries.rs"]
 pub mod storage_queries;
+#[cfg(test)]
 #[path = "store/view_queries.rs"]
 pub mod view_queries;
 pub use page_queries::{CachedPathsUpdateReport, PageWindow};
@@ -246,6 +249,7 @@ impl Store {
 
     /// Skip speculative sorting on large databases, including saved source
     /// listings. This capped probe does not count or sort the whole collection.
+    #[cfg(test)]
     pub(crate) fn small_library_for_startup_warm(&self) -> Result<bool> {
         Ok(!self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM books LIMIT 1 OFFSET 64)",
@@ -257,6 +261,7 @@ impl Store {
     /// Optional cover selection shares an already-required metadata read, in
     /// one rollback-journal snapshot. No second connection or busy timeout is
     /// introduced; failure to start an optional snapshot skips the extra reads.
+    #[cfg(test)]
     pub(crate) fn with_startup_read_snapshot<T>(
         &self,
         read: impl FnOnce(bool) -> Result<T>,
@@ -412,6 +417,7 @@ impl Store {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn book_count_for_source(&self, source_id: &str) -> Result<usize> {
         let count: i64 = self.connection.query_row(
             "SELECT COUNT(*) FROM books WHERE source_id = ?1",

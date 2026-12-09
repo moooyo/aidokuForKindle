@@ -18,10 +18,17 @@ script = "scripts/build-native-catalog-entry.sh"
 args = ["{target_dir}/native-catalog"]
 
 [launcher]
-sources = ["src/native_launcher/launcher.c"]
 cpu = "cortex_a8"
-cflags = ["-mfpu=vfpv3-d16", "-mfloat-abi=hard", "-O2", "-fstack-protector-strong", "-s"]
+cflags = ["-mfpu=vfpv3-d16", "-mfloat-abi=hard", "-O2", "-fstack-protector-strong", "-s", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
 out_subdir = "native-launcher"
+
+[launcher.defines]
+APP_DEFAULT_PROFILE = "pw5"
+APP_HOME_ENV_VAR = "AIDOKU_HOME"
+APP_LOCK_ENV_VAR = "AIDOKU_LOCK_DIR"
+APP_CATALOG_ENV_VAR = "AIDOKU_CATALOG_NOTIFY_HELPER"
+APP_MIN_FREE_BYTES = 209715200
+APP_SQLITE_PREFETCH_1 = "aidoku.sqlite"
 
 [kual]
 enabled = true

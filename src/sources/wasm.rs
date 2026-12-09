@@ -61,6 +61,7 @@ impl PerSourceLock {
         }
     }
 
+    #[cfg(test)]
     fn is_busy(&self) -> bool {
         self.busy.lock().map_or(true, |guard| *guard)
     }

@@ -93,6 +93,7 @@ impl Default for DownloadOptions {
 #[derive(Clone, Copy)]
 enum DatabaseStartup {
     Initialize,
+    #[cfg_attr(not(test), allow(dead_code))]
     Existing,
 }
 
@@ -264,6 +265,7 @@ impl DownloadWorker {
 
     /// The primary Store must initialize the schema and recover the queue
     /// before this call. The same readiness acknowledgement applies here.
+    #[cfg(test)]
     pub(crate) fn start_initialized(
         data_dir: PathBuf,
         database_path: PathBuf,
@@ -284,6 +286,7 @@ impl DownloadWorker {
     /// secondary SQLite connection open. Queued commands and suspend barriers
     /// execute once `worker_loop` enters; startup failures still surface via
     /// `terminal_error` and `DownloadEvent::Error`.
+    #[cfg(test)]
     pub(crate) fn start_initialized_deferred(
         data_dir: PathBuf,
         database_path: PathBuf,
@@ -375,6 +378,7 @@ impl DownloadWorker {
     }
 
     /// Start the deferred download worker thread after Frame #1 has submitted.
+    #[cfg(test)]
     pub(crate) fn activate_deferred(&self) {
         if self.stopping.load(Ordering::Acquire) {
             return;

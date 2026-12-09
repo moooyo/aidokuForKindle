@@ -458,6 +458,7 @@ impl CacheManager {
     }
 
     /// Optional work must not start by reclaiming room used by ordinary books.
+    #[cfg(test)]
     pub(crate) fn has_idle_thumbnail_headroom(&self) -> Result<bool> {
         const MARGIN: u64 = 1024 * 1024;
         let free = self.available_bytes()?;
@@ -711,6 +712,7 @@ impl CacheManager {
 
     /// A hint for speculative reads only. It grants neither a lease nor proof
     /// of the current bytes; callers still verify the decoded PNG metadata.
+    #[cfg(test)]
     pub(crate) fn processed_read_hint(
         &self,
         key: &RenderKey,
@@ -756,6 +758,7 @@ impl CacheManager {
 
     /// Associate a cover that the renderer just read or published. A matching
     /// in-process verification avoids reopening the same derivative by alias.
+    #[cfg(test)]
     pub(crate) fn ensure_processed_cover_alias(&self, alias: &str, path: &Path) -> Result<()> {
         ensure!(
             alias.starts_with("cover-render-v2:"),
@@ -1155,6 +1158,7 @@ impl CacheManager {
 
     /// Fingerprint an already-canonicalized path with freshly fetched metadata,
     /// avoiding duplicate `canonicalize`/`metadata` syscalls inside `SourceProof::verify`.
+    #[cfg(test)]
     pub(crate) fn fingerprint_canonical(
         &self,
         canonical: &Path,

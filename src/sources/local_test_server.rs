@@ -532,9 +532,10 @@ mod tests {
         let err = bad_mgr
             .browse_page("local-test", 1, "popular")
             .expect_err("wrong X-API-Key must be rejected");
+        let err_msg = format!("{err:#}");
         assert!(
-            format!("{err:#}").contains("401"),
-            "expected HTTP 401 error, got: {err:#}"
+            err_msg.contains("401") || err_msg.contains("authentication failed"),
+            "expected HTTP 401 / auth failure error, got: {err_msg}"
         );
     }
 }

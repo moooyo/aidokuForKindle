@@ -472,6 +472,7 @@ impl NetworkControl {
         Self::open_with_limits(data_root, DownloadLimits::default())
     }
 
+    #[cfg(test)]
     pub(crate) fn open_canonical(canonical_root: PathBuf) -> Result<Self> {
         Ok(TransferCoordinator::open_canonical(canonical_root, DownloadLimits::default())?.control())
     }
