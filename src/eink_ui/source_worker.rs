@@ -166,9 +166,6 @@ impl SourceWorker {
             | DownloadEvent::DownloadedMetadataChanged { .. } => {
                 dl_proxy.send(Action::DownloadQueueSynced { error: None });
             }
-            DownloadEvent::BookRemovalFinished { error, .. } => {
-                dl_proxy.send(Action::DownloadQueueSynced { error });
-            }
             DownloadEvent::Error(err) => {
                 dl_proxy.send(Action::DownloadQueueSynced { error: Some(err) });
             }

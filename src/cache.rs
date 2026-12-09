@@ -25,7 +25,6 @@ const MAX_METADATA: usize = 20_000;
 const ACCESS_BATCH: usize = 128;
 const ACCESS_INTERVAL: Duration = Duration::from_secs(2);
 const CLEAR_BATCH: usize = 32;
-const STORAGE_PAGE_LIMIT: usize = 128;
 static NEXT_WRITE: AtomicU64 = AtomicU64::new(1);
 static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<CacheInner>>>> = OnceLock::new();
 
@@ -44,79 +43,12 @@ impl Default for CacheConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct RenderKey {
-    pub source_key: String,
-    pub width: u32,
-    pub height: u32,
-    pub crop_borders: bool,
-    pub dither: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub hardware_dither: bool,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        with = "spatial_dither_serde"
-    )]
-    pub spatial_dither: Option<crate::imaging::SpatialDither>,
-    pub contrast: i32,
-    pub vertical: bool,
-    pub offset: u32,
-    pub zoom_milli: u32,
-}
-
-mod spatial_dither_serde {
-    use crate::imaging::SpatialDither;
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S>(val: &Option<SpatialDither>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match val {
-            Some(SpatialDither::Off) => serializer.serialize_some("off"),
-            Some(SpatialDither::Bayer8) => serializer.serialize_some("bayer8_v1"),
-            Some(SpatialDither::BlueNoise) => serializer.serialize_some("blue_noise_v1"),
-            Some(SpatialDither::FloydSteinberg) => serializer.serialize_some("floyd_steinberg_v1"),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<SpatialDither>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = Option::<String>::deserialize(deserializer)?;
-        match raw.as_deref() {
-            None => Ok(None),
-            Some("off") | Some("Off") | Some("none") => Ok(Some(SpatialDither::Off)),
-            Some("bayer8") | Some("bayer8_v1") | Some("Bayer8") => Ok(Some(SpatialDither::Bayer8)),
-            Some("blue_noise") | Some("blue_noise_v1") | Some("BlueNoise") => {
-                Ok(Some(SpatialDither::BlueNoise))
-            }
-            Some("floyd_steinberg")
-            | Some("floyd_steinberg_v1")
-            | Some("FloydSteinberg")
-            | Some("fs") => Ok(Some(SpatialDither::FloydSteinberg)),
-            Some(other) => Err(serde::de::Error::custom(format!(
-                "unknown spatial dither: {other}"
-            ))),
-        }
-    }
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CacheStats {
     pub hits: u64,
     pub misses: u64,
     pub raw_hits: u64,
     pub raw_misses: u64,
-    pub processed_hits: u64,
-    pub processed_misses: u64,
     pub external_hits: u64,
     pub external_validations: u64,
     pub bytes: u64,
@@ -133,27 +65,6 @@ pub struct CacheStats {
     pub writes_inflight: u64,
     pub metadata_entries: u64,
     pub leased_entries: u64,
-}
-
-/// A metadata snapshot for background storage accounting. Paths are unvalidated
-/// index candidates, not cache hits; files can be absent, replaced, or linked.
-/// The worker rejects symbolic links and reads actual sizes after resolution.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StorageArtifact {
-    pub id: String,
-    pub path: PathBuf,
-    pub pinned: bool,
-    /// Historical hashed aliases remain unknown until their names are supplied
-    /// again. A known cover alias takes precedence over an unknown alias.
-    pub cover: Option<bool>,
-}
-
-/// A durable download association, copied without any filesystem work.
-#[derive(Debug, Clone)]
-pub struct DownloadOwnerPath {
-    pub key: String,
-    pub chapter_id: String,
-    pub path: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,7 +302,6 @@ impl DerefMut for CacheStateGuard<'_> {
 }
 
 struct CacheInner {
-    data_dir: PathBuf,
     root: PathBuf,
     state: FairMutex<CacheSlot>,
 }
@@ -451,149 +361,6 @@ impl CacheManager {
         &self.inner.root
     }
 
-    /// Query filesystem capacity only from a worker, never from UI projection.
-    /// No cache state lock is held during the platform filesystem call.
-    pub fn available_bytes(&self) -> Result<u64> {
-        available_bytes(&self.inner.root).or_else(|_| available_bytes(&self.inner.data_dir))
-    }
-
-    /// Optional work must not start by reclaiming room used by ordinary books.
-    #[cfg(test)]
-    pub(crate) fn has_idle_thumbnail_headroom(&self) -> Result<bool> {
-        const MARGIN: u64 = 1024 * 1024;
-        let free = self.available_bytes()?;
-        let mut state = self.lock()?;
-        let (projected, remaining) = projected_usage(&mut state)?;
-        Ok(projected.saturating_add(MARGIN) <= state.config.max_unpinned_bytes
-            && free >= state.config.min_free_bytes.saturating_add(remaining).saturating_add(MARGIN))
-    }
-
-    /// Copy at most 128 indexed artifacts after the last returned ID. Each page
-    /// is a separate snapshot; concurrent publications can change later pages.
-    /// Invalid or missing artifacts remain visible for real file accounting.
-    pub fn storage_artifacts_page(
-        &self,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<StorageArtifact>> {
-        let limit = limit.min(STORAGE_PAGE_LIMIT);
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let rows = {
-            let state = self.lock()?;
-            let mut statement = state.database.prepare(
-                "SELECT a.id,a.kind,a.cache_key,
-                        a.kind='raw' AND EXISTS(SELECT 1 FROM pins WHERE raw_key=a.cache_key),
-                        CASE WHEN EXISTS(SELECT 1 FROM aliases WHERE artifact_id=a.id AND cover=1)
-                             THEN 1
-                             WHEN EXISTS(SELECT 1 FROM aliases WHERE artifact_id=a.id AND cover IS NULL)
-                             THEN NULL ELSE 0 END
-                 FROM artifacts AS a WHERE a.id>?1 ORDER BY a.id LIMIT ?2",
-            )?;
-            statement
-                .query_map(params![after.unwrap_or_default(), limit as u64], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, bool>(3)?,
-                        row.get::<_, Option<bool>>(4)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        rows.into_iter()
-            .map(|(id, kind, key, pinned, cover)| {
-                let kind = Kind::parse(&kind)?;
-                ensure!(
-                    valid_key(&key) && id == cache_id(kind, &key),
-                    "The cache index contains an invalid artifact identity"
-                );
-                // generated_path() validates the filesystem. Storage accounting
-                // intentionally defers every such operation to its worker.
-                let path = self
-                    .inner
-                    .root
-                    .join(kind.name())
-                    .join(&key[..2])
-                    .join(format!("{key}.{}", kind.extension()));
-                Ok(StorageArtifact {
-                    id,
-                    path,
-                    pinned,
-                    cover,
-                })
-            })
-            .collect()
-    }
-
-    /// Read at most 128 owner/path associations after a `(key, chapter_id)`
-    /// cursor. Passing a chapter restricts the indexed query to that owner.
-    /// This includes prepared copies that deliberately are not manifest paths.
-    pub fn download_owner_paths_page(
-        &self,
-        chapter_id: Option<&str>,
-        after: Option<(&str, &str)>,
-        limit: usize,
-    ) -> Result<Vec<DownloadOwnerPath>> {
-        let limit = limit.min(STORAGE_PAGE_LIMIT);
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let after_key = after.map(|cursor| cursor.0).unwrap_or_default();
-        let after_owner = after
-            .map(|cursor| format!("download:{}", cursor.1))
-            .unwrap_or_default();
-        let rows = {
-            let state = self.lock()?;
-            let sql = if chapter_id.is_some() {
-                "SELECT p.raw_key,p.owner FROM pins AS p JOIN artifacts AS a
-                    ON a.id='raw:'||p.raw_key
-                 WHERE p.owner=?1 AND p.raw_key>?2
-                 ORDER BY p.raw_key,p.owner LIMIT ?3"
-            } else {
-                "SELECT p.raw_key,p.owner FROM pins AS p JOIN artifacts AS a
-                    ON a.id='raw:'||p.raw_key
-                 WHERE substr(p.owner,1,9)='download:'
-                   AND (p.raw_key,p.owner)>(?2,?1)
-                 ORDER BY p.raw_key,p.owner LIMIT ?3"
-            };
-            let mut statement = state.database.prepare(sql)?;
-            let owner = chapter_id
-                .map(|chapter| format!("download:{chapter}"))
-                .unwrap_or(after_owner);
-            statement
-                .query_map(params![owner, after_key, limit as u64], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        rows.into_iter()
-            .map(|(key, owner)| {
-                let chapter_id = owner
-                    .strip_prefix("download:")
-                    .filter(|chapter| !chapter.is_empty())
-                    .context("The cache index contains an invalid download owner")?
-                    .to_owned();
-                ensure!(
-                    valid_key(&key),
-                    "The cache index contains an invalid download artifact key"
-                );
-                Ok(DownloadOwnerPath {
-                    path: self
-                        .inner
-                        .root
-                        .join("raw")
-                        .join(&key[..2])
-                        .join(format!("{key}.raw")),
-                    key,
-                    chapter_id,
-                })
-            })
-            .collect()
-    }
-
     fn open_inner(
         data_dir: &Path,
         config: Option<CacheConfig>,
@@ -621,7 +388,6 @@ impl CacheManager {
         let requested_root = data_dir.join("cache/shared-v1");
         if defer_maintenance {
             let inner = Arc::new(CacheInner {
-                data_dir: data_dir.clone(),
                 root: requested_root,
                 state: FairMutex::new(CacheSlot::Deferred {
                     data_dir: data_dir.clone(),
@@ -633,7 +399,6 @@ impl CacheManager {
         }
         let (root, state) = initialize_cache_state(&data_dir, &requested_root, config, false)?;
         let inner = Arc::new(CacheInner {
-            data_dir: data_dir.clone(),
             root,
             state: FairMutex::new(CacheSlot::Ready(state)),
         });
@@ -697,40 +462,6 @@ impl CacheManager {
         self.begin(Kind::Raw, self.raw_key(page), pin_owner, expected_bytes)
     }
 
-    pub fn lookup_processed(&self, key: &RenderKey) -> Result<Option<PathBuf>> {
-        self.lookup(Kind::Processed, &render_key(key)?)
-    }
-
-    /// Return the path and metadata fingerprint from the same validated artifact snapshot.
-    /// Callers needing retention must also hold a short-lived cache lease.
-    pub fn lookup_processed_with_fingerprint(
-        &self,
-        key: &RenderKey,
-    ) -> Result<Option<(PathBuf, String)>> {
-        self.lookup_with_fingerprint(Kind::Processed, &render_key(key)?)
-    }
-
-    /// A hint for speculative reads only. It grants neither a lease nor proof
-    /// of the current bytes; callers still verify the decoded PNG metadata.
-    #[cfg(test)]
-    pub(crate) fn processed_read_hint(
-        &self,
-        key: &RenderKey,
-        byte_limit: u64,
-    ) -> Result<Option<(PathBuf, String)>> {
-        let key = render_key(key)?;
-        let entry = self.lock()?.load_entry(&cache_id(Kind::Processed, &key))?;
-        let Some(entry) = entry.filter(|e| e.valid && (1..=byte_limit).contains(&e.size)) else {
-            return Ok(None);
-        };
-        let path = generated_path(&self.inner.root, Kind::Processed, &key, false)?;
-        Ok(Some((path, entry.fingerprint)))
-    }
-
-    pub fn begin_processed(&self, key: &RenderKey, expected_bytes: u64) -> Result<CacheWrite> {
-        self.begin(Kind::Processed, render_key(key)?, None, expected_bytes)
-    }
-
     /// Alias names are hashed before persistence because a cover URI can contain
     /// credentials. Aliases grant no extra retention beyond the artifact itself.
     pub fn set_alias(&self, alias: &str, path: &Path) -> Result<()> {
@@ -754,53 +485,6 @@ impl CacheManager {
             ],
         )?;
         Ok(())
-    }
-
-    /// Associate a cover that the renderer just read or published. A matching
-    /// in-process verification avoids reopening the same derivative by alias.
-    #[cfg(test)]
-    pub(crate) fn ensure_processed_cover_alias(&self, alias: &str, path: &Path) -> Result<()> {
-        ensure!(
-            alias.starts_with("cover-render-v2:"),
-            "Expected a rendered cover alias"
-        );
-        let Some((Kind::Processed, key)) = self.managed_id(path) else {
-            bail!("A rendered cover alias must target a managed derivative");
-        };
-        let id = cache_id(Kind::Processed, &key);
-        if let Some(fingerprint) = safe_file_fingerprint(&self.inner.root, path)? {
-            let state = self.lock()?;
-            if let Some(entry) = state
-                .entries
-                .get(&id)
-                .filter(|entry| entry.valid && entry.fingerprint == fingerprint)
-            {
-                let alias = alias_key(alias);
-                let bound = state.database.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM aliases AS l JOIN artifacts AS a ON a.id=l.artifact_id
-                     WHERE l.alias_key=?1 AND l.artifact_id=?2 AND l.cover=1 AND a.valid=1 AND a.fingerprint=?3)",
-                    params![alias, id, entry.fingerprint],
-                    |row| row.get::<_, bool>(0),
-                )?;
-                if bound {
-                    return Ok(());
-                }
-                // Guard the write itself: a clear or replacement must not
-                // publish an alias for an artifact other than the verified one.
-                let changed = state.database.execute(
-                    "INSERT INTO aliases(alias_key,artifact_id,cover)
-                     SELECT ?1,id,1 FROM artifacts WHERE id=?2 AND valid=1 AND fingerprint=?3
-                     ON CONFLICT(alias_key) DO UPDATE SET artifact_id=excluded.artifact_id,cover=1",
-                    params![alias, id, entry.fingerprint],
-                )?;
-                ensure!(
-                    changed == 1,
-                    "The verified cover changed before alias publication"
-                );
-                return Ok(());
-            }
-        }
-        self.set_alias(alias, path)
     }
 
     pub fn lookup_alias(&self, alias: &str) -> Result<Option<PathBuf>> {
@@ -834,26 +518,6 @@ impl CacheManager {
             return Ok(None);
         };
         self.lookup(kind, &key)
-    }
-
-    pub fn invalidate_processed(&self, key: &RenderKey) -> Result<()> {
-        let entry = self
-            .lock()?
-            .load_entry(&cache_id(Kind::Processed, &render_key(key)?))?;
-        if let Some(entry) = entry {
-            self.invalidate(&entry)?;
-        }
-        Ok(())
-    }
-
-    pub fn invalidate_raw(&self, page: &Page) -> Result<()> {
-        let entry = self
-            .lock()?
-            .load_entry(&cache_id(Kind::Raw, &self.raw_key(page)))?;
-        if let Some(entry) = entry {
-            self.invalidate(&entry)?;
-        }
-        Ok(())
     }
 
     fn begin(
@@ -1153,38 +817,14 @@ impl CacheManager {
     }
 
     pub fn fingerprint(&self, path: &Path) -> Result<String> {
-        self.fingerprint_inner(path, None)
-    }
-
-    /// Fingerprint an already-canonicalized path with freshly fetched metadata,
-    /// avoiding duplicate `canonicalize`/`metadata` syscalls inside `SourceProof::verify`.
-    #[cfg(test)]
-    pub(crate) fn fingerprint_canonical(
-        &self,
-        canonical: &Path,
-        metadata: &fs::Metadata,
-    ) -> Result<String> {
-        self.fingerprint_inner(canonical, Some((canonical, metadata)))
-    }
-
-    fn fingerprint_inner(
-        &self,
-        path: &Path,
-        preverified: Option<(&Path, &fs::Metadata)>,
-    ) -> Result<String> {
         if let Some((kind, key)) = self.managed_id(path) {
             if let Some((_, fingerprint)) = self.lookup_with_fingerprint(kind, &key)? {
                 return Ok(fingerprint);
             }
             bail!("The cached source is missing or invalid");
         }
-        let metadata = match preverified {
-            Some((_, meta)) => return Ok(metadata_fingerprint(meta)),
-            None => {
-                let canonical = fs::canonicalize(path).context("Resolve a source fingerprint")?;
-                fs::metadata(&canonical)?
-            }
-        };
+        let canonical = fs::canonicalize(path).context("Resolve a source fingerprint")?;
+        let metadata = fs::metadata(&canonical)?;
         ensure!(metadata.is_file(), "The fingerprinted source is not a file");
         Ok(metadata_fingerprint(&metadata))
     }
@@ -1337,9 +977,8 @@ impl CacheManager {
     fn record_miss(&self, kind: Kind) -> Result<()> {
         let mut state = self.lock()?;
         state.stats.misses += 1;
-        match kind {
-            Kind::Raw => state.stats.raw_misses += 1,
-            Kind::Processed => state.stats.processed_misses += 1,
+        if kind == Kind::Raw {
+            state.stats.raw_misses += 1;
         }
         Ok(())
     }
@@ -1550,11 +1189,7 @@ impl CacheWrite {
     /// The caller validates the artifact format before committing. Raw storage
     /// intentionally also accepts checked archives, while this boundary synchronizes
     /// the staged file and atomically publishes the generated leaf.
-    pub fn commit(self) -> Result<PathBuf> {
-        Ok(self.commit_with_fingerprint()?.0)
-    }
-
-    pub(crate) fn commit_with_fingerprint(mut self) -> Result<(PathBuf, String)> {
+    pub fn commit(mut self) -> Result<PathBuf> {
         let mut options = OpenOptions::new();
         options.read(true).write(true);
         #[cfg(unix)]
@@ -1676,7 +1311,7 @@ impl CacheWrite {
             kind: reservation.kind,
             key: reservation.key,
             size,
-            fingerprint: fingerprint.clone(),
+            fingerprint,
             access,
             valid: true,
         });
@@ -1684,7 +1319,7 @@ impl CacheWrite {
         state.apply_delta(TotalsDelta::transition(before, Some((size, pinned))))?;
         state.update_reservations();
         self.finished = true;
-        Ok((destination, fingerprint))
+        Ok(destination)
     }
 }
 
@@ -2176,9 +1811,6 @@ fn prune_budget(root: &Path, state: &mut CacheState) -> Result<()> {
     Ok(())
 }
 
-fn render_key(key: &RenderKey) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(key)?)))
-}
 fn alias_key(alias: &str) -> String {
     format!("{:x}", Sha256::digest(alias.as_bytes()))
 }
@@ -2243,7 +1875,7 @@ fn remove_generated(root: &Path, path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn metadata_fingerprint(metadata: &Metadata) -> String {
+fn metadata_fingerprint(metadata: &Metadata) -> String {
     let modified = metadata
         .modified()
         .ok()
@@ -2313,9 +1945,8 @@ fn absolute_path(path: &Path) -> PathBuf {
 }
 fn record_hit(stats: &mut CacheStats, kind: Kind) {
     stats.hits += 1;
-    match kind {
-        Kind::Raw => stats.raw_hits += 1,
-        Kind::Processed => stats.processed_hits += 1,
+    if kind == Kind::Raw {
+        stats.raw_hits += 1;
     }
 }
 
@@ -2699,61 +2330,6 @@ mod tests {
         let write = cache.begin_raw(page, owner, bytes.len() as u64).unwrap();
         fs::write(write.temp_path(), bytes).unwrap();
         write.commit().unwrap()
-    }
-    fn render(source: &str) -> RenderKey {
-        RenderKey {
-            source_key: source.into(),
-            width: 100,
-            height: 200,
-            crop_borders: true,
-            dither: true,
-            hardware_dither: false,
-            spatial_dither: None,
-            contrast: 0,
-            vertical: false,
-            offset: 0,
-            zoom_milli: 1000,
-        }
-    }
-
-    #[test]
-    fn hardware_render_keys_preserve_legacy_software_serialization() {
-        let legacy = r#"{"source_key":"legacy","width":100,"height":200,"crop_borders":true,"dither":true,"contrast":0,"vertical":false,"offset":0,"zoom_milli":1000}"#;
-        let software: RenderKey = serde_json::from_str(legacy).unwrap();
-        assert_eq!(software, render("legacy"));
-        assert!(!software.hardware_dither);
-        assert_eq!(serde_json::to_string(&software).unwrap(), legacy);
-        let mut hardware = software.clone();
-        hardware.hardware_dither = true;
-        assert_ne!(
-            render_key(&hardware).unwrap(),
-            render_key(&software).unwrap()
-        );
-        assert_eq!(
-            serde_json::from_str::<RenderKey>(&serde_json::to_string(&hardware).unwrap()).unwrap(),
-            hardware
-        );
-    }
-
-    #[test]
-    fn spatial_dithering_has_versioned_distinct_render_keys() {
-        use crate::imaging::SpatialDither;
-        let legacy = render("same-source");
-        let mut keys = std::collections::HashSet::from([render_key(&legacy).unwrap()]);
-        for algorithm in [
-            SpatialDither::Off,
-            SpatialDither::Bayer8,
-            SpatialDither::FloydSteinberg,
-        ] {
-            let mut key = legacy.clone();
-            key.spatial_dither = Some(algorithm);
-            assert!(keys.insert(render_key(&key).unwrap()));
-            let encoded = serde_json::to_string(&key).unwrap();
-            assert_eq!(serde_json::from_str::<RenderKey>(&encoded).unwrap(), key);
-            if algorithm != SpatialDither::Off {
-                assert!(encoded.contains("_v1"));
-            }
-        }
     }
 
     fn image_bytes(marker: &str) -> Vec<u8> {
@@ -3166,40 +2742,6 @@ mod tests {
     }
 
     #[test]
-    fn processed_fingerprints_share_a_validated_snapshot_and_isolate_namespaces() {
-        let directory = tempfile::tempdir().unwrap();
-        let other_directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let other = manager(&other_directory, 4096);
-        assert_eq!(
-            cache.namespace(),
-            fs::canonicalize(directory.path().join("cache/shared-v1")).unwrap()
-        );
-        assert_ne!(cache.namespace(), other.namespace());
-        let key = render("processed-fingerprint");
-        let bytes = image_bytes("processed");
-        let write = cache.begin_processed(&key, bytes.len() as u64).unwrap();
-        fs::write(write.temp_path(), &bytes).unwrap();
-        let path = write.commit().unwrap();
-        let fingerprint = metadata_fingerprint(&fs::metadata(&path).unwrap());
-        let before = cache.stats();
-        assert_eq!(
-            cache.lookup_processed_with_fingerprint(&key).unwrap(),
-            Some((path.clone(), fingerprint)),
-        );
-        assert_eq!(cache.stats().processed_hits, before.processed_hits + 1);
-        fs::write(&path, b"corrupt").unwrap();
-        assert!(
-            cache
-                .lookup_processed_with_fingerprint(&key)
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(cache.stats().corruptions, before.corruptions + 1);
-        assert_totals_match_index(&cache);
-    }
-
-    #[test]
     fn incremental_totals_follow_replacements_and_the_last_pin_owner() {
         let directory = tempfile::tempdir().unwrap();
         let cache = manager(&directory, 4096);
@@ -3227,16 +2769,6 @@ mod tests {
             ])
             .unwrap();
         assert_eq!(cache.stats().pinned_entries, 0);
-        assert_totals_match_index(&cache);
-        cache.invalidate_raw(&first).unwrap();
-        cache.invalidate_raw(&first).unwrap();
-        assert_totals_match_index(&cache);
-        let key = render("source:totals");
-        let write = cache.begin_processed(&key, 8).unwrap();
-        fs::write(write.temp_path(), b"rendered").unwrap();
-        write.commit().unwrap();
-        assert_totals_match_index(&cache);
-        cache.invalidate_processed(&key).unwrap();
         assert_totals_match_index(&cache);
         cache.clear_unpinned().unwrap();
         assert_eq!(cache.stats().bytes, 0);
@@ -3598,23 +3130,6 @@ mod tests {
     }
 
     #[test]
-    fn processed_artifacts_have_complete_render_identity() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 100);
-        let key = render("source:checksum");
-        let write = cache.begin_processed(&key, 80).unwrap();
-        fs::write(write.temp_path(), b"checked-artifact").unwrap();
-        let path = write.commit().unwrap();
-        assert_eq!(cache.stats().bytes, 16);
-        assert_eq!(cache.lookup_processed(&key).unwrap(), Some(path.clone()));
-        let mut changed = key.clone();
-        changed.offset = 10;
-        assert!(cache.lookup_processed(&changed).unwrap().is_none());
-        cache.invalidate_processed(&key).unwrap();
-        assert!(!path.exists());
-    }
-
-    #[test]
     fn restart_reclaims_process_temporaries_and_retains_download_pins() {
         let directory = tempfile::tempdir().unwrap();
         let cache = manager(&directory, 100);
@@ -3650,11 +3165,6 @@ mod tests {
         let raw_page = page("reconcile-indexed-raw");
         let raw = publish(&cache, &raw_page, b"indexed raw", None);
         cache.set_alias("reconcile-raw", &raw).unwrap();
-        let processed_key = render("reconcile-indexed-processed");
-        let write = cache.begin_processed(&processed_key, 20).unwrap();
-        fs::write(write.temp_path(), b"indexed processed").unwrap();
-        let processed = write.commit().unwrap();
-        cache.set_alias("reconcile-processed", &processed).unwrap();
 
         let pinned_page = page("reconcile-unindexed-pinned");
         let pinned = publish(&cache, &pinned_page, b"pinned", Some("download:reconcile"));
@@ -3666,7 +3176,8 @@ mod tests {
             b"invalidated",
             Some("download:invalidated"),
         );
-        cache.invalidate_raw(&invalidated_page).unwrap();
+        fs::write(&invalidated, b"changed").unwrap();
+        assert!(cache.lookup_raw(&invalidated_page).unwrap().is_none());
         cache
             .lock()
             .unwrap()
@@ -3685,12 +3196,8 @@ mod tests {
 
         let cache = manager(&directory, 4096);
         assert_eq!(cache.lookup_alias("reconcile-raw").unwrap(), Some(raw));
-        assert_eq!(
-            cache.lookup_alias("reconcile-processed").unwrap(),
-            Some(processed)
-        );
         assert_eq!(fs::read(&pinned).unwrap(), b"pinned");
-        assert_eq!(fs::read(&invalidated).unwrap(), b"invalidated");
+        assert_eq!(fs::read(&invalidated).unwrap(), b"changed");
         assert!(cache.lookup_raw(&pinned_page).unwrap().is_none());
         assert!(cache.lookup_raw(&invalidated_page).unwrap().is_none());
         let repaired = cache
@@ -3705,282 +3212,6 @@ mod tests {
         assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
         assert_eq!(cache.stats().pinned_entries, 2);
         assert_totals_match_index(&cache);
-    }
-
-    #[test]
-    fn storage_alias_classes_preserve_unknowns_and_follow_cover_reassignments() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let first = page("classified-source");
-        let first_path = publish(&cache, &first, b"source", Some("download:classification"));
-        let first_id = cache_id(Kind::Raw, &CacheManager::page_key(&first));
-        let second_path = publish(&cache, &page("classified-other"), b"other", None);
-        let second_id = cache_id(
-            Kind::Raw,
-            &CacheManager::page_key(&page("classified-other")),
-        );
-        let rendered_key = render("classified-cover");
-        let write = cache.begin_processed(&rendered_key, 8).unwrap();
-        fs::write(write.temp_path(), b"rendered").unwrap();
-        let rendered_path = write.commit().unwrap();
-        let rendered_id = cache_id(Kind::Processed, &render_key(&rendered_key).unwrap());
-        let classes = || {
-            cache
-                .storage_artifacts_page(None, 128)
-                .unwrap()
-                .into_iter()
-                .map(|artifact| (artifact.id, (artifact.pinned, artifact.cover)))
-                .collect::<HashMap<_, _>>()
-        };
-        assert_eq!(classes()[&first_id], (true, Some(false)));
-        cache
-            .set_alias("cover-source-v2:classified", &first_path)
-            .unwrap();
-        cache
-            .set_alias("cover-render-v2:classified", &rendered_path)
-            .unwrap();
-        cache
-            .set_alias("not-cover-source-v2:classified", &second_path)
-            .unwrap();
-        let old_alias = "historical-private-alias";
-        cache
-            .lock()
-            .unwrap()
-            .database
-            .execute(
-                "INSERT INTO aliases(alias_key,artifact_id) VALUES(?1,?2)",
-                params![alias_key(old_alias), second_id],
-            )
-            .unwrap();
-        assert_eq!(classes()[&first_id], (true, Some(true)));
-        assert_eq!(classes()[&rendered_id], (false, Some(true)));
-        assert_eq!(classes()[&second_id], (false, None));
-        // A known cover proves classification even beside an old hashed alias.
-        cache
-            .set_alias("cover-source-v2:classified", &second_path)
-            .unwrap();
-        assert_eq!(classes()[&first_id], (true, Some(false)));
-        assert_eq!(classes()[&second_id], (false, Some(true)));
-        cache
-            .set_alias("cover-source-v2:classified", &first_path)
-            .unwrap();
-        assert_eq!(classes()[&second_id], (false, None));
-        cache.set_alias(old_alias, &second_path).unwrap();
-        assert_eq!(classes()[&second_id], (false, Some(false)));
-        assert_totals_match_index(&cache);
-    }
-
-    #[test]
-    fn historical_alias_schema_migrates_without_guessing_cover_names() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let path = publish(
-            &cache,
-            &page("legacy-cover"),
-            b"legacy bytes",
-            Some("download:legacy"),
-        );
-        let alias = "cover-source-v2:private-legacy-identity";
-        cache.set_alias(alias, &path).unwrap();
-        let index = cache.namespace().join("index.sqlite3");
-        drop(cache);
-        {
-            let database = Connection::open(&index).unwrap();
-            database
-                .execute_batch(
-                    "BEGIN IMMEDIATE;
-                 DROP INDEX alias_artifact_cover;
-                 ALTER TABLE aliases RENAME TO aliases_with_classification;
-                 CREATE TABLE aliases (
-                     alias_key TEXT PRIMARY KEY,
-                     artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE
-                 );
-                 INSERT INTO aliases(alias_key,artifact_id)
-                     SELECT alias_key,artifact_id FROM aliases_with_classification;
-                 DROP TABLE aliases_with_classification;
-                 CREATE INDEX alias_artifact ON aliases(artifact_id);
-                 COMMIT;",
-                )
-                .unwrap();
-        }
-        let cache = manager(&directory, 4096);
-        let artifacts = cache.storage_artifacts_page(None, 128).unwrap();
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].path, path);
-        assert!(artifacts[0].pinned);
-        assert_eq!(artifacts[0].cover, None);
-        assert_eq!(fs::read(&path).unwrap(), b"legacy bytes");
-        {
-            let state = cache.lock().unwrap();
-            assert!(alias_classification_exists(&state.database).unwrap());
-            let stored = state
-                .database
-                .query_row("SELECT alias_key,cover FROM aliases", [], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<bool>>(1)?))
-                })
-                .unwrap();
-            assert_eq!(stored, (alias_key(alias), None));
-            assert!(!stored.0.contains("private-legacy-identity"));
-            let index_exists = state.database.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='alias_artifact_cover')", [],
-                |row| row.get::<_, bool>(0),
-            ).unwrap();
-            assert!(index_exists);
-            state
-                .database
-                .execute_batch(
-                    "CREATE TEMP TABLE observed_alias_updates(count INTEGER NOT NULL);
-                 INSERT INTO observed_alias_updates VALUES(0);
-                 CREATE TEMP TRIGGER observe_alias_updates AFTER UPDATE ON aliases
-                 BEGIN UPDATE observed_alias_updates SET count=count+1; END;",
-                )
-                .unwrap();
-        }
-        assert_eq!(cache.lookup_alias(alias).unwrap(), Some(path.clone()));
-        assert_eq!(
-            cache.storage_artifacts_page(None, 1).unwrap()[0].cover,
-            Some(true)
-        );
-        let promoted_changes = cache
-            .lock()
-            .unwrap()
-            .database
-            .query_row("SELECT count FROM observed_alias_updates", [], |row| {
-                row.get::<_, u64>(0)
-            })
-            .unwrap();
-        assert_eq!(promoted_changes, 1);
-        assert_eq!(cache.lookup_alias(alias).unwrap(), Some(path.clone()));
-        let warm_changes = cache
-            .lock()
-            .unwrap()
-            .database
-            .query_row("SELECT count FROM observed_alias_updates", [], |row| {
-                row.get::<_, u64>(0)
-            })
-            .unwrap();
-        assert_eq!(warm_changes, promoted_changes);
-        drop(cache);
-        let cache = manager(&directory, 4096);
-        assert_eq!(
-            cache.storage_artifacts_page(None, 1).unwrap()[0].cover,
-            Some(true)
-        );
-        assert_totals_match_index(&cache);
-    }
-
-    #[test]
-    fn storage_pages_are_bounded_keyset_reads_without_access_or_sql_writes() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        {
-            let mut state = cache.lock().unwrap();
-            let transaction = state.database.transaction().unwrap();
-            for index in 0..131 {
-                let key = format!("{index:064x}");
-                transaction.execute(
-                    "INSERT INTO artifacts(id,kind,cache_key,size,checksum,fingerprint,last_access,valid)
-                     VALUES(?1,'raw',?2,1,'','',0,?3)",
-                    params![cache_id(Kind::Raw, &key), key, index % 2 == 0],
-                ).unwrap();
-            }
-            transaction.commit().unwrap();
-            state.refresh_totals().unwrap();
-        }
-        let before = cache.stats();
-        let changes_before = cache
-            .lock()
-            .unwrap()
-            .database
-            .query_row("SELECT total_changes()", [], |row| row.get::<_, u64>(0))
-            .unwrap();
-        let observer = CommitObserver::attach(&cache);
-        assert!(cache.storage_artifacts_page(None, 0).unwrap().is_empty());
-        let first = cache.storage_artifacts_page(None, usize::MAX).unwrap();
-        assert_eq!(first.len(), 128);
-        assert!(first.windows(2).all(|pair| pair[0].id < pair[1].id));
-        assert!(
-            first
-                .iter()
-                .all(|artifact| !artifact.pinned && artifact.cover == Some(false))
-        );
-        let after = first.last().unwrap().id.as_str();
-        let second = cache.storage_artifacts_page(Some(after), 128).unwrap();
-        assert_eq!(second.len(), 3);
-        assert!(second.iter().all(|artifact| artifact.id.as_str() > after));
-        assert!(
-            cache
-                .storage_artifacts_page(Some(&second.last().unwrap().id), 128)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(cache.storage_artifacts_page(None, 1).unwrap().len(), 1);
-        assert_eq!(observer.attempts(), 0);
-        let after = cache.stats();
-        assert_eq!(after.hits, before.hits);
-        assert_eq!(after.misses, before.misses);
-        assert_eq!(after.metadata_entries, before.metadata_entries);
-        {
-            let state = cache.lock().unwrap();
-            let changes = state
-                .database
-                .query_row("SELECT total_changes()", [], |row| row.get::<_, u64>(0))
-                .unwrap();
-            assert_eq!(changes, changes_before);
-            assert!(state.access_dirty.is_empty());
-        }
-        assert_totals_match_index(&cache);
-    }
-
-    #[test]
-    fn storage_snapshots_do_not_validate_artifact_directories_or_files() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let path = publish(
-            &cache,
-            &page("storage-candidate-only"),
-            b"candidate bytes",
-            None,
-        );
-        let bucket = path.parent().unwrap();
-        fs::remove_file(&path).unwrap();
-        fs::remove_dir(bucket).unwrap();
-        fs::write(bucket, b"not an artifact directory").unwrap();
-        let artifacts = cache.storage_artifacts_page(None, 128).unwrap();
-        assert_eq!(artifacts.len(), 1);
-        assert_eq!(artifacts[0].path, path);
-        assert_eq!(artifacts[0].cover, Some(false));
-        assert_eq!(fs::read(bucket).unwrap(), b"not an artifact directory");
-        assert_eq!(cache.stats().corruptions, 0);
-    }
-
-    #[test]
-    fn storage_snapshots_reject_invalid_index_paths_before_joining() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let request = page("invalid-storage-key");
-        publish(&cache, &request, b"original bytes", None);
-        let id = cache_id(Kind::Raw, &CacheManager::page_key(&request));
-        cache
-            .lock()
-            .unwrap()
-            .database
-            .execute(
-                "UPDATE artifacts SET cache_key='../outside' WHERE id=?1",
-                [&id],
-            )
-            .unwrap();
-        assert!(cache.storage_artifacts_page(None, 128).is_err());
-        cache
-            .lock()
-            .unwrap()
-            .database
-            .execute(
-                "UPDATE artifacts SET cache_key=?1 WHERE id=?2",
-                params!["0".repeat(64), id],
-            )
-            .unwrap();
-        assert!(cache.storage_artifacts_page(None, 128).is_err());
     }
 
     #[test]
@@ -4003,58 +3234,6 @@ mod tests {
             .unwrap();
         assert_eq!(stored, alias_key(alias));
         assert!(!stored.contains("private-alias-token"));
-    }
-
-    #[test]
-    fn verified_cover_alias_is_bound_once_and_repaired_after_reassignment() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let key = render("verified-cover");
-        let write = cache.begin_processed(&key, 8).unwrap();
-        fs::write(write.temp_path(), b"original").unwrap();
-        let path = write.commit().unwrap();
-        let alias = "cover-render-v2:verified";
-        let hits = cache.stats().processed_hits;
-        cache.ensure_processed_cover_alias(alias, &path).unwrap();
-        cache
-            .lock()
-            .unwrap()
-            .database
-            .execute_batch("PRAGMA query_only=ON")
-            .unwrap();
-        cache.ensure_processed_cover_alias(alias, &path).unwrap();
-        cache
-            .lock()
-            .unwrap()
-            .database
-            .execute_batch("PRAGMA query_only=OFF")
-            .unwrap();
-        assert_eq!(cache.stats().processed_hits, hits);
-
-        let other = publish(&cache, &page("wrong-cover-target"), b"raw", None);
-        cache.set_alias(alias, &other).unwrap();
-        cache.ensure_processed_cover_alias(alias, &path).unwrap();
-        assert_eq!(cache.lookup_alias(alias).unwrap().as_ref(), Some(&path));
-        assert!(cache.ensure_processed_cover_alias(alias, &other).is_err());
-        cache.clear_unpinned().unwrap();
-        assert!(cache.ensure_processed_cover_alias(alias, &path).is_err());
-        assert!(cache.lookup_alias(alias).unwrap().is_none());
-    }
-
-    #[test]
-    fn cover_alias_fast_path_does_not_accept_a_changed_derivative() {
-        let directory = tempfile::tempdir().unwrap();
-        let cache = manager(&directory, 4096);
-        let key = render("changed-cover");
-        let write = cache.begin_processed(&key, 8).unwrap();
-        fs::write(write.temp_path(), b"original").unwrap();
-        let path = write.commit().unwrap();
-        let alias = "cover-render-v2:changed";
-        cache.ensure_processed_cover_alias(alias, &path).unwrap();
-        fs::write(&path, b"changed derivative").unwrap();
-        assert!(cache.ensure_processed_cover_alias(alias, &path).is_err());
-        assert!(cache.lookup_alias(alias).unwrap().is_none());
-        assert!(cache.stats().corruptions > 0);
     }
 
     #[test]
@@ -4119,7 +3298,7 @@ mod tests {
             !directory.path().join("cache").exists(),
             "open_startup must not create cache dirs or index.sqlite3 before Frame #1"
         );
-        assert!(deferred.available_bytes().unwrap() > 0);
+        assert_eq!(deferred.stats().entries, 0);
         deferred.finish_startup_maintenance().unwrap();
         assert!(deferred.namespace().join("index.sqlite3").is_file());
     }

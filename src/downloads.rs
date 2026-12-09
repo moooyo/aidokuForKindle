@@ -15,9 +15,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, ensure};
 
-use crate::store::download_management::{BookDownloadCandidate, BookDownloadRemovalKind};
 use crate::{
-    cache::{CacheLease, CacheManager},
+    cache::CacheManager,
     domain::{Book, Chapter, DownloadJob, Page, Preferences, SourceConfig},
     sources::{FetchPriority, SourceManager, is_network_interrupted},
     store::Store,
@@ -59,15 +58,6 @@ pub enum DownloadEvent {
     DownloadedMetadataChanged {
         chapter_id: String,
     },
-    BookRemovalFinished {
-        book_id: String,
-        removed: usize,
-        cancelled: usize,
-        failed: usize,
-        retained_local: usize,
-        usage_changed: bool,
-        error: Option<String>,
-    },
     Suspended,
     Resumed {
         network_ready: bool,
@@ -106,7 +96,6 @@ enum Command {
     ResumeAll,
     CancelAll,
     RemoveCompleted(String),
-    RemoveBookDownloads(String),
     RemoveOrCancel {
         expected_book_id: String,
         chapter_id: String,
@@ -508,48 +497,6 @@ impl DownloadWorker {
         self.send(Command::Enqueue(book.clone(), batch))
     }
 
-    /// Reserve only untouched queue identities. Automatic look-ahead must not
-    /// revive a user's paused or cancelled command that has not reached SQLite.
-    pub fn enqueue_automatic(&self, book: &Book, chapters: &[Chapter]) -> Result<()> {
-        ensure!(
-            chapters.len() <= 3,
-            "Automatic download look-ahead exceeds three chapters"
-        );
-        for chapter in chapters {
-            ensure!(
-                book.id == chapter.book_id
-                    && book.source_id == chapter.source_id
-                    && !chapter.id.is_empty(),
-                "The automatic download chapter belongs to another book"
-            );
-        }
-        let mut controls = self
-            .controls
-            .lock()
-            .map_err(|_| anyhow!("The download command lock is unavailable"))?;
-        let mut batch = Vec::new();
-        for chapter in chapters {
-            if let std::collections::hash_map::Entry::Vacant(entry) =
-                controls.entry(chapter.id.clone())
-            {
-                entry.insert(Control::Running);
-                batch.push(chapter.clone());
-            }
-        }
-        if batch.is_empty() {
-            return Ok(());
-        }
-        // The channel is unbounded, so publication cannot block on the worker.
-        // Keep this lock until publication to preserve ordering with user input.
-        if let Err(error) = self.send(Command::Enqueue(book.clone(), batch.clone())) {
-            for chapter in batch {
-                controls.remove(&chapter.id);
-            }
-            return Err(error);
-        }
-        Ok(())
-    }
-
     /// Supply logical panel dimensions. Preparation uses native-resolution
     /// pixels and a rotation-independent bounding square, without upscaling.
     pub fn set_processing_viewport(&self, width: u32, height: u32) -> Result<()> {
@@ -596,11 +543,6 @@ impl DownloadWorker {
             expected_book_id: expected_book_id.into(),
             chapter_id: chapter_id.into(),
         })
-    }
-
-    pub fn remove_book_downloads(&self, book_id: &str) -> Result<()> {
-        ensure!(!book_id.is_empty(), "A book identity is required");
-        self.send(Command::RemoveBookDownloads(book_id.into()))
     }
 
     /// Close transport admission without authorizing a durable checkpoint.
@@ -922,9 +864,6 @@ struct Controller<'a> {
     stopping: &'a AtomicBool,
     suspend: &'a Arc<SuspendState>,
     deferred: &'a RefCell<VecDeque<Command>>,
-    book_removals: &'a RefCell<VecDeque<BookRemovalTask>>,
-    removal_books: &'a RefCell<BTreeSet<String>>,
-    removal_active: &'a RefCell<BTreeSet<String>>,
     processing_viewport: &'a Cell<(u32, u32)>,
 }
 
@@ -1080,9 +1019,6 @@ fn worker_loop(
 ) -> Result<()> {
     crate::imaging::with_background_decode(None, || {
         let deferred = RefCell::new(initial_command.into_iter().collect::<VecDeque<_>>());
-        let book_removals = RefCell::new(VecDeque::new());
-        let removal_books = RefCell::new(BTreeSet::new());
-        let removal_active = RefCell::new(BTreeSet::new());
         let processing_viewport = Cell::new(processing::DEFAULT_VIEWPORT);
         let controller = Controller {
             data_dir,
@@ -1094,15 +1030,9 @@ fn worker_loop(
             stopping,
             suspend,
             deferred: &deferred,
-            book_removals: &book_removals,
-            removal_books: &removal_books,
-            removal_active: &removal_active,
             processing_viewport: &processing_viewport,
         };
         let mut managers = ManagerSlot::default();
-        let _book_compensations = BookCompensationGuard {
-            controller: &controller,
-        };
         loop {
             drain_commands(&controller, None)?;
             if stopping.load(Ordering::Acquire) {
@@ -1111,12 +1041,6 @@ fn worker_loop(
             let next = if options.offline || !suspend.network_ready.load(Ordering::Acquire) {
                 None
             } else {
-                let excluded = controller
-                    .removal_books
-                    .borrow()
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>();
                 retry_download_database(&controller, "Select the next queued download", || {
                     // A pending suspend must reach its durable checkpoint before
                     // another dequeue attempt. Ordinary commands remain deferred.
@@ -1125,11 +1049,7 @@ fn worker_loop(
                     {
                         return Ok(None);
                     }
-                    if excluded.is_empty() {
-                        store.next_download()
-                    } else {
-                        store.next_download_excluding_books(&excluded)
-                    }
+                    store.next_download()
                 })?
                 .flatten()
             };
@@ -1178,8 +1098,7 @@ fn worker_loop(
                     store
                         .record_download_progress(&job, &[])
                         .context("Persist the state after a download job failed")?;
-                    if job.state == "cancelled" && !book_removal_pending(&controller, &job.book_id)
-                    {
+                    if job.state == "cancelled" {
                         cache
                             .unpin_owner(&owner(&job.chapter_id))
                             .context("Release cache ownership after a download was cancelled")?;
@@ -1191,12 +1110,7 @@ fn worker_loop(
                     });
                 }
             } else {
-                let interval = if controller.book_removals.borrow().is_empty() {
-                    PROGRESS_INTERVAL
-                } else {
-                    COMMAND_INTERVAL
-                };
-                match commands.recv_timeout(interval) {
+                match commands.recv_timeout(PROGRESS_INTERVAL) {
                     // Re-enter the suspend barrier before starting a command
                     // received while the controller was waiting for work.
                     Ok(command) => controller.deferred.borrow_mut().push_back(command),
@@ -1223,10 +1137,7 @@ fn drain_commands(controller: &Controller<'_>, active: Option<&str>) -> Result<(
             .unwrap_or_else(|| controller.commands.try_recv());
         match command {
             Ok(command) => report_command(controller, command, active),
-            Err(TryRecvError::Empty) => {
-                tick_book_removals(controller, active)?;
-                return Ok(());
-            }
+            Err(TryRecvError::Empty) => return Ok(()),
             Err(TryRecvError::Disconnected) => {
                 controller.stopping.store(true, Ordering::Release);
                 return Ok(());
@@ -1268,10 +1179,6 @@ fn handle_command(
             controller.processing_viewport.set((width, height));
         }
         Command::Enqueue(book, chapters) => {
-            ensure!(
-                !book_removal_pending(controller, &book.id),
-                "This book's downloads are being removed"
-            );
             let mut metadata_changed = BTreeSet::new();
             let jobs = (|| {
                 let repairs =
@@ -1333,7 +1240,6 @@ fn handle_command(
             active,
         )?,
         Command::RemoveCompleted(id) => remove_completed(controller, &id)?,
-        Command::RemoveBookDownloads(book_id) => start_book_removal(controller, book_id, active)?,
         Command::RemoveOrCancel {
             expected_book_id,
             chapter_id,
@@ -1834,16 +1740,6 @@ fn change_state(
     state: &str,
     active: Option<&str>,
 ) -> Result<()> {
-    change_state_with_notice(controller, chapter_id, state, active, true)
-}
-
-fn change_state_with_notice(
-    controller: &Controller<'_>,
-    chapter_id: &str,
-    state: &str,
-    active: Option<&str>,
-    notify: bool,
-) -> Result<()> {
     // Persist command order before a following batch action selects its states.
     // Inflight image paths are still published by the active controller only.
     let Some(mut job) = controller.store.download(chapter_id)? else {
@@ -1866,15 +1762,10 @@ fn change_state_with_notice(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(chapter_id.to_owned(), control);
     refresh_suspend_ownership(controller)?;
-    if state == "cancelled"
-        && active != Some(chapter_id)
-        && !book_removal_pending(controller, &job.book_id)
-    {
+    if state == "cancelled" && active != Some(chapter_id) {
         controller.cache.unpin_owner(&owner(chapter_id))?;
     }
-    if notify {
-        let _ = controller.events.send(DownloadEvent::StateChanged(job));
-    }
+    let _ = controller.events.send(DownloadEvent::StateChanged(job));
     Ok(())
 }
 
@@ -1900,10 +1791,7 @@ fn change_all(
     if target == "cancelled" {
         let owners = jobs
             .iter()
-            .filter(|job| {
-                active != Some(job.chapter_id.as_str())
-                    && !book_removal_pending(controller, &job.book_id)
-            })
+            .filter(|job| active != Some(job.chapter_id.as_str()))
             .map(|job| owner(&job.chapter_id))
             .collect::<Vec<_>>();
         if !owners.is_empty() {
@@ -1916,505 +1804,7 @@ fn change_all(
     Ok(())
 }
 
-#[derive(Default)]
-struct BookRemovalTask {
-    book_id: String,
-    cursor: Option<String>,
-    candidates: VecDeque<BookDownloadCandidate>,
-    exhausted: bool,
-    current: Option<BookChapterRemoval>,
-    waiting_active: Option<String>,
-    active_ids: BTreeSet<String>,
-    finished: HashSet<String>,
-    removed: usize,
-    cancelled: usize,
-    failed: usize,
-    retained_local: usize,
-    usage_changed: bool,
-    errors: Vec<String>,
-}
-
-struct BookChapterRemoval {
-    candidate: BookDownloadCandidate,
-    offset: usize,
-    protecting: bool,
-    unpinned: bool,
-    leases: Vec<CacheLease>,
-    paths: HashSet<PathBuf>,
-    failure: Option<String>,
-    compensation_errors: Vec<String>,
-    restore_paths: VecDeque<PathBuf>,
-}
-
-enum BookChapterStep {
-    Pending,
-    Done(BookDownloadRemovalKind, bool),
-    Failed(String),
-}
-
-impl BookRemovalTask {
-    fn fail(&mut self, chapter_id: &str, error: impl std::fmt::Display) {
-        if !self.finished.insert(chapter_id.to_owned()) {
-            return;
-        }
-        self.failed += 1;
-        if self.errors.len() < 8 {
-            self.errors.push(
-                format!("{chapter_id}: {error}")
-                    .chars()
-                    .take(2048)
-                    .collect(),
-            );
-        }
-    }
-
-    fn complete_chapter(&mut self, chapter_id: &str, kind: BookDownloadRemovalKind, usage: bool) {
-        if !self.finished.insert(chapter_id.to_owned()) {
-            return;
-        }
-        match kind {
-            BookDownloadRemovalKind::Noop => {}
-            BookDownloadRemovalKind::Removed => self.removed += 1,
-            BookDownloadRemovalKind::Cancelled => self.cancelled += 1,
-            BookDownloadRemovalKind::RetainedLocal => self.retained_local += 1,
-        }
-        self.usage_changed |= usage;
-    }
-}
-
-fn book_removal_pending(controller: &Controller<'_>, book_id: &str) -> bool {
-    controller.removal_books.borrow().contains(book_id)
-}
-
-fn start_book_removal(
-    controller: &Controller<'_>,
-    book_id: String,
-    active: Option<&str>,
-) -> Result<()> {
-    if !controller
-        .removal_books
-        .borrow_mut()
-        .insert(book_id.clone())
-    {
-        return Ok(());
-    }
-    let mut task = BookRemovalTask {
-        book_id,
-        ..BookRemovalTask::default()
-    };
-    let inspection = (|| -> Result<()> {
-        if let Some(id) = active {
-            let owner = controller.store.download(id)?.map(|job| job.book_id);
-            let belongs = if let Some(owner) = owner {
-                owner == task.book_id
-            } else {
-                controller
-                    .store
-                    .chapter(id)?
-                    .is_some_and(|chapter| chapter.book_id == task.book_id)
-            };
-            if belongs {
-                task.active_ids.insert(id.to_owned());
-                task.waiting_active = Some(id.to_owned());
-                controller.removal_active.borrow_mut().insert(id.to_owned());
-                controller
-                    .controls
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(id.to_owned(), Control::Cancelled);
-                if let Some(job) = controller.store.download(id)? {
-                    if job.state != "completed" {
-                        if let Err(error) =
-                            change_state_with_notice(controller, id, "cancelled", active, false)
-                        {
-                            task.fail(id, format!("Cancel the active download: {error:#}"));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    })();
-    if let Err(error) = inspection {
-        if let Some(id) = active {
-            task.active_ids.insert(id.to_owned());
-            task.waiting_active = Some(id.to_owned());
-            task.fail(id, format!("Inspect the active download: {error:#}"));
-        } else {
-            task.fail(
-                "book-index",
-                format!("Inspect the download queue: {error:#}"),
-            );
-        }
-    }
-    controller.book_removals.borrow_mut().push_back(task);
-    Ok(())
-}
-
-/// One tick performs at most four metadata/window steps. A single step never
-/// decodes a bitmap or materializes a book's complete chapter/page documents.
-fn tick_book_removals(controller: &Controller<'_>, active: Option<&str>) -> Result<()> {
-    let started = Instant::now();
-    for _ in 0..4 {
-        if controller.stopping.load(Ordering::Acquire) {
-            break;
-        }
-        suspend_barrier(controller, active)?;
-        let Some(mut task) = controller.book_removals.borrow_mut().pop_front() else {
-            break;
-        };
-        let _busy = ActivityGuard::new(controller.suspend, false);
-        let outcome = advance_book_removal(controller, &mut task, active);
-        if let Err(error) = outcome {
-            task.fail(
-                "book-index",
-                format!("Read the book download queue: {error:#}"),
-            );
-            task.exhausted = true;
-            task.candidates.clear();
-        }
-        let done = task.exhausted
-            && task.candidates.is_empty()
-            && task.current.is_none()
-            && task.waiting_active.is_none()
-            && task.active_ids.iter().all(|id| active != Some(id.as_str()));
-        if done {
-            controller.removal_books.borrow_mut().remove(&task.book_id);
-            for id in &task.active_ids {
-                controller.removal_active.borrow_mut().remove(id);
-            }
-            let error = if task.errors.is_empty() {
-                None
-            } else {
-                let mut summary = task.errors.join("; ");
-                if task.failed > task.errors.len() {
-                    summary.push_str(&format!(
-                        "; {} additional failures",
-                        task.failed - task.errors.len()
-                    ));
-                }
-                Some(summary)
-            };
-            let _ = controller.events.send(DownloadEvent::BookRemovalFinished {
-                book_id: task.book_id,
-                removed: task.removed,
-                cancelled: task.cancelled,
-                failed: task.failed,
-                retained_local: task.retained_local,
-                usage_changed: task.usage_changed,
-                error,
-            });
-        } else {
-            controller.book_removals.borrow_mut().push_back(task);
-        }
-        if started.elapsed() >= Duration::from_millis(20) {
-            break;
-        }
-    }
-    Ok(())
-}
-
-fn advance_book_removal(
-    controller: &Controller<'_>,
-    task: &mut BookRemovalTask,
-    active: Option<&str>,
-) -> Result<()> {
-    if let Some(mut current) = task.current.take() {
-        let id = current.candidate.chapter_id.clone();
-        match advance_book_chapter(controller, &task.book_id, &mut current, active) {
-            Ok(BookChapterStep::Pending) => task.current = Some(current),
-            Ok(BookChapterStep::Done(kind, usage)) => {
-                task.complete_chapter(&id, kind, usage);
-                controller
-                    .controls
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&id);
-                controller.removal_active.borrow_mut().remove(&id);
-            }
-            Ok(BookChapterStep::Failed(error)) => task.fail(&id, error),
-            Err(error) if current.unpinned => {
-                if current.failure.is_none() {
-                    current.failure = Some(format!("{error:#}"));
-                    current.protecting = false;
-                    current.offset = 0;
-                    current.restore_paths = std::mem::take(&mut current.paths)
-                        .into_iter()
-                        .filter(|path| managed_raw_removal_path(controller.cache, path))
-                        .collect();
-                } else if current.compensation_errors.len() < 4 {
-                    current
-                        .compensation_errors
-                        .push(format!("Resume cache protection: {error:#}"));
-                }
-                task.current = Some(current);
-            }
-            Err(error) => task.fail(&id, format!("Protect the downloaded chapter: {error:#}")),
-        }
-        return Ok(());
-    }
-
-    let candidate = if task
-        .waiting_active
-        .as_deref()
-        .is_some_and(|id| active != Some(id))
-    {
-        let id = task
-            .waiting_active
-            .take()
-            .expect("The active chapter is present");
-        if task.finished.contains(&id) {
-            return Ok(());
-        }
-        match controller.store.book_download_candidate(&task.book_id, &id) {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                task.fail(&id, format!("Inspect the drained chapter: {error:#}"));
-                return Ok(());
-            }
-        }
-    } else {
-        if task.candidates.is_empty() && !task.exhausted {
-            task.candidates = controller
-                .store
-                .book_download_candidates(&task.book_id, task.cursor.as_deref(), 128)?
-                .into();
-            if task.candidates.is_empty() {
-                task.exhausted = true;
-            }
-        }
-        let Some(candidate) = task.candidates.pop_front() else {
-            return Ok(());
-        };
-        task.cursor = Some(candidate.chapter_id.clone());
-        if task.finished.contains(&candidate.chapter_id) {
-            return Ok(());
-        }
-        if active == Some(candidate.chapter_id.as_str()) {
-            task.active_ids.insert(candidate.chapter_id.clone());
-            task.waiting_active = Some(candidate.chapter_id.clone());
-            controller
-                .removal_active
-                .borrow_mut()
-                .insert(candidate.chapter_id.clone());
-            if let Err(error) = change_state_with_notice(
-                controller,
-                &candidate.chapter_id,
-                "cancelled",
-                active,
-                false,
-            ) {
-                task.fail(
-                    &candidate.chapter_id,
-                    format!("Cancel the active chapter: {error:#}"),
-                );
-            }
-            return Ok(());
-        }
-        match controller
-            .store
-            .book_download_candidate(&task.book_id, &candidate.chapter_id)
-        {
-            Ok(candidate) => candidate,
-            Err(error) => {
-                task.fail(
-                    &candidate.chapter_id,
-                    format!("Inspect the downloaded chapter: {error:#}"),
-                );
-                return Ok(());
-            }
-        }
-    };
-    let Some(mut candidate) = candidate else {
-        return Ok(());
-    };
-    let id = candidate.chapter_id.clone();
-    if candidate
-        .job_state
-        .as_deref()
-        .is_some_and(|state| !matches!(state, "completed" | "cancelled"))
-    {
-        if let Err(error) = change_state_with_notice(controller, &id, "cancelled", active, false) {
-            task.fail(&id, format!("Cancel the downloaded chapter: {error:#}"));
-            return Ok(());
-        }
-        match controller.store.book_download_candidate(&task.book_id, &id) {
-            Ok(Some(updated)) => candidate = updated,
-            Ok(None) => return Ok(()),
-            Err(error) => {
-                task.fail(&id, format!("Inspect the cancelled chapter: {error:#}"));
-                return Ok(());
-            }
-        }
-    }
-    if candidate.source_id == "local" || (candidate.job_state.is_none() && !candidate.downloaded) {
-        match controller
-            .store
-            .finish_book_download_removal(&task.book_id, &id)
-        {
-            Ok(report) => task.complete_chapter(&id, report.kind, report.usage_changed),
-            Err(error) => task.fail(&id, format!("Remove the local queue record: {error:#}")),
-        }
-    } else {
-        task.current = Some(BookChapterRemoval {
-            candidate,
-            offset: 0,
-            protecting: true,
-            unpinned: false,
-            leases: Vec::new(),
-            paths: HashSet::new(),
-            failure: None,
-            compensation_errors: Vec::new(),
-            restore_paths: VecDeque::new(),
-        });
-    }
-    Ok(())
-}
-
-fn advance_book_chapter(
-    controller: &Controller<'_>,
-    book_id: &str,
-    current: &mut BookChapterRemoval,
-    active: Option<&str>,
-) -> Result<BookChapterStep> {
-    let id = &current.candidate.chapter_id;
-    if current.failure.is_some() {
-        for _ in 0..64 {
-            suspend_barrier(controller, active)?;
-            let Some(path) = current.restore_paths.pop_front() else {
-                break;
-            };
-            if path.is_file() {
-                let page = Page {
-                    local_path: Some(path),
-                    ..Page::default()
-                };
-                if let Err(error) = controller.cache.pin_raw(&page, &owner(id)) {
-                    if current.compensation_errors.len() < 4 {
-                        current.compensation_errors.push(format!("{error:#}"));
-                    }
-                }
-            }
-        }
-        if !current.restore_paths.is_empty() {
-            return Ok(BookChapterStep::Pending);
-        }
-        current.unpinned = false;
-        let error = current
-            .failure
-            .take()
-            .expect("The compensation retains its original error");
-        let detail = if current.compensation_errors.is_empty() {
-            error
-        } else {
-            format!(
-                "{error}; restore cache protection: {}",
-                current.compensation_errors.join("; ")
-            )
-        };
-        return Ok(BookChapterStep::Failed(detail));
-    }
-    let window = controller.store.page_window(id, current.offset, 64)?;
-    for page in &window.pages {
-        suspend_barrier(controller, active)?;
-        let Some(path) = page.local_path.as_ref() else {
-            continue;
-        };
-        match std::fs::metadata(path) {
-            Ok(metadata) if metadata.is_file() => {}
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).context("Inspect the downloaded image during book removal");
-            }
-        }
-        if current.paths.insert(path.clone()) {
-            match controller.cache.lease_path(path) {
-                Ok(lease) => current.leases.push(lease),
-                Err(error) if missing_or_invalid_lease(&error) => {}
-                Err(error) => {
-                    return Err(error).context("Lease the downloaded image during book removal");
-                }
-            }
-        }
-    }
-    current.offset = current.offset.saturating_add(window.pages.len());
-    if current.offset < window.total && !window.pages.is_empty() {
-        return Ok(BookChapterStep::Pending);
-    }
-    if current.protecting {
-        current.protecting = false;
-        return Ok(BookChapterStep::Pending);
-    }
-    suspend_barrier(controller, active)?;
-    current.unpinned = true;
-    controller
-        .cache
-        .unpin_owner(&owner(id))
-        .context("Release this book chapter's download owner")?;
-    let report = controller.store.finish_book_download_removal(book_id, id)?;
-    current.unpinned = false;
-    Ok(BookChapterStep::Done(report.kind, report.usage_changed))
-}
-
-fn managed_raw_removal_path(cache: &CacheManager, path: &Path) -> bool {
-    let root = cache.namespace().join("raw");
-    let Ok(relative) = path.strip_prefix(root) else {
-        return false;
-    };
-    let mut parts = relative.components();
-    let (Some(shard), Some(file), None) = (parts.next(), parts.next(), parts.next()) else {
-        return false;
-    };
-    let (Some(shard), Some(file)) = (shard.as_os_str().to_str(), file.as_os_str().to_str()) else {
-        return false;
-    };
-    let Some(key) = file.strip_suffix(".raw") else {
-        return false;
-    };
-    key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()) && shard == &key[..2]
-}
-
-/// A shutdown never drops rollback leases before making the same best-effort
-/// pin compensation as a single completed-download removal.
-fn finish_book_compensations(controller: &Controller<'_>) {
-    let tasks = std::mem::take(&mut *controller.book_removals.borrow_mut());
-    for mut task in tasks {
-        let Some(mut current) = task.current.take().filter(|value| value.unpinned) else {
-            continue;
-        };
-        // The controller is already leaving, possibly because the primary DB
-        // checkpoint failed. Compensation needs cache paths, not that DB.
-        for path in current.restore_paths.drain(..) {
-            if path.is_file() {
-                let page = Page {
-                    local_path: Some(path),
-                    ..Page::default()
-                };
-                if let Err(error) = controller
-                    .cache
-                    .pin_raw(&page, &owner(&current.candidate.chapter_id))
-                {
-                    eprintln!("aidoku: restore book download pins: {error:#}");
-                }
-            }
-        }
-    }
-}
-
-struct BookCompensationGuard<'a, 'b> {
-    controller: &'a Controller<'b>,
-}
-
-impl Drop for BookCompensationGuard<'_, '_> {
-    fn drop(&mut self) {
-        finish_book_compensations(self.controller);
-    }
-}
 fn halt_state(controller: &Controller<'_>, chapter_id: &str) -> Option<&'static str> {
-    if controller.removal_active.borrow().contains(chapter_id) {
-        return Some("cancelled");
-    }
     match controller
         .controls
         .lock()
@@ -2472,7 +1862,7 @@ fn finish_halt(
     job.error.clear();
     controller.store.record_download_progress(job, dirty)?;
     dirty.clear();
-    if job.state == "cancelled" && !book_removal_pending(controller, &job.book_id) {
+    if job.state == "cancelled" {
         controller.cache.unpin_owner(&owner(&job.chapter_id))?;
     }
     let _ = controller
@@ -4793,291 +4183,6 @@ mod tests {
         panic!("Timed out waiting for removal of {chapter_id}");
     }
 
-    fn wait_book_removed(
-        worker: &DownloadWorker,
-        expected: &str,
-        active: bool,
-    ) -> (usize, usize, usize, usize, bool, Option<String>) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            match worker.events.recv_timeout(Duration::from_millis(100)) {
-                Ok(DownloadEvent::BookRemovalFinished {
-                    book_id,
-                    removed,
-                    cancelled,
-                    failed,
-                    retained_local,
-                    usage_changed,
-                    error,
-                }) => {
-                    assert_eq!(book_id, expected);
-                    return (
-                        removed,
-                        cancelled,
-                        failed,
-                        retained_local,
-                        usage_changed,
-                        error,
-                    );
-                }
-                Ok(
-                    DownloadEvent::Progress(_)
-                    | DownloadEvent::StateChanged(_)
-                    | DownloadEvent::BatchAccepted { .. }
-                    | DownloadEvent::Suspended
-                    | DownloadEvent::Resumed { .. },
-                ) if active => {}
-                Ok(other) => {
-                    panic!("A book cleanup emitted an individual or unexpected event: {other:?}")
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(error) => panic!("Book cleanup stopped: {error}"),
-            }
-        }
-        panic!("Timed out waiting for book cleanup");
-    }
-
-    #[test]
-    fn book_removal_cleans_all_managed_states_and_legacy_flags_preserving_shared_owners() {
-        let directory = tempfile::tempdir().unwrap();
-        let server = HttpFixture::new(1, Duration::ZERO);
-        let (database, store, book, chapters) = network_fixture(directory.path(), &server, 5, 2);
-        let cache = CacheManager::open(directory.path()).unwrap();
-        let mut cached = Vec::new();
-        for (index, chapter) in chapters.iter().enumerate() {
-            let page = cached_test_page(
-                &cache,
-                manual_pages(&server, chapter, 1)[0].url.clone(),
-                &owner(&chapter.id),
-            );
-            store
-                .save_pages(&chapter.id, std::slice::from_ref(&page))
-                .unwrap();
-            if index == 0 {
-                completed_test_job(&store, chapter, std::slice::from_ref(&page));
-            } else if index == 4 {
-                store.set_chapter_downloaded(&chapter.id, true).unwrap();
-            } else {
-                store
-                    .save_download(&DownloadJob {
-                        chapter_id: chapter.id.clone(),
-                        book_id: book.id.clone(),
-                        state: ["", "queued", "failed", "cancelled"][index].into(),
-                        total: 1,
-                        completed: 1,
-                        error: String::new(),
-                    })
-                    .unwrap();
-            }
-            cached.push(page);
-        }
-        let other_book = Book {
-            id: "other-book".into(),
-            remote_id: "other-series".into(),
-            ..book.clone()
-        };
-        store.upsert_book(&other_book).unwrap();
-        let other = Chapter {
-            id: "other-chapter".into(),
-            remote_id: "other-chapter".into(),
-            book_id: other_book.id.clone(),
-            ..chapters[0].clone()
-        };
-        store
-            .save_chapters(&other_book.id, std::slice::from_ref(&other))
-            .unwrap();
-        cache.pin_raw(&cached[0], &owner(&other.id)).unwrap();
-        completed_test_job(&store, &other, std::slice::from_ref(&cached[0]));
-        assert_eq!(store.book_download_count(&book.id).unwrap(), 5);
-        let worker =
-            DownloadWorker::start_with_options(directory.path().to_path_buf(), database, true)
-                .unwrap();
-        worker.remove_book_downloads(&book.id).unwrap();
-        assert_eq!(
-            wait_book_removed(&worker, &book.id, false),
-            (2, 3, 0, 0, true, None)
-        );
-        assert_eq!(store.book_download_count(&book.id).unwrap(), 0);
-        for chapter in &chapters {
-            assert!(store.download(&chapter.id).unwrap().is_none());
-            assert!(!store.chapter(&chapter.id).unwrap().unwrap().downloaded);
-        }
-        assert!(store.chapter(&other.id).unwrap().unwrap().downloaded);
-        assert_eq!(
-            store.download(&other.id).unwrap().unwrap().state,
-            "completed"
-        );
-        assert!(cached[0].local_path.as_ref().unwrap().is_file());
-        assert_eq!(cache.stats().pinned_entries, 1);
-        assert!(
-            worker
-                .events
-                .recv_timeout(Duration::from_millis(100))
-                .is_err()
-        );
-        stop(&worker);
-        assert_eq!(server.records().len(), 0);
-    }
-
-    #[test]
-    fn book_removal_preserves_local_imports_and_has_an_idempotent_noop_result() {
-        let directory = tempfile::tempdir().unwrap();
-        let (database, book, chapter) = local_fixture(directory.path(), "paused", true);
-        let store = Store::open(&database).unwrap();
-        let mut job = store.download(&chapter.id).unwrap().unwrap();
-        job.state = "completed".into();
-        job.completed = job.total;
-        store.save_download(&job).unwrap();
-        let page = store.pages(&chapter.id).unwrap()[0]
-            .local_path
-            .clone()
-            .unwrap();
-        let bytes = fs::read(&page).unwrap();
-        let worker =
-            DownloadWorker::start_with_options(directory.path().to_path_buf(), database, true)
-                .unwrap();
-        worker.remove_book_downloads(&book.id).unwrap();
-        assert_eq!(
-            wait_book_removed(&worker, &book.id, false),
-            (0, 0, 0, 1, false, None)
-        );
-        assert_eq!(store.book_download_count(&book.id).unwrap(), 0);
-        assert!(store.chapter(&chapter.id).unwrap().unwrap().downloaded);
-        assert_eq!(fs::read(&page).unwrap(), bytes);
-        worker.remove_book_downloads(&book.id).unwrap();
-        assert_eq!(
-            wait_book_removed(&worker, &book.id, false),
-            (0, 0, 0, 0, false, None)
-        );
-        assert_eq!(fs::read(page).unwrap(), bytes);
-        stop(&worker);
-    }
-
-    #[test]
-    fn book_removal_continues_after_primary_failures_and_restores_the_original_raw_pin_key() {
-        let directory = tempfile::tempdir().unwrap();
-        let server = HttpFixture::new(1, Duration::ZERO);
-        let (database, store, book, chapters) = network_fixture(directory.path(), &server, 3, 1);
-        let cache = CacheManager::open(directory.path()).unwrap();
-        let failed = cached_test_page(
-            &cache,
-            manual_pages(&server, &chapters[0], 1)[0].url.clone(),
-            &owner(&chapters[0].id),
-        );
-        let success = cached_test_page(
-            &cache,
-            manual_pages(&server, &chapters[1], 1)[0].url.clone(),
-            &owner(&chapters[1].id),
-        );
-        completed_test_job(&store, &chapters[0], std::slice::from_ref(&failed));
-        completed_test_job(&store, &chapters[1], &[success]);
-        let external = directory.path().join("external-original.png");
-        image::GrayImage::from_pixel(8, 12, image::Luma([17]))
-            .save(&external)
-            .unwrap();
-        let original = fs::read(&external).unwrap();
-        store
-            .save_pages(
-                &chapters[2].id,
-                &[Page {
-                    local_path: Some(external.clone()),
-                    ..Page::default()
-                }],
-            )
-            .unwrap();
-        store.set_chapter_downloaded(&chapters[2].id, true).unwrap();
-        let primary = rusqlite::Connection::open(&database).unwrap();
-        primary.execute_batch("CREATE TRIGGER reject_book_job BEFORE DELETE ON downloads WHEN OLD.chapter_id='komga:chapter-0' BEGIN SELECT RAISE(ABORT,'fixture book job failure'); END; CREATE TRIGGER reject_book_legacy BEFORE UPDATE ON chapters WHEN OLD.id='komga:chapter-2' AND json_extract(NEW.document,'$.downloaded')=0 BEGIN SELECT RAISE(ABORT,'fixture legacy failure'); END;").unwrap();
-        cache
-            .set_config(crate::cache::CacheConfig {
-                max_unpinned_bytes: 0,
-                min_free_bytes: 0,
-            })
-            .unwrap();
-        let worker =
-            DownloadWorker::start_with_options(directory.path().to_path_buf(), database, true)
-                .unwrap();
-        worker.remove_book_downloads(&book.id).unwrap();
-        let (removed, cancelled, failures, local, changed, error) =
-            wait_book_removed(&worker, &book.id, false);
-        assert_eq!(
-            (removed, cancelled, failures, local, changed),
-            (1, 0, 2, 0, true)
-        );
-        let error = error.unwrap();
-        assert!(
-            error.contains("fixture book job failure") && error.contains("fixture legacy failure")
-        );
-        assert!(store.download(&chapters[0].id).unwrap().is_some());
-        assert!(store.chapter(&chapters[0].id).unwrap().unwrap().downloaded);
-        assert!(failed.local_path.as_ref().unwrap().is_file());
-        assert!(store.download(&chapters[1].id).unwrap().is_none());
-        assert!(store.chapter(&chapters[2].id).unwrap().unwrap().downloaded);
-        assert_eq!(fs::read(external).unwrap(), original);
-        let index = rusqlite::Connection::open(cache.namespace().join("index.sqlite3")).unwrap();
-        let pinned: bool = index
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pins WHERE raw_key=?1 AND owner=?2)",
-                rusqlite::params![CacheManager::page_key(&failed), owner(&chapters[0].id)],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(pinned);
-        assert_eq!(cache.stats().external_validations, 0);
-        stop(&worker);
-    }
-
-    #[test]
-    fn book_removal_waits_for_active_drain_and_obeys_the_strict_suspend_barrier() {
-        let directory = tempfile::tempdir().unwrap();
-        let server = HttpFixture::new(5, Duration::ZERO);
-        server.hold_images();
-        let (database, store, book, chapters) = network_fixture(directory.path(), &server, 2, 5);
-        let cache = CacheManager::open(directory.path()).unwrap();
-        let first = cached_test_page(
-            &cache,
-            manual_pages(&server, &chapters[0], 5)[0].url.clone(),
-            &owner(&chapters[0].id),
-        );
-        let mut active_pages = manual_pages(&server, &chapters[0], 5);
-        active_pages[0] = first;
-        store.save_pages(&chapters[0].id, &active_pages).unwrap();
-        let legacy = cached_test_page(
-            &cache,
-            manual_pages(&server, &chapters[1], 1)[0].url.clone(),
-            &owner(&chapters[1].id),
-        );
-        store
-            .save_pages(&chapters[1].id, &vec![legacy.clone(); 130])
-            .unwrap();
-        store.set_chapter_downloaded(&chapters[1].id, true).unwrap();
-        let worker = DownloadWorker::start(directory.path().to_path_buf(), database).unwrap();
-        worker.enqueue(&book, &chapters[0]).unwrap();
-        server.wait_for_images(2);
-        worker.remove_book_downloads(&book.id).unwrap();
-        wait_for(&worker, "cancelled");
-        worker.pause_for_suspend().unwrap();
-        wait_suspend_ready(&worker);
-        let checkpoint = store.book_download_count(&book.id).unwrap();
-        server.release_images();
-        wait_active(&worker, 0);
-        assert_eq!(store.book_download_count(&book.id).unwrap(), checkpoint);
-        for event in worker.drain_events() {
-            assert!(!matches!(event, DownloadEvent::BookRemovalFinished { .. }));
-            assert!(!matches!(event, DownloadEvent::Error(_)));
-        }
-        worker.resume_owned(false).unwrap();
-        assert_eq!(
-            wait_book_removed(&worker, &book.id, true),
-            (1, 1, 0, 0, true, None)
-        );
-        assert_eq!(store.book_download_count(&book.id).unwrap(), 0);
-        assert!(legacy.local_path.as_ref().unwrap().is_file());
-        assert_eq!(cache.stats().pinned_entries, 0);
-        stop(&worker);
-        assert_eq!(server.image_count(), 2);
-    }
-
     fn wait_error(worker: &DownloadWorker) -> String {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -6415,42 +5520,6 @@ mod tests {
             .unwrap()
             .is_some()
         );
-        stop(&worker);
-    }
-
-    #[test]
-    fn automatic_enqueue_cannot_replace_uncommitted_user_controls() {
-        let directory = tempfile::tempdir().unwrap();
-        let server = HttpFixture::new(1, Duration::ZERO);
-        let (database, store, book, chapters) = network_fixture(directory.path(), &server, 3, 1);
-        let worker =
-            DownloadWorker::start_with_options(directory.path().to_path_buf(), database, true)
-                .unwrap();
-        {
-            let mut controls = worker.controls.lock().unwrap();
-            controls.insert(chapters[0].id.clone(), Control::Paused);
-            controls.insert(chapters[1].id.clone(), Control::Cancelled);
-        }
-        worker.enqueue_automatic(&book, &chapters).unwrap();
-        assert_eq!(wait_batch(&worker), (1, 0, 0));
-        assert!(store.download(&chapters[0].id).unwrap().is_none());
-        assert!(store.download(&chapters[1].id).unwrap().is_none());
-        assert_eq!(
-            store.download(&chapters[2].id).unwrap().unwrap().state,
-            "queued"
-        );
-        {
-            let controls = worker.controls.lock().unwrap();
-            assert!(matches!(
-                controls.get(&chapters[0].id),
-                Some(Control::Paused)
-            ));
-            assert!(matches!(
-                controls.get(&chapters[1].id),
-                Some(Control::Cancelled)
-            ));
-        }
-        assert!(server.records().is_empty());
         stop(&worker);
     }
 }

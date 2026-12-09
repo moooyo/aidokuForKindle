@@ -1038,7 +1038,7 @@ pub fn available_sources() -> Vec<RepositorySource> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{domain::Preferences, store::view_queries::LibraryQuery};
+    use crate::domain::Preferences;
 
     fn fixture_book_id(index: usize) -> String {
         let row = &fixture().books[index];
@@ -1053,20 +1053,21 @@ mod tests {
     }
 
     fn recent_library_ids(store: &Store) -> Vec<String> {
-        store
-            .library_view_page(
-                LibraryQuery {
-                    sort_key: Some("recent-read"),
-                    ..LibraryQuery::default()
-                },
-                1,
-                18,
-            )
+        let mut books: Vec<(i64, String)> = store
+            .books()
             .unwrap()
-            .items
             .into_iter()
-            .map(|book| book.id)
-            .collect()
+            .filter(|book| book.in_library)
+            .map(|book| {
+                let ts = store
+                    .progress(&book.id)
+                    .unwrap()
+                    .map_or(i64::MIN, |p| p.updated_at);
+                (ts, book.id)
+            })
+            .collect();
+        books.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        books.into_iter().take(18).map(|(_, id)| id).collect()
     }
 
     #[test]

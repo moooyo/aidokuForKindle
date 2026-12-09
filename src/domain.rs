@@ -1,7 +1,6 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Book {
@@ -42,34 +41,6 @@ pub struct Page {
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     pub local_path: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CachedPageUpdate {
-    pub index: usize,
-    pub identity: String,
-    pub path: PathBuf,
-}
-
-/// Manifest identity is position-sensitive. It is intentionally distinct from
-/// the cache's content key, which coalesces identical requests across positions.
-pub fn cached_page_identity(page: &Page, index: usize) -> String {
-    let mut hash = Sha256::new();
-    hash.update((index as u64).to_le_bytes());
-    hash.update((page.url.len() as u64).to_le_bytes());
-    hash.update(page.url.as_bytes());
-    if page.url.is_empty() {
-        if let Some(path) = &page.local_path {
-            hash.update(path.to_string_lossy().as_bytes());
-        }
-    }
-    for (name, value) in &page.headers {
-        hash.update((name.len() as u64).to_le_bytes());
-        hash.update(name.as_bytes());
-        hash.update((value.len() as u64).to_le_bytes());
-        hash.update(value.as_bytes());
-    }
-    format!("{:x}", hash.finalize())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -255,130 +226,6 @@ fn deserialize_dither_method<'de, D: serde::Deserializer<'de>>(
         _ => "bayer8",
     }
     .into())
-}
-
-/// A durable navigation checkpoint deliberately excludes credentials, keyboard
-/// contents, pairing tokens, and transient source request results.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct NavigationSession {
-    pub version: u32,
-    pub route: String,
-    pub page: usize,
-    pub return_route: String,
-    pub current_book_id: Option<String>,
-    pub current_source: String,
-    pub library_filter: i32,
-    pub source_filter: i32,
-    pub catalog_filter: i32,
-    pub history_filter: i32,
-    pub newest_first: bool,
-    pub sort_title: bool,
-    pub unread_only: bool,
-    pub downloaded_only: bool,
-    pub catalog_unread_only: bool,
-    pub catalog_downloaded_only: bool,
-    pub catalog_remote_page: u32,
-    pub catalog_has_more: bool,
-    pub catalog_query: Option<String>,
-    pub catalog_book_ids: Vec<String>,
-    pub catalog_listings: Vec<(String, String)>,
-    pub query: String,
-    pub search_scope: String,
-    pub search_groups: Vec<SearchSession>,
-    pub selection_mode: bool,
-    pub selected: Vec<String>,
-    pub chapter_selection_mode: bool,
-    pub selected_chapters: Vec<String>,
-    pub panel_route: String,
-    pub panel_page: usize,
-    pub reader: Option<ReaderSession>,
-}
-
-impl Default for NavigationSession {
-    fn default() -> Self {
-        Self {
-            version: 1,
-            route: "library".into(),
-            page: 1,
-            return_route: "library".into(),
-            current_book_id: None,
-            current_source: "mangadex".into(),
-            library_filter: 0,
-            source_filter: 0,
-            catalog_filter: 0,
-            history_filter: 0,
-            newest_first: true,
-            sort_title: false,
-            unread_only: false,
-            downloaded_only: false,
-            catalog_unread_only: false,
-            catalog_downloaded_only: false,
-            catalog_remote_page: 1,
-            catalog_has_more: false,
-            catalog_query: None,
-            catalog_book_ids: Vec::new(),
-            catalog_listings: Vec::new(),
-            query: String::new(),
-            search_scope: "all".into(),
-            search_groups: Vec::new(),
-            selection_mode: false,
-            selected: Vec::new(),
-            chapter_selection_mode: false,
-            selected_chapters: Vec::new(),
-            panel_route: String::new(),
-            panel_page: 0,
-            reader: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct ReaderSession {
-    pub book_id: String,
-    pub chapter_id: String,
-    pub page: u32,
-    pub total: u32,
-    pub vertical_offset: u32,
-    pub wide_half: u8,
-    pub wide_page: bool,
-    pub scaled_height: u32,
-    pub viewport_height: u32,
-    pub zoom: f32,
-    pub landscape: bool,
-    pub spread: bool,
-    pub menu_open: bool,
-}
-
-impl Default for ReaderSession {
-    fn default() -> Self {
-        Self {
-            book_id: String::new(),
-            chapter_id: String::new(),
-            page: 1,
-            total: 0,
-            vertical_offset: 0,
-            wide_half: 0,
-            wide_page: false,
-            scaled_height: 0,
-            viewport_height: 0,
-            zoom: 1.0,
-            landscape: false,
-            spread: true,
-            menu_open: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(default)]
-pub struct SearchSession {
-    pub id: String,
-    pub title: String,
-    pub book_ids: Vec<String>,
-    pub failed: bool,
-    pub has_next: bool,
 }
 
 pub fn compound_id(source_id: &str, remote_id: &str) -> String {

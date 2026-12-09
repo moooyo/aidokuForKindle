@@ -3330,9 +3330,3 @@ fn unix_now_secs() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
-
-/// Parse rotation degrees into [`Rotation`].
-#[allow(dead_code)]
-pub const fn rotation_from_degrees(deg: u32) -> Rotation {
-    Rotation::from_degrees(deg)
-}

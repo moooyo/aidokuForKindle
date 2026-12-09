@@ -13,27 +13,16 @@ use rusqlite::{
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::domain::{
-    Book, Bookmark, Chapter, DownloadJob, NavigationSession, Page, Preferences, Progress,
-    SourceConfig,
+    Book, Bookmark, Chapter, DownloadJob, Page, Preferences, Progress, SourceConfig,
 };
 
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 
 #[path = "store/categories.rs"]
 pub mod categories;
-#[path = "store/download_management.rs"]
-pub mod download_management;
 #[path = "store/page_queries.rs"]
 mod page_queries;
-#[cfg(test)]
-#[path = "store/source_management.rs"]
-pub mod source_management;
-#[path = "store/storage_queries.rs"]
-pub mod storage_queries;
-#[cfg(test)]
-#[path = "store/view_queries.rs"]
-pub mod view_queries;
-pub use page_queries::{CachedPathsUpdateReport, PageWindow};
+pub use page_queries::PageWindow;
 
 #[derive(Debug, Clone, Default)]
 pub struct DownloadBatchReport {
@@ -227,47 +216,12 @@ impl Store {
 
     /// Background observers must not run schema migration or startup recovery.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
-        Self::open_read_only_with_timeout(path, Duration::from_secs(5))
-    }
-
-    pub(crate) fn open_read_only_with_timeout(
-        path: impl AsRef<Path>,
-        timeout: Duration,
-    ) -> Result<Self> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .context("Open application database read-only")?;
-        connection.busy_timeout(timeout)?;
+        connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "query_only", "ON")?;
         connection.pragma_update(None, "mmap_size", 0)?;
         Ok(Self { connection })
-    }
-
-    /// Skip speculative sorting on large databases, including saved source
-    /// listings. This capped probe does not count or sort the whole collection.
-    #[cfg(test)]
-    pub(crate) fn small_library_for_startup_warm(&self) -> Result<bool> {
-        Ok(!self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM books LIMIT 1 OFFSET 64)",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?)
-    }
-
-    /// Optional cover selection shares an already-required metadata read, in
-    /// one rollback-journal snapshot. No second connection or busy timeout is
-    /// introduced; failure to start an optional snapshot skips the extra reads.
-    #[cfg(test)]
-    pub(crate) fn with_startup_read_snapshot<T>(
-        &self,
-        read: impl FnOnce(bool) -> Result<T>,
-    ) -> Result<T> {
-        let Ok(tx) = Transaction::new_unchecked(&self.connection, TransactionBehavior::Deferred)
-        else {
-            return read(false);
-        };
-        let result = read(true)?;
-        tx.commit()?;
-        Ok(result)
     }
 
     /// Connect only after the application's primary Store has initialized its
@@ -308,54 +262,6 @@ impl Store {
             "The application database schema has not been initialized"
         );
         Ok(Self { connection })
-    }
-
-    /// Keyset pages are unique physical path references, not per-job byte sums.
-    /// Drop each returned page's SQLite statement before doing filesystem work.
-    pub fn completed_download_paths_page(
-        &self,
-        after: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<std::path::PathBuf>> {
-        ensure!(
-            limit <= 1_024,
-            "The download storage page size exceeds its limit"
-        );
-        let mut statement = self.connection.prepare(
-            "SELECT DISTINCT json_extract(p.document, '$.local_path') AS local_path
-             FROM pages AS p INDEXED BY pages_local_path JOIN chapters AS c ON c.id=p.chapter_id
-             WHERE json_extract(p.document, '$.local_path') IS NOT NULL
-               AND json_extract(p.document, '$.local_path')>?1
-               AND json_extract(c.document, '$.downloaded')=1
-             ORDER BY local_path LIMIT ?2",
-        )?;
-        let paths = statement
-            .query_map(params![after.unwrap_or(""), limit as i64], |row| {
-                row.get::<_, String>(0)
-            })?
-            .map(|row| row.map(std::path::PathBuf::from))
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(paths)
-    }
-
-    pub fn completed_download_chapter_ids(&self) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare(
-            "SELECT id FROM chapters WHERE json_extract(document, '$.downloaded')=1 ORDER BY id",
-        )?;
-        Ok(statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
-    pub fn completed_read_download_ids(&self, book_id: Option<&str>) -> Result<Vec<String>> {
-        let mut statement = self.connection.prepare(
-            "SELECT d.chapter_id FROM downloads AS d JOIN chapters AS c ON c.id=d.chapter_id
-             WHERE d.state='completed' AND json_extract(c.document,'$.read')=1 AND (?1 IS NULL OR d.book_id=?1)
-             ORDER BY d.rowid",
-        )?;
-        Ok(statement
-            .query_map([book_id], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn upsert_book(&self, book: &Book) -> Result<()> {
@@ -412,16 +318,6 @@ impl Store {
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn book_count_for_source(&self, source_id: &str) -> Result<usize> {
-        let count: i64 = self.connection.query_row(
-            "SELECT COUNT(*) FROM books WHERE source_id = ?1",
-            [source_id],
-            |row| row.get(0),
-        )?;
-        Ok(count as usize)
-    }
-
     pub fn book(&self, id: &str) -> Result<Option<Book>> {
         query_document(
             &self.connection,
@@ -430,27 +326,11 @@ impl Store {
         )
     }
 
-    pub fn remove_book(&self, id: &str) -> Result<()> {
-        self.connection
-            .execute("DELETE FROM books WHERE id = ?1", [id])?;
-        Ok(())
-    }
-
     pub fn set_library(&self, id: &str, in_library: bool) -> Result<()> {
         let transaction =
             Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let mut book = self.book(id)?.context("Book does not exist")?;
         book.in_library = in_library;
-        write_book(&transaction, &book)?;
-        transaction.commit()?;
-        Ok(())
-    }
-
-    pub fn set_category(&self, id: &str, category: &str) -> Result<()> {
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let mut book = self.book(id)?.context("Book does not exist")?;
-        book.category = category.to_owned();
         write_book(&transaction, &book)?;
         transaction.commit()?;
         Ok(())
@@ -468,31 +348,6 @@ impl Store {
         ensure!(timestamp >= 0, "The library-addition timestamp is invalid");
         self.connection.execute("INSERT INTO book_ui_metadata(book_id,added_at) VALUES(?1,?2) ON CONFLICT(book_id) DO UPDATE SET added_at=excluded.added_at WHERE book_ui_metadata.added_at<>excluded.added_at", params![id,timestamp])?;
         Ok(())
-    }
-
-    /// Return the number of books with an actual chapter-state change.
-    pub fn mark_books_read(&self, ids: &[String], read: bool) -> Result<usize> {
-        ensure!(ids.len() <= 20_000, "The book selection is too large");
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let mut changed_books = 0;
-        for id in ids.iter().collect::<BTreeSet<_>>() {
-            let Some(mut book) = self.book(id)? else {
-                continue;
-            };
-            let changed = transaction.execute(
-                "UPDATE chapters SET document=json_set(document,'$.read',json(?1)) WHERE book_id=?2 AND json_extract(document,'$.read')<>?3",
-                params![if read { "true" } else { "false" },id,read],
-            )?;
-            if changed == 0 {
-                continue;
-            }
-            book.unread = transaction.query_row("SELECT count(*) FROM chapters WHERE book_id=?1 AND json_extract(document,'$.read')=0", [id], |row| row.get(0))?;
-            write_book(&transaction, &book)?;
-            changed_books += 1;
-        }
-        transaction.commit()?;
-        Ok(changed_books)
     }
 
     pub fn save_chapters(&self, book_id: &str, chapters: &[Chapter]) -> Result<()> {
@@ -551,20 +406,6 @@ impl Store {
             "SELECT document FROM chapters WHERE id = ?1",
             [id],
         )
-    }
-
-    pub fn set_chapter_read(&self, id: &str, read: bool) -> Result<()> {
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let mut chapter = self.chapter(id)?.context("Chapter does not exist")?;
-        chapter.read = read;
-        let mut book = self
-            .book(&chapter.book_id)?
-            .context("Book does not exist")?;
-        write_chapter(&transaction, &chapter)?;
-        refresh_book_unread(&transaction, &mut book)?;
-        transaction.commit()?;
-        Ok(())
     }
 
     pub fn set_chapter_downloaded(&self, id: &str, downloaded: bool) -> Result<()> {
@@ -784,12 +625,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn delete_history(&self, chapter_id: &str) -> Result<()> {
-        self.connection
-            .execute("DELETE FROM progress WHERE chapter_id = ?1", [chapter_id])?;
-        Ok(())
-    }
-
     pub fn toggle_bookmark(&self, bookmark: &Bookmark) -> Result<bool> {
         let transaction = self.begin_immediate()?;
         let chapter = self
@@ -814,14 +649,6 @@ impl Store {
         Ok(removed == 0)
     }
 
-    pub fn has_bookmark(&self, chapter_id: &str, page: u32) -> Result<bool> {
-        Ok(self.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM bookmarks WHERE chapter_id = ?1 AND page = ?2)",
-            params![chapter_id, page],
-            |row| row.get(0),
-        )?)
-    }
-
     pub fn bookmarks(&self, book_id: &str) -> Result<Vec<Bookmark>> {
         let mut statement = self.connection.prepare("SELECT book_id, chapter_id, page, created_at FROM bookmarks WHERE book_id = ?1 ORDER BY created_at DESC, page")?;
         let records = statement
@@ -837,14 +664,6 @@ impl Store {
         Ok(records)
     }
 
-    pub fn remove_bookmark(&self, book_id: &str, chapter_id: &str, page: u32) -> Result<()> {
-        self.connection.execute(
-            "DELETE FROM bookmarks WHERE book_id = ?1 AND chapter_id = ?2 AND page = ?3",
-            params![book_id, chapter_id, page],
-        )?;
-        Ok(())
-    }
-
     pub fn preferences(&self) -> Result<Preferences> {
         Ok(query_document(
             &self.connection,
@@ -852,58 +671,6 @@ impl Store {
             [],
         )?
         .unwrap_or_default())
-    }
-
-    pub fn session(&self) -> Result<Option<NavigationSession>> {
-        query_document(
-            &self.connection,
-            "SELECT document FROM preferences WHERE key = 'navigation-session'",
-            [],
-        )?
-        .map(normalize_session)
-        .transpose()
-    }
-
-    pub fn save_session(&self, session: &NavigationSession) -> Result<()> {
-        let session = normalize_session(session.clone())?;
-        self.connection.execute(
-            "INSERT INTO preferences(key, document) VALUES('navigation-session', ?1)
-             ON CONFLICT(key) DO UPDATE SET document=excluded.document WHERE preferences.document<>excluded.document",
-            [encode(&session)?],
-        )?;
-        Ok(())
-    }
-
-    pub fn read_ui_settings(&self, key: &str) -> Result<Option<serde_json::Value>> {
-        let key = ui_settings_key(key)?;
-        let document = self
-            .connection
-            .query_row(
-                "SELECT document FROM preferences WHERE key=?1",
-                [&key],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?;
-        document
-            .map(|document| {
-                ensure!(
-                    document.len() <= 1024 * 1024,
-                    "The UI settings exceed their storage limit"
-                );
-                serde_json::from_str(&document).context("Decode UI settings")
-            })
-            .transpose()
-    }
-
-    pub fn write_ui_settings(&self, key: &str, value: &serde_json::Value) -> Result<()> {
-        let key = ui_settings_key(key)?;
-        let document = serde_json::to_string(value)?;
-        ensure!(
-            document.len() <= 1024 * 1024,
-            "The UI settings exceed their storage limit"
-        );
-        self.connection.execute("INSERT INTO preferences(key,document) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET document=excluded.document WHERE preferences.document<>excluded.document", params![key, document])?;
-        Ok(())
     }
 
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
@@ -969,12 +736,6 @@ impl Store {
             "Source identity and kind are required"
         );
         self.connection.execute("INSERT INTO sources (id, document) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET document = excluded.document", params![source.id, encode(source)?])?;
-        Ok(())
-    }
-
-    pub fn delete_source(&self, id: &str) -> Result<()> {
-        self.connection
-            .execute("DELETE FROM sources WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -1236,18 +997,7 @@ impl Store {
         book: &Book,
         chapters: &[Chapter],
     ) -> Result<Vec<DownloadJob>> {
-        self.enqueue_download_batch_with_repairs(book, chapters, &BTreeSet::new())
-    }
-
-    /// Completed selections stay complete. The controller explicitly identifies
-    /// repairs after checking the local manifest, image checksums, and pins.
-    pub fn enqueue_download_batch_with_repairs(
-        &self,
-        book: &Book,
-        chapters: &[Chapter],
-        repair_completed: &BTreeSet<String>,
-    ) -> Result<Vec<DownloadJob>> {
-        self.enqueue_download_batch_report(book, chapters, repair_completed)
+        self.enqueue_download_batch_report(book, chapters, &BTreeSet::new())
             .map(|report| report.jobs)
     }
 
@@ -1584,81 +1334,6 @@ fn encode<T: Serialize>(value: &T) -> Result<String> {
     Ok(document)
 }
 
-fn ui_settings_key(key: &str) -> Result<String> {
-    ensure!(
-        !key.is_empty()
-            && key.len() <= 64
-            && key
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'),
-        "The UI settings key is invalid"
-    );
-    Ok(format!("ui:{key}"))
-}
-
-fn normalize_session(mut session: NavigationSession) -> Result<NavigationSession> {
-    ensure!(
-        session.version == 1,
-        "This navigation checkpoint uses an unsupported version"
-    );
-    let route = |value: &str| {
-        matches!(
-            value,
-            "library"
-                | "sources"
-                | "catalog"
-                | "search"
-                | "history"
-                | "settings"
-                | "detail"
-                | "reader"
-                | "downloads"
-        )
-    };
-    if !route(&session.route) {
-        session.route = "library".into();
-    }
-    if !route(&session.return_route) {
-        session.return_route = "library".into();
-    }
-    session.page = session.page.max(1);
-    session.catalog_remote_page = session.catalog_remote_page.max(1);
-    session.library_filter = session.library_filter.max(0);
-    session.source_filter = session.source_filter.max(0);
-    session.catalog_filter = session.catalog_filter.max(0);
-    session.history_filter = session.history_filter.max(0);
-    session.selected.sort();
-    session.selected.dedup();
-    session.selected_chapters.sort();
-    session.selected_chapters.dedup();
-    // Only public, reconstructible panels are durable. In particular keyboard
-    // input, pairing nonces, and source credential editors never enter storage.
-    if !matches!(
-        session.panel_route.as_str(),
-        "" | "downloads" | "summary" | "about" | "cache-info"
-    ) {
-        session.panel_route.clear();
-        session.panel_page = 0;
-    }
-    if let Some(reader) = &mut session.reader {
-        ensure!(
-            reader.zoom.is_finite(),
-            "The reader checkpoint has an invalid zoom"
-        );
-        reader.page = reader.page.max(1);
-        if reader.total > 0 {
-            reader.page = reader.page.min(reader.total);
-        }
-        if reader.scaled_height > 0 && reader.viewport_height > 0 {
-            reader.vertical_offset = reader
-                .vertical_offset
-                .min(reader.scaled_height.saturating_sub(reader.viewport_height));
-        }
-        reader.zoom = reader.zoom.clamp(1.0, 4.0);
-    }
-    Ok(session)
-}
-
 fn decode<T: DeserializeOwned>(document: String) -> Result<T> {
     ensure!(
         document.len() <= MAX_DOCUMENT_BYTES,
@@ -1839,12 +1514,16 @@ mod tests {
             background.download(&chapter.id).unwrap().unwrap().state,
             "downloading"
         );
-        assert_eq!(
-            background
-                .mark_books_read(&[book.id.clone()], true)
-                .unwrap(),
-            1
-        );
+        background
+            .save_progress(&Progress {
+                book_id: book.id.clone(),
+                chapter_id: chapter.id.clone(),
+                page: 4,
+                total: 4,
+                updated_at: 10,
+                completed: true,
+            })
+            .unwrap();
         assert!(store.chapter(&chapter.id).unwrap().unwrap().read);
         assert_eq!(
             store.download(&chapter.id).unwrap().unwrap().state,
@@ -1899,94 +1578,6 @@ mod tests {
     }
 
     #[test]
-    fn ui_settings_are_bounded_namespaced_and_skip_unchanged_values() {
-        let store = Store::open(":memory:").unwrap();
-        let preferences = store.preferences().unwrap();
-        assert!(store.read_ui_settings("interaction-v1").unwrap().is_none());
-        let value = serde_json::json!({"sort":"title","unread":"exclude"});
-        store.write_ui_settings("interaction-v1", &value).unwrap();
-        assert_eq!(
-            store.read_ui_settings("interaction-v1").unwrap(),
-            Some(value.clone())
-        );
-        let before: i64 = store
-            .connection
-            .query_row("SELECT total_changes()", [], |row| row.get(0))
-            .unwrap();
-        store.write_ui_settings("interaction-v1", &value).unwrap();
-        let after: i64 = store
-            .connection
-            .query_row("SELECT total_changes()", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(before, after);
-        store
-            .write_ui_settings("application", &serde_json::json!({"brightness":1}))
-            .unwrap();
-        assert_eq!(store.preferences().unwrap(), preferences);
-        assert!(store.write_ui_settings("../application", &value).is_err());
-        assert!(
-            store
-                .write_ui_settings(
-                    "interaction-v1",
-                    &serde_json::json!("x".repeat(1024 * 1024))
-                )
-                .is_err()
-        );
-        assert_eq!(
-            store.read_ui_settings("interaction-v1").unwrap(),
-            Some(value)
-        );
-    }
-
-    #[test]
-    fn bulk_read_changes_are_atomic_and_do_not_rewrite_progress_or_downloads() {
-        let store = Store::open(":memory:").unwrap();
-        let (first, first_chapter) = fixture(&store, "first");
-        let (second, second_chapter) = fixture(&store, "second");
-        store
-            .save_progress(&Progress {
-                book_id: first.id.clone(),
-                chapter_id: first_chapter.id.clone(),
-                page: 2,
-                total: 4,
-                updated_at: 20,
-                completed: false,
-            })
-            .unwrap();
-        store
-            .save_download(&DownloadJob {
-                book_id: first.id.clone(),
-                chapter_id: first_chapter.id.clone(),
-                state: "paused".into(),
-                total: 4,
-                ..DownloadJob::default()
-            })
-            .unwrap();
-        let ids = vec![first.id.clone(), second.id.clone(), first.id.clone()];
-        assert_eq!(store.mark_books_read(&ids, true).unwrap(), 2);
-        assert!(store.chapter(&first_chapter.id).unwrap().unwrap().read);
-        assert!(store.chapter(&second_chapter.id).unwrap().unwrap().read);
-        assert_eq!(store.book(&first.id).unwrap().unwrap().unread, 0);
-        assert_eq!(store.progress(&first.id).unwrap().unwrap().page, 2);
-        assert_eq!(
-            store.download(&first_chapter.id).unwrap().unwrap().state,
-            "paused"
-        );
-        let before: i64 = store
-            .connection
-            .query_row("SELECT total_changes()", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(store.mark_books_read(&ids, true).unwrap(), 0);
-        let after: i64 = store
-            .connection
-            .query_row("SELECT total_changes()", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(before, after);
-        assert_eq!(store.mark_books_read(&ids, false).unwrap(), 2);
-        assert_eq!(store.book(&second.id).unwrap().unwrap().unread, 1);
-    }
-
-    #[test]
     fn local_interaction_dates_are_explicit_and_never_derived_from_remote_dates() {
         let store = Store::open(":memory:").unwrap();
         let (book, _) = fixture(&store, "network");
@@ -2038,200 +1629,6 @@ mod tests {
         assert_eq!(jobs[0].state, "paused");
         assert_eq!(after, before);
         assert_eq!(store.book(&book.id).unwrap().unwrap().unread, 1);
-    }
-
-    #[test]
-    fn fixed_download_paths_are_keyset_paged_without_double_counting_shared_files() {
-        let directory = tempfile::tempdir().unwrap();
-        let database = directory.path().join("storage.sqlite");
-        let store = Store::open(&database).unwrap();
-        let (book, first) = fixture(&store, "network");
-        let second = Chapter {
-            id: "second".into(),
-            remote_id: "second".into(),
-            ..first.clone()
-        };
-        let transient = Chapter {
-            id: "transient".into(),
-            remote_id: "transient".into(),
-            ..first.clone()
-        };
-        store
-            .save_chapters(&book.id, &[second.clone(), transient.clone()])
-            .unwrap();
-        let one = directory.path().join("one.png");
-        let two = directory.path().join("two.png");
-        image::GrayImage::from_pixel(2, 3, image::Luma([17]))
-            .save(&one)
-            .unwrap();
-        image::GrayImage::from_pixel(2, 3, image::Luma([34]))
-            .save(&two)
-            .unwrap();
-        for chapter in [&first, &second] {
-            store
-                .save_pages(
-                    &chapter.id,
-                    &[Page {
-                        url: "https://example.test/shared.png".into(),
-                        local_path: Some(one.clone()),
-                        ..Page::default()
-                    }],
-                )
-                .unwrap();
-            store
-                .save_download(&DownloadJob {
-                    chapter_id: chapter.id.clone(),
-                    book_id: book.id.clone(),
-                    state: "completed".into(),
-                    completed: 1,
-                    total: 1,
-                    ..DownloadJob::default()
-                })
-                .unwrap();
-        }
-        store
-            .save_pages(
-                &transient.id,
-                &[Page {
-                    url: "https://example.test/transient.png".into(),
-                    local_path: Some(two.clone()),
-                    ..Page::default()
-                }],
-            )
-            .unwrap();
-        store
-            .save_download(&DownloadJob {
-                chapter_id: transient.id.clone(),
-                book_id: book.id.clone(),
-                state: "downloading".into(),
-                total: 1,
-                ..DownloadJob::default()
-            })
-            .unwrap();
-        let (local_book, local_chapter) = fixture(&store, "local");
-        store
-            .save_pages(
-                &local_chapter.id,
-                &[Page {
-                    local_path: Some(two.clone()),
-                    ..Page::default()
-                }],
-            )
-            .unwrap();
-        let observer = Store::open_read_only(&database).unwrap();
-        let page1 = observer.completed_download_paths_page(None, 1).unwrap();
-        let page2 = observer
-            .completed_download_paths_page(page1[0].to_str(), 1)
-            .unwrap();
-        assert_eq!(page1, vec![one.clone()]);
-        assert_eq!(page2, vec![two.clone()]);
-        assert!(
-            observer
-                .completed_download_paths_page(page2[0].to_str(), 1)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(observer.completed_download_chapter_ids().unwrap().len(), 3);
-        assert_eq!(
-            store.download(&transient.id).unwrap().unwrap().state,
-            "downloading"
-        );
-        assert!(observer.set_library(&local_book.id, false).is_err());
-        // The observer leaves no read transaction open across filesystem work.
-        store
-            .set_user_download_state(&transient.id, "paused")
-            .unwrap();
-        assert_eq!(
-            std::fs::metadata(&page1[0]).unwrap().len()
-                + std::fs::metadata(&page2[0]).unwrap().len(),
-            std::fs::metadata(one).unwrap().len() + std::fs::metadata(two).unwrap().len()
-        );
-    }
-
-    #[test]
-    fn navigation_checkpoints_round_trip_non_reader_routes_and_reader_geometry() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("session.sqlite");
-        let store = Store::open(&path).unwrap();
-        assert!(store.session().unwrap().is_none());
-        for route in [
-            "library", "sources", "catalog", "search", "history", "settings", "detail", "reader",
-        ] {
-            let session = NavigationSession {
-                route: route.into(),
-                page: 5,
-                return_route: "history".into(),
-                query: "A saved query".into(),
-                search_scope: "komga".into(),
-                newest_first: false,
-                catalog_book_ids: vec!["book-z".into(), "book-a".into()],
-                catalog_listings: vec![("popular".into(), "Popular".into())],
-                search_groups: vec![crate::domain::SearchSession {
-                    id: "source".into(),
-                    title: "A public source".into(),
-                    book_ids: vec!["book-z".into(), "book-a".into()],
-                    failed: true,
-                    has_next: true,
-                }],
-                reader: Some(crate::domain::ReaderSession {
-                    book_id: "book".into(),
-                    chapter_id: "chapter".into(),
-                    page: 12,
-                    total: 40,
-                    vertical_offset: 680,
-                    scaled_height: 2400,
-                    viewport_height: 800,
-                    zoom: 2.0,
-                    landscape: true,
-                    ..crate::domain::ReaderSession::default()
-                }),
-                ..NavigationSession::default()
-            };
-            store.save_session(&session).unwrap();
-            assert_eq!(store.session().unwrap().unwrap(), session);
-        }
-        drop(store);
-        let session = Store::open(path).unwrap().session().unwrap().unwrap();
-        assert_eq!(session.route, "reader");
-        assert_eq!(session.reader.unwrap().vertical_offset, 680);
-    }
-
-    #[test]
-    fn navigation_defaults_and_public_panels_do_not_persist_secret_inputs() {
-        let store = Store::open(":memory:").unwrap();
-        let defaults: NavigationSession = serde_json::from_str("{}").unwrap();
-        assert_eq!(defaults.version, 1);
-        assert_eq!(defaults.route, "library");
-        let session: NavigationSession = serde_json::from_str(r#"{"route":"settings","panel_route":"pairing","password":"secret","keyboard":"secret","pairing_nonce":"secret"}"#).unwrap();
-        store.save_session(&session).unwrap();
-        let saved = store.session().unwrap().unwrap();
-        assert!(saved.panel_route.is_empty());
-        let document: String = store
-            .connection
-            .query_row(
-                "SELECT document FROM preferences WHERE key='navigation-session'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(!document.contains("secret"));
-        assert!(!document.contains("password"));
-        let before: i64 = store
-            .connection
-            .query_row("SELECT total_changes()", [], |row| row.get(0))
-            .unwrap();
-        store.save_session(&saved).unwrap();
-        let after: i64 = store
-            .connection
-            .query_row("SELECT total_changes()", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(before, after);
-        let future = NavigationSession {
-            version: 99,
-            ..saved.clone()
-        };
-        assert!(store.save_session(&future).is_err());
-        assert_eq!(store.session().unwrap().unwrap(), saved);
     }
 
     #[test]
@@ -2444,11 +1841,22 @@ mod tests {
     #[test]
     fn refresh_preserves_local_state_and_changes_are_transactional() {
         let store = Store::open(":memory:").unwrap();
-        let (book, chapter) = fixture(&store, "local");
-        store.set_category(&book.id, "reading").unwrap();
-        store.set_chapter_read(&chapter.id, true).unwrap();
+        let (mut book, chapter) = fixture(&store, "local");
+        book.category = "reading".into();
+        store.upsert_book(&book).unwrap();
+        store
+            .save_progress(&Progress {
+                book_id: book.id.clone(),
+                chapter_id: chapter.id.clone(),
+                page: 4,
+                total: 4,
+                updated_at: 10,
+                completed: true,
+            })
+            .unwrap();
         let mut refresh = book.clone();
         refresh.in_library = false;
+        refresh.category = String::new();
         refresh.title = "Updated title".into();
         store.upsert_book(&refresh).unwrap();
         store
@@ -2509,7 +1917,7 @@ mod tests {
         }
         let reopened = Store::open(&database).unwrap();
         assert!(reopened.preferences().unwrap().incognito);
-        assert!(reopened.has_bookmark(&chapter.id, 2).unwrap());
+        assert_eq!(reopened.bookmarks(&book.id).unwrap().len(), 1);
         assert_eq!(reopened.downloads().unwrap()[0].state, "queued");
         assert!(
             !reopened
@@ -2582,54 +1990,6 @@ mod tests {
             first.id
         );
         assert_eq!(store.history().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn deleting_one_history_entry_keeps_read_state_pages_and_other_visits() {
-        let store = Store::open(":memory:").unwrap();
-        let (book, first) = fixture(&store, "local");
-        let second = Chapter {
-            id: "second".into(),
-            remote_id: "second".into(),
-            number: 2.0,
-            ..first.clone()
-        };
-        store.save_chapters(&book.id, &[second.clone()]).unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let image = directory.path().join("page.png");
-        fs::write(&image, b"saved page bytes").unwrap();
-        store
-            .save_pages(
-                &first.id,
-                &[Page {
-                    local_path: Some(image.clone()),
-                    ..Page::default()
-                }],
-            )
-            .unwrap();
-        for chapter in [&first, &second] {
-            store
-                .save_progress(&Progress {
-                    book_id: book.id.clone(),
-                    chapter_id: chapter.id.clone(),
-                    page: 1,
-                    total: 1,
-                    updated_at: 20,
-                    completed: true,
-                })
-                .unwrap();
-        }
-        store.delete_history(&first.id).unwrap();
-        assert!(store.chapter_progress(&first.id).unwrap().is_none());
-        assert!(store.chapter_progress(&second.id).unwrap().is_some());
-        assert!(store.chapter(&first.id).unwrap().unwrap().read);
-        assert!(store.chapter(&first.id).unwrap().unwrap().downloaded);
-        assert_eq!(
-            store.pages(&first.id).unwrap()[0].local_path,
-            Some(image.clone())
-        );
-        assert!(image.is_file());
-        assert_eq!(store.history().unwrap().len(), 1);
     }
 
     #[test]
@@ -2914,12 +2274,13 @@ mod tests {
         );
         assert!(store.next_download().unwrap().is_none());
         let repaired = store
-            .enqueue_download_batch_with_repairs(
+            .enqueue_download_batch_report(
                 &book,
                 &[chapter.clone()],
                 &BTreeSet::from([chapter.id.clone()]),
             )
-            .unwrap();
+            .unwrap()
+            .jobs;
         assert_eq!(repaired[0].state, "queued");
         assert_eq!(repaired[0].completed, 0);
         assert!(!store.chapter(&chapter.id).unwrap().unwrap().downloaded);

@@ -57,11 +57,6 @@ pub fn with_background_decode<T>(
     kindle_imaging::decode_scheduler::with_background_decode(cancellation, operation)
 }
 
-#[allow(dead_code)]
-pub(crate) fn without_decode_cancellation<T>(operation: impl FnOnce() -> Result<T>) -> Result<T> {
-    kindle_imaging::decode_scheduler::without_decode_cancellation(operation)
-}
-
 pub(crate) fn decode_permit() -> Result<DecodePermit<'static>> {
     kindle_imaging::decode_scheduler::decode_permit().map_err(Into::into)
 }

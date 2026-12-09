@@ -1,11 +1,11 @@
-//! Indexed manifest windows and incremental cache-reference updates.
+//! Indexed manifest windows and page-counter triggers.
 //! Persistent triggers keep page totals compatible with older Store writers.
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::{Store, decode, encode, local_file_exists, query_document, write_chapter};
-use crate::domain::{CachedPageUpdate, Chapter, Page, cached_page_identity};
+use super::{Store, decode};
+use crate::domain::Page;
 
 const MAX_WINDOW: usize = 64;
 
@@ -16,13 +16,6 @@ pub struct PageWindow {
     pub pages: Vec<Page>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CachedPathsUpdateReport {
-    pub current: bool,
-    pub changed: bool,
-    pub affects_downloaded: bool,
-}
-
 impl Store {
     pub fn has_pages(&self, chapter_id: &str) -> Result<bool> {
         Ok(self.connection.query_row(
@@ -30,59 +23,6 @@ impl Store {
             [chapter_id],
             |row| row.get(0),
         )?)
-    }
-
-    /// Publish speculative metadata only while the same chapter still has no
-    /// manifest. The immediate transaction prevents a foreground request or a
-    /// downloader from winning between the emptiness check and the insertion.
-    pub fn publish_prefetched_manifest(&self, expected: &Chapter, pages: &[Page]) -> Result<bool> {
-        ensure!(
-            !pages.is_empty() && pages.len() <= 20_000,
-            "A prefetched manifest must contain between one and 20,000 pages"
-        );
-        ensure!(
-            pages
-                .iter()
-                .all(|page| !page.url.is_empty() || page.local_path.is_some()),
-            "A prefetched page has no image location"
-        );
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        let chapter: Option<Chapter> = query_document(
-            &transaction,
-            "SELECT document FROM chapters WHERE id=?1",
-            [&expected.id],
-        )?;
-        let Some(mut chapter) = chapter else {
-            transaction.commit()?;
-            return Ok(false);
-        };
-        if chapter.id != expected.id
-            || chapter.book_id != expected.book_id
-            || chapter.source_id != expected.source_id
-            || chapter.remote_id != expected.remote_id
-            || transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pages WHERE chapter_id=?1)",
-                [&expected.id],
-                |row| row.get::<_, bool>(0),
-            )?
-        {
-            transaction.commit()?;
-            return Ok(false);
-        }
-        for (index, page) in pages.iter().enumerate() {
-            transaction.execute(
-                "INSERT INTO pages(chapter_id,position,document) VALUES(?1,?2,?3)",
-                params![chapter.id, index as u32, encode(page)?],
-            )?;
-        }
-        chapter.page_count = pages.len() as u32;
-        // Speculative cache entries have no durable download owner. Completion
-        // remains the downloader's responsibility, independent of read-ahead.
-        chapter.downloaded = false;
-        write_chapter(&transaction, &chapter)?;
-        transaction.commit()?;
-        Ok(true)
     }
 
     /// Fetch at most 64 contiguous positions using the manifest primary key.
@@ -98,75 +38,6 @@ impl Store {
         let window = read_window(&transaction, chapter_id, offset, limit)?;
         transaction.commit()?;
         Ok(window)
-    }
-
-    /// Publish only changed cache paths for the exact manifest identities that
-    /// were fetched. A derivative evicted after rendering is not a stale frame.
-    /// Chapter download flags and book unread totals belong to other operations.
-    pub fn update_cached_paths(
-        &self,
-        chapter_id: &str,
-        updates: &[CachedPageUpdate],
-    ) -> Result<bool> {
-        Ok(self
-            .update_cached_paths_report(chapter_id, updates)?
-            .current)
-    }
-
-    pub fn update_cached_paths_report(
-        &self,
-        chapter_id: &str,
-        updates: &[CachedPageUpdate],
-    ) -> Result<CachedPathsUpdateReport> {
-        let mut report = CachedPathsUpdateReport {
-            current: true,
-            ..CachedPathsUpdateReport::default()
-        };
-        if updates.is_empty() {
-            return Ok(report);
-        }
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        for update in updates {
-            let Ok(position) = i64::try_from(update.index) else {
-                report.current = false;
-                continue;
-            };
-            let document = transaction
-                .query_row(
-                    "SELECT document FROM pages WHERE chapter_id=?1 AND position=?2",
-                    params![chapter_id, position],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            let Some(document) = document else {
-                report.current = false;
-                continue;
-            };
-            let mut page: Page = decode(document)?;
-            if cached_page_identity(&page, update.index) != update.identity {
-                report.current = false;
-                continue;
-            }
-            if page.local_path.as_deref() == Some(update.path.as_path())
-                || !local_file_exists(&update.path)
-            {
-                continue;
-            }
-            page.local_path = Some(update.path.clone());
-            report.changed |= transaction.execute(
-                "UPDATE pages SET document=?1 WHERE chapter_id=?2 AND position=?3",
-                params![encode(&page)?, chapter_id, position],
-            )? > 0;
-        }
-        if report.changed {
-            report.affects_downloaded = transaction.query_row(
-                "SELECT COALESCE(json_extract(document,'$.downloaded'),0) FROM chapters WHERE id=?1",
-                [chapter_id], |row| row.get::<_, bool>(0),
-            ).optional()?.unwrap_or(false);
-        }
-        transaction.commit()?;
-        Ok(report)
     }
 }
 
@@ -286,8 +157,8 @@ pub(super) fn ensure_page_counters_in_tx(connection: &Connection) -> Result<()> 
 
 /// Backfill once, atomically publishing all three triggers as the version marker.
 /// A second initializer rechecks after acquiring the SQLite writer lock.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn ensure_page_counters(connection: &Connection) -> Result<()> {
+#[cfg(test)]
+fn ensure_page_counters(connection: &Connection) -> Result<()> {
     if counters_ready(connection)? {
         return Ok(());
     }
@@ -305,7 +176,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::domain::{Book, Chapter};
+    use crate::store::encode;
 
     fn legacy(path: &Path) -> Connection {
         let connection = Connection::open(path).unwrap();
@@ -574,344 +445,5 @@ mod tests {
             store.page_window("b", 0, 64).unwrap(),
             PageWindow::default()
         );
-    }
-
-    fn real_store() -> Store {
-        real_store_at(Path::new(":memory:"))
-    }
-
-    fn real_store_at(path: &Path) -> Store {
-        let store = Store::open(path).unwrap();
-        store
-            .upsert_book(&Book {
-                id: "book".into(),
-                source_id: "fixture".into(),
-                remote_id: "book".into(),
-                title: "Book".into(),
-                ..Book::default()
-            })
-            .unwrap();
-        store
-            .save_chapters(
-                "book",
-                &[Chapter {
-                    id: "chapter".into(),
-                    book_id: "book".into(),
-                    source_id: "fixture".into(),
-                    remote_id: "chapter".into(),
-                    number: 1.0,
-                    ..Chapter::default()
-                }],
-            )
-            .unwrap();
-        store
-            .save_pages(
-                "chapter",
-                &(0..4).map(|index| page(index, false)).collect::<Vec<_>>(),
-            )
-            .unwrap();
-        store
-    }
-
-    #[test]
-    fn cached_path_updates_are_incremental_and_preserve_book_and_download_flags() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cached.png");
-        std::fs::write(&path, b"cached image bytes").unwrap();
-        let store = real_store();
-        let before_book = store.book("book").unwrap();
-        let before_chapter = store.chapter("chapter").unwrap();
-        let update = CachedPageUpdate {
-            index: 1,
-            identity: cached_page_identity(&page(1, false), 1),
-            path: path.clone(),
-        };
-        assert_eq!(
-            store
-                .update_cached_paths_report("chapter", &[update.clone()])
-                .unwrap(),
-            CachedPathsUpdateReport {
-                current: true,
-                changed: true,
-                affects_downloaded: false
-            }
-        );
-        assert_eq!(mapped_count(&store.connection, "chapter").unwrap(), 1);
-        assert_eq!(store.book("book").unwrap(), before_book);
-        assert_eq!(store.chapter("chapter").unwrap(), before_chapter);
-        let before = changes(&store.connection);
-        assert_eq!(
-            store
-                .update_cached_paths_report("chapter", &[update])
-                .unwrap(),
-            CachedPathsUpdateReport {
-                current: true,
-                changed: false,
-                affects_downloaded: false
-            }
-        );
-        assert_eq!(changes(&store.connection), before);
-        assert_eq!(
-            store.page_window("chapter", 1, 1).unwrap().pages[0].local_path,
-            Some(path.clone())
-        );
-        store.remove_book("book").unwrap();
-        assert_eq!(mapped_count(&store.connection, "chapter").unwrap(), 0);
-        assert!(path.exists());
-    }
-
-    #[test]
-    fn only_a_changed_path_in_a_downloaded_chapter_invalidates_download_usage() {
-        let directory = tempfile::tempdir().unwrap();
-        let first = directory.path().join("first.png");
-        let second = directory.path().join("second.png");
-        std::fs::write(&first, b"first cached image").unwrap();
-        std::fs::write(&second, b"second cached image").unwrap();
-        let store = real_store();
-        let updates = (0..4)
-            .map(|index| CachedPageUpdate {
-                index,
-                identity: cached_page_identity(&page(index, false), index),
-                path: first.clone(),
-            })
-            .collect::<Vec<_>>();
-        store.update_cached_paths("chapter", &updates).unwrap();
-        store.set_chapter_downloaded("chapter", true).unwrap();
-        let before = store.chapter("chapter").unwrap();
-        let update = CachedPageUpdate {
-            index: 2,
-            identity: cached_page_identity(&page(2, false), 2),
-            path: second.clone(),
-        };
-        assert_eq!(
-            store
-                .update_cached_paths_report("chapter", &[update.clone()])
-                .unwrap(),
-            CachedPathsUpdateReport {
-                current: true,
-                changed: true,
-                affects_downloaded: true
-            }
-        );
-        assert_eq!(store.chapter("chapter").unwrap(), before);
-        let before = changes(&store.connection);
-        assert_eq!(
-            store
-                .update_cached_paths_report("chapter", &[update])
-                .unwrap(),
-            CachedPathsUpdateReport {
-                current: true,
-                changed: false,
-                affects_downloaded: false
-            }
-        );
-        assert_eq!(changes(&store.connection), before);
-        store
-            .upsert_book(&Book {
-                id: "local-book".into(),
-                source_id: "local".into(),
-                remote_id: "local-book".into(),
-                ..Book::default()
-            })
-            .unwrap();
-        store
-            .save_chapters(
-                "local-book",
-                &[Chapter {
-                    id: "local-chapter".into(),
-                    book_id: "local-book".into(),
-                    source_id: "local".into(),
-                    remote_id: "local-chapter".into(),
-                    ..Chapter::default()
-                }],
-            )
-            .unwrap();
-        let local = Page {
-            local_path: Some(first),
-            ..Page::default()
-        };
-        store.save_pages("local-chapter", &[local.clone()]).unwrap();
-        let update = CachedPageUpdate {
-            index: 0,
-            identity: cached_page_identity(&local, 0),
-            path: second,
-        };
-        assert_eq!(
-            store
-                .update_cached_paths_report("local-chapter", &[update])
-                .unwrap(),
-            CachedPathsUpdateReport {
-                current: true,
-                changed: true,
-                affects_downloaded: true
-            }
-        );
-    }
-
-    #[test]
-    fn stale_missing_and_evicted_updates_have_distinct_outcomes() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cached.png");
-        std::fs::write(&path, b"cached image bytes").unwrap();
-        let store = real_store();
-        let updates = [
-            CachedPageUpdate {
-                index: 0,
-                identity: cached_page_identity(&page(0, false), 0),
-                path: path.clone(),
-            },
-            CachedPageUpdate {
-                index: 1,
-                identity: "stale manifest identity".into(),
-                path: path.clone(),
-            },
-            CachedPageUpdate {
-                index: 20,
-                identity: cached_page_identity(&page(20, false), 20),
-                path: path.clone(),
-            },
-        ];
-        assert!(!store.update_cached_paths("chapter", &updates).unwrap());
-        assert_eq!(mapped_count(&store.connection, "chapter").unwrap(), 1);
-        assert!(
-            store.page_window("chapter", 1, 1).unwrap().pages[0]
-                .local_path
-                .is_none()
-        );
-        let missing = directory.path().join("already-evicted.png");
-        let evicted = CachedPageUpdate {
-            index: 2,
-            identity: cached_page_identity(&page(2, false), 2),
-            path: missing,
-        };
-        let before = changes(&store.connection);
-        assert!(store.update_cached_paths("chapter", &[evicted]).unwrap());
-        assert_eq!(changes(&store.connection), before);
-        assert_eq!(mapped_count(&store.connection, "chapter").unwrap(), 1);
-    }
-
-    #[test]
-    fn prefetched_manifest_only_fills_a_missing_chapter_without_changing_reading_state() {
-        let store = real_store();
-        store
-            .connection
-            .execute("DELETE FROM pages WHERE chapter_id='chapter'", [])
-            .unwrap();
-        let expected = store.chapter("chapter").unwrap().unwrap();
-        let before_book = store.book("book").unwrap();
-        let before_progress = store.chapter_progress("chapter").unwrap();
-        let pages = [page(10, false), page(11, false)];
-        assert!(
-            store
-                .publish_prefetched_manifest(&expected, &pages)
-                .unwrap()
-        );
-        assert_eq!(store.pages("chapter").unwrap(), pages);
-        assert_eq!(stats(&store.connection, "chapter"), (2, 0));
-        let chapter = store.chapter("chapter").unwrap().unwrap();
-        assert_eq!(chapter.page_count, 2);
-        assert_eq!(chapter.read, expected.read);
-        assert!(!chapter.downloaded);
-        assert_eq!(store.book("book").unwrap(), before_book);
-        assert_eq!(store.chapter_progress("chapter").unwrap(), before_progress);
-        let before = changes(&store.connection);
-        assert!(
-            !store
-                .publish_prefetched_manifest(&expected, &[page(99, false)])
-                .unwrap()
-        );
-        assert_eq!(changes(&store.connection), before);
-        assert_eq!(store.pages("chapter").unwrap(), pages);
-    }
-
-    #[test]
-    fn prefetched_manifest_rejects_reused_identity_and_invalid_pages() {
-        let store = real_store();
-        store
-            .connection
-            .execute("DELETE FROM pages WHERE chapter_id='chapter'", [])
-            .unwrap();
-        let expected = store.chapter("chapter").unwrap().unwrap();
-        let before = changes(&store.connection);
-        for stale in [
-            Chapter {
-                id: "removed".into(),
-                ..expected.clone()
-            },
-            Chapter {
-                book_id: "moved".into(),
-                ..expected.clone()
-            },
-            Chapter {
-                source_id: "replaced".into(),
-                ..expected.clone()
-            },
-            Chapter {
-                remote_id: "reassigned".into(),
-                ..expected.clone()
-            },
-        ] {
-            assert!(
-                !store
-                    .publish_prefetched_manifest(&stale, &[page(10, false)])
-                    .unwrap()
-            );
-        }
-        assert!(store.publish_prefetched_manifest(&expected, &[]).is_err());
-        assert!(
-            store
-                .publish_prefetched_manifest(&expected, &[Page::default()])
-                .is_err()
-        );
-        assert_eq!(changes(&store.connection), before);
-        assert!(!store.has_pages("chapter").unwrap());
-        assert_eq!(store.chapter("chapter").unwrap().unwrap(), expected);
-    }
-
-    #[test]
-    fn racing_prefetch_publishers_keep_one_whole_manifest() {
-        let directory = tempfile::tempdir().unwrap();
-        let database = directory.path().join("read-ahead.sqlite3");
-        let store = real_store_at(&database);
-        store
-            .connection
-            .execute("DELETE FROM pages WHERE chapter_id='chapter'", [])
-            .unwrap();
-        let expected = store.chapter("chapter").unwrap().unwrap();
-        let ready = Arc::new(Barrier::new(3));
-        let mut threads = Vec::new();
-        for seed in [10, 20] {
-            let database = database.clone();
-            let expected = expected.clone();
-            let ready = ready.clone();
-            threads.push(std::thread::spawn(move || {
-                let writer = Store::open_existing_for_write(database).unwrap();
-                let pages = [page(seed, false), page(seed + 1, false)];
-                ready.wait();
-                (
-                    writer
-                        .publish_prefetched_manifest(&expected, &pages)
-                        .unwrap(),
-                    pages,
-                )
-            }));
-        }
-        ready.wait();
-        let results: Vec<_> = threads
-            .into_iter()
-            .map(|thread| thread.join().unwrap())
-            .collect();
-        assert_eq!(
-            results.iter().filter(|(published, _)| *published).count(),
-            1
-        );
-        let winner = results
-            .into_iter()
-            .find(|(published, _)| *published)
-            .unwrap()
-            .1;
-        assert_eq!(store.pages("chapter").unwrap(), winner);
-        assert_eq!(store.chapter("chapter").unwrap().unwrap().page_count, 2);
-        assert_eq!(stats(&store.connection, "chapter"), (2, 0));
     }
 }
