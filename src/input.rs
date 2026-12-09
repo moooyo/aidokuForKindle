@@ -1,29 +1,11 @@
 //! Offline Pinyin input backed by `kindle-ime`, loading the shared Pinyin
-//! dictionary lazily from `/var/local/kindle-shared/pinyin/dictionary.tsv`
+//! dictionary lazily via `kindle_ime::Dictionary::shared_global`
 //! (without embedding the 1.3 MB TSV inside the application binary).
-
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 pub use kindle_ime::{Candidate, InputIntent, InputLanguage};
 
 pub fn bundled_dictionary() -> &'static kindle_ime::Dictionary {
-    static DICTIONARY: OnceLock<kindle_ime::Dictionary> = OnceLock::new();
-    DICTIONARY.get_or_init(|| {
-        let mut candidates: Vec<PathBuf> = Vec::with_capacity(4);
-        if let Some(override_path) = std::env::var_os("AIDOKU_PINYIN_DICTIONARY") {
-            candidates.push(PathBuf::from(override_path));
-        }
-        candidates.push(PathBuf::from(kindle_ime::DEFAULT_SHARED_DICTIONARY_PATH));
-        candidates.push(PathBuf::from("/mnt/us/aidoku/pinyin/dictionary.tsv"));
-        // Host/development checkout fallback on disk (not embedded in the ELF binary).
-        candidates.push(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("third_party/kindle-dev-kit/assets/pinyin/dictionary.tsv"),
-        );
-        let refs: Vec<&Path> = candidates.iter().map(PathBuf::as_path).collect();
-        kindle_ime::Dictionary::load_shared_or_embedded(&refs, None)
-    })
+    kindle_ime::Dictionary::shared_global(None)
 }
 
 /// Thin Aidoku wrapper binding [`kindle_ime::PinyinInput`] to Aidoku's shared

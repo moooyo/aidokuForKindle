@@ -17,12 +17,12 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use kindle_eink_ui::{
     DisplayBackend, EinkRuntime, HeadlessBackend, PreviewConfig, RefreshIntent, Rotation,
-    ThemeMetrics, serve_preview_with_actions,
+    ThemeMetrics, serve_preview_with_event_loop,
 };
 use kindle_hw::profile::DeviceProfile;
 
@@ -30,7 +30,6 @@ use aidoku_kindle::eink_ui::{
     Action, AidokuEinkApp, EinkAppConfig, Screen, load_shared_fonts, run_headless_perf_bench,
 };
 
-#[cfg(target_os = "linux")]
 const EXIT_TIMER_ID: u64 = 0xE170_0001;
 
 #[derive(Clone, Debug)]
@@ -273,8 +272,19 @@ fn run(process_start: Instant) -> Result<()> {
         let (fonts, font_info) = load_shared_fonts(&config.data_dir);
         let mut app = AidokuEinkApp::open(config, geom)?;
         app.set_font_info(font_info);
-        serve_preview_with_actions(app, fonts, preview_cfg, [Action::WarmVisibleCovers])
-            .context("run desktop HTTP preview server")?;
+        let exit_after_ms = cli.exit_after_ms;
+        serve_preview_with_event_loop(app, fonts, preview_cfg, |core| {
+            // Wire non-blocking `SourceWorker` onto the preview loop's `WakePipe` `AppProxy`.
+            let proxy = core.proxy();
+            core.runtime_mut().app_mut().attach_worker_proxy(proxy);
+            core.timers_mut()
+                .schedule_after(2, Duration::from_millis(16), Action::WarmVisibleCovers);
+            if let Some(ms) = exit_after_ms {
+                core.timers_mut()
+                    .schedule_after(EXIT_TIMER_ID, Duration::from_millis(ms), Action::Quit);
+            }
+        })
+        .context("run desktop HTTP preview server")?;
         return Ok(());
     }
 
@@ -320,9 +330,7 @@ fn run_kindle_interactive(
     exit_after_ms: Option<u64>,
 ) -> Result<()> {
     use std::sync::Arc;
-    use std::time::Duration;
 
-    use aidoku_kindle::eink_ui::Action;
     use kindle_eink_ui::{
         EventLoopCore, FrontlightControl, KindleRunConfig, SysfsFrontlightBackend,
         open_hardware_with_supervisor, run_kindle_event_loop_with_stylus,

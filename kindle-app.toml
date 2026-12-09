@@ -1,0 +1,16 @@
+[app]
+id = "aidoku"
+name = "Aidoku"
+bin = "aidoku"
+version = "0.1.3"
+description = "A native e-ink manga reader for Kindle"
+author = "Aidoku for Kindle contributors"
+
+[build]
+features = ["kindle"]
+default_args = ["--kindle"]
+symbol_order_file = "packaging/kindle/startup-trace-symbols.txt"
+
+[kual]
+enabled = true
+name = "Aidoku for Kindle"
