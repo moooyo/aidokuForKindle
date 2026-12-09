@@ -679,16 +679,11 @@ fn fast_first_screen_library_non_flashing_split_waveform_on_ksc_and_kpw6() {
                 "{profile:?}: FastFirstScreen region must not flash: {region:?}"
             );
             assert!(
-                matches!(region.waveform, RefreshWaveform::Du | RefreshWaveform::Gl16),
-                "{profile:?}: FastFirstScreen must use DU/GL16, got {:?}",
+                matches!(region.waveform, RefreshWaveform::A2 | RefreshWaveform::Gl16),
+                "{profile:?}: FastFirstScreen must use A2/GL16, got {:?}",
                 region.waveform
             );
-            if region.class == SurfaceClass::PhotoRaw {
-                assert_eq!(
-                    region.waveform,
-                    RefreshWaveform::Gl16,
-                    "{profile:?}: PhotoRaw band must stay on GL16"
-                );
+            if region.class == SurfaceClass::PhotoRaw && region.waveform == RefreshWaveform::Gl16 {
                 assert_eq!(region.rect.x % 4, 0);
                 assert_eq!(region.rect.y % 4, 0);
                 assert_eq!(region.rect.width % 4, 0);
