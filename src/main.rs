@@ -54,6 +54,8 @@ struct CliArgs {
     import_path: Option<PathBuf>,
     debug_source: Option<String>,
     keyword: Option<String>,
+    base_url: Option<String>,
+    api_key: Option<String>,
     help: bool,
 }
 
@@ -74,6 +76,8 @@ impl Default for CliArgs {
             import_path: None,
             debug_source: None,
             keyword: None,
+            base_url: None,
+            api_key: None,
             help: false,
         }
     }
@@ -148,6 +152,14 @@ fn parse_cli(args: impl Iterator<Item = OsString>) -> Result<CliArgs> {
                 let val = next_str(&mut iter, "--keyword")?;
                 parsed.keyword = Some(val);
             }
+            "--base-url" => {
+                let val = next_str(&mut iter, "--base-url")?;
+                parsed.base_url = Some(val);
+            }
+            "--api-key" => {
+                let val = next_str(&mut iter, "--api-key")?;
+                parsed.api_key = Some(val);
+            }
             "--resume" => {
                 // Accepted for launcher compatibility.
             }
@@ -203,7 +215,9 @@ fn print_usage() {
            --bench-perf <json>      Run honest continuous-turn & first-screen benchmark\n\
            --exit-after-ms <ms>     Exit cleanly after <ms> milliseconds\n\
            --import <path>          Import local CBZ/EPUB or directory on startup\n\
-           --debug-source <src>     Probe live online source (mangadex|komga|path.aix) and emit JSON\n\
+           --debug-source <src>     Probe comic source (local-test|mangadex|komga|path.aix) and emit JSON\n\
+           --base-url <url>         Override base URL for --debug-source komga|mangadex\n\
+           --api-key <key>          Optional X-API-Key / token for --debug-source komga\n\
            --keyword <q>            Optional search keyword for --debug-source\n\
            -h, --help               Print this help"
     );
@@ -227,73 +241,114 @@ struct DebugSourceSummary {
     first_manga: Option<String>,
     chapter_count: usize,
     page_count: usize,
+    pages_fetched: usize,
     first_page_bytes: u64,
+    total_bytes_fetched: u64,
+    first_page_dimensions: Option<[u32; 2]>,
+    decoded_ok: bool,
     elapsed_ms: u64,
     ok: bool,
     error: Option<String>,
 }
 
-fn resolve_debug_source_config(spec: &str, data_dir: &Path) -> Result<SourceConfig> {
+fn resolve_debug_source_config(
+    spec: &str,
+    base_url_override: Option<&str>,
+    api_key_override: Option<&str>,
+    data_dir: &Path,
+) -> Result<(
+    SourceConfig,
+    Option<aidoku_kindle::sources::local_test_server::LocalTestComicServer>,
+)> {
+    if spec.eq_ignore_ascii_case("local-test") {
+        let key = api_key_override.unwrap_or("aidoku-local-test-key");
+        let server =
+            aidoku_kindle::sources::local_test_server::LocalTestComicServer::start(Some(key))?;
+        let cfg = server.source_config();
+        return Ok((cfg, Some(server)));
+    }
     if spec.eq_ignore_ascii_case("mangadex") {
-        return Ok(SourceConfig {
-            id: "mangadex".into(),
-            name: "MangaDex".into(),
-            kind: "mangadex".into(),
-            base_url: std::env::var("MANGADEX_URL")
-                .unwrap_or_else(|_| "https://api.mangadex.org".into()),
-            username: String::new(),
-            password: String::new(),
-            token: String::new(),
-            version: 1,
-            languages: vec!["en".into(), "zh".into()],
-            enabled: true,
-            options: BTreeMap::new(),
-        });
+        return Ok((
+            SourceConfig {
+                id: "mangadex".into(),
+                name: "MangaDex".into(),
+                kind: "mangadex".into(),
+                base_url: base_url_override
+                    .map(str::to_owned)
+                    .or_else(|| std::env::var("MANGADEX_URL").ok())
+                    .unwrap_or_else(|| "https://api.mangadex.org".into()),
+                username: String::new(),
+                password: String::new(),
+                token: String::new(),
+                version: 1,
+                languages: vec!["en".into(), "zh".into()],
+                enabled: true,
+                options: BTreeMap::new(),
+            },
+            None,
+        ));
     }
     if spec.eq_ignore_ascii_case("komga") {
-        let db_path = data_dir.join("aidoku.sqlite");
-        if db_path.is_file()
-            && let Ok(store) = Store::open(&db_path)
-            && let Ok(Some(cfg)) = store.source("komga")
-        {
-            return Ok(cfg);
+        if base_url_override.is_none() {
+            let db_path = data_dir.join("aidoku.sqlite");
+            if db_path.is_file()
+                && let Ok(store) = Store::open(&db_path)
+                && let Ok(Some(cfg)) = store.source("komga")
+            {
+                return Ok((cfg, None));
+            }
         }
-        let base_url = std::env::var("KOMGA_URL").unwrap_or_default();
+        let base_url = base_url_override
+            .map(str::to_owned)
+            .or_else(|| std::env::var("KOMGA_URL").ok())
+            .unwrap_or_default();
         ensure!(
             !base_url.trim().is_empty(),
-            "komga debug probe requires KOMGA_URL or a saved komga config in data-dir"
+            "komga debug probe requires --base-url, KOMGA_URL, or a saved komga config in data-dir"
         );
-        return Ok(SourceConfig {
-            id: "komga".into(),
-            name: "Komga".into(),
-            kind: "komga".into(),
-            base_url,
-            username: std::env::var("KOMGA_USERNAME").unwrap_or_default(),
-            password: std::env::var("KOMGA_PASSWORD").unwrap_or_default(),
-            token: std::env::var("KOMGA_TOKEN").unwrap_or_default(),
-            version: 1,
-            languages: vec!["en".into()],
-            enabled: true,
-            options: BTreeMap::new(),
-        });
+        return Ok((
+            SourceConfig {
+                id: "komga".into(),
+                name: "Komga".into(),
+                kind: "komga".into(),
+                base_url,
+                username: std::env::var("KOMGA_USERNAME").unwrap_or_default(),
+                password: std::env::var("KOMGA_PASSWORD").unwrap_or_default(),
+                token: api_key_override
+                    .map(str::to_owned)
+                    .or_else(|| std::env::var("KOMGA_TOKEN").ok())
+                    .unwrap_or_default(),
+                version: 1,
+                languages: vec!["en".into()],
+                enabled: true,
+                options: BTreeMap::new(),
+            },
+            None,
+        ));
     }
     let candidate = Path::new(spec);
     if candidate.is_file() {
-        return RepositorySource::install_local_package(candidate, data_dir);
+        return Ok((RepositorySource::install_local_package(candidate, data_dir)?, None));
     }
     let db_path = data_dir.join("aidoku.sqlite");
     if db_path.is_file()
         && let Ok(store) = Store::open(&db_path)
         && let Ok(Some(cfg)) = store.source(spec)
     {
-        return Ok(cfg);
+        return Ok((cfg, None));
     }
     bail!(
-        "unknown debug source '{spec}' (expected mangadex, komga, an installed source id, or a .aix file path)"
+        "unknown debug source '{spec}' (expected local-test, mangadex, komga, an installed source id, or a .aix file path)"
     );
 }
 
-fn run_debug_source(spec: &str, keyword: Option<&str>, data_dir: &Path) -> ExitCode {
+fn run_debug_source(
+    spec: &str,
+    keyword: Option<&str>,
+    base_url_override: Option<&str>,
+    api_key_override: Option<&str>,
+    data_dir: &Path,
+) -> ExitCode {
     let started = Instant::now();
     let mut summary = DebugSourceSummary {
         source: spec.to_owned(),
@@ -301,14 +356,19 @@ fn run_debug_source(spec: &str, keyword: Option<&str>, data_dir: &Path) -> ExitC
         first_manga: None,
         chapter_count: 0,
         page_count: 0,
+        pages_fetched: 0,
         first_page_bytes: 0,
+        total_bytes_fetched: 0,
+        first_page_dimensions: None,
+        decoded_ok: false,
         elapsed_ms: 0,
         ok: false,
         error: None,
     };
 
     let outcome = (|| -> Result<()> {
-        let config = resolve_debug_source_config(spec, data_dir)?;
+        let (config, _local_server) =
+            resolve_debug_source_config(spec, base_url_override, api_key_override, data_dir)?;
         summary.source = config.id.clone();
         let manager = SourceManager::new(data_dir, std::slice::from_ref(&config))?;
         let listing = match keyword.map(str::trim).filter(|q| !q.is_empty()) {
@@ -339,17 +399,41 @@ fn run_debug_source(spec: &str, keyword: Option<&str>, data_dir: &Path) -> ExitC
             .pages(&detailed, first_chapter)
             .with_context(|| format!("pages('{}')", first_chapter.id))?;
         summary.page_count = pages.len();
-        let first_page = pages
-            .first()
-            .with_context(|| format!("chapter '{}' returned 0 pages", first_chapter.id))?;
-        let local_path = manager
-            .fetch_page_for_source(&config.id, first_page, FetchPriority::Interactive, None)
-            .context("fetch page 0")?;
-        let bytes = fs::metadata(&local_path)
-            .with_context(|| format!("stat fetched page {}", local_path.display()))?
-            .len();
-        ensure!(bytes > 0, "fetched page 0 is 0 bytes");
-        summary.first_page_bytes = bytes;
+        ensure!(
+            !pages.is_empty(),
+            "chapter '{}' returned 0 pages",
+            first_chapter.title
+        );
+
+        let fetch_limit = pages.len().min(2);
+        let mut all_decoded = true;
+        for (idx, page) in pages.iter().take(fetch_limit).enumerate() {
+            let local_path = manager
+                .fetch_page_for_source(&config.id, page, FetchPriority::Interactive, None)
+                .with_context(|| format!("fetch page {idx}"))?;
+            let raw = fs::read(&local_path)
+                .with_context(|| format!("read fetched page {}", local_path.display()))?;
+            let bytes = raw.len() as u64;
+            ensure!(bytes > 0, "fetched page {idx} is 0 bytes");
+            let decoded = image::load_from_memory(&raw)
+                .with_context(|| format!("decode fetched page {idx} image bytes"))?
+                .to_luma8();
+            let (w, h) = decoded.dimensions();
+            ensure!(w > 0 && h > 0, "decoded page {idx} has empty dimensions");
+            let min_luma = decoded.pixels().map(|p| p[0]).min().unwrap_or(255);
+            let max_luma = decoded.pixels().map(|p| p[0]).max().unwrap_or(0);
+            if min_luma >= max_luma {
+                all_decoded = false;
+            }
+            if idx == 0 {
+                summary.first_page_bytes = bytes;
+                summary.first_page_dimensions = Some([w, h]);
+            }
+            summary.pages_fetched += 1;
+            summary.total_bytes_fetched += bytes;
+        }
+        ensure!(all_decoded, "decoded comic page had uniform/blank pixels");
+        summary.decoded_ok = true;
         Ok(())
     })();
 
@@ -394,6 +478,8 @@ fn run(process_start: Instant) -> Result<ExitCode> {
         return Ok(run_debug_source(
             debug_src,
             cli.keyword.as_deref(),
+            cli.base_url.as_deref(),
+            cli.api_key.as_deref(),
             &data_dir,
         ));
     }

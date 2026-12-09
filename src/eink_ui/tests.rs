@@ -1049,3 +1049,74 @@ fn kpw6_636x848_ergonomics_chrome_dirty_ratio_warmth_slider_and_lazy_startup() {
         .expect("navigate settings landscape");
     rt_ls.backend().assert_min_touch_targets_px(rt_ls.arena(), 48);
 }
+
+#[test]
+fn aidoku_reader_hits_direct_scanout_on_rotated_scribe_framebuffer() {
+    use kindle_eink_ui::diff::DamagePlan;
+    use kindle_eink_ui::runtime::DisplayBackend;
+    use kindle_eink_ui::surface::{PhysicalSurface, Rotation, SurfaceGeometry};
+
+    struct SpyScanoutBackend {
+        inner: HeadlessBackend,
+        direct_scanout_calls: usize,
+        surface_calls: usize,
+    }
+    impl DisplayBackend for SpyScanoutBackend {
+        fn geometry(&self) -> SurfaceGeometry {
+            self.inner.geometry()
+        }
+        fn surface_mut(&mut self) -> PhysicalSurface<'_> {
+            self.surface_calls += 1;
+            self.inner.surface_mut()
+        }
+        fn present(&mut self, plan: &DamagePlan) -> std::io::Result<()> {
+            self.inner.present(plan)
+        }
+        fn present_direct_scanout(
+            &mut self,
+            image: &kindle_eink_ui::GrayImageRef,
+            plan: &DamagePlan,
+        ) -> std::io::Result<()> {
+            self.direct_scanout_calls += 1;
+            self.inner.present_direct_scanout(image, plan)
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let inner = HeadlessBackend::new_for_profile(DeviceProfile::Scribe, Rotation::Deg90, false);
+    let geom = inner.geometry();
+    let mut cfg = EinkAppConfig::new(tmp.path().to_path_buf(), DeviceProfile::Scribe);
+    cfg.demo = true;
+    cfg.offline = true;
+    let app = AidokuEinkApp::open(cfg, geom).expect("open aidoku demo");
+    let book_id = app.library_books[0].id.clone();
+    let theme = ThemeMetrics::for_profile(DeviceProfile::Scribe, true);
+    let spy = SpyScanoutBackend {
+        inner,
+        direct_scanout_calls: 0,
+        surface_calls: 0,
+    };
+    let mut rt = EinkRuntime::new(app, spy, theme);
+    let _ = rt
+        .dispatch(Action::OpenReader {
+            book_id,
+            chapter_id: None,
+            page: Some(0),
+        })
+        .expect("open reader");
+    let before_direct = rt.backend().direct_scanout_calls;
+    let before_surface = rt.backend().surface_calls;
+    let _ = rt
+        .dispatch(Action::ReaderNextPage { swipe: None })
+        .expect("reader next page on rotated Scribe");
+    assert_eq!(
+        rt.backend().direct_scanout_calls,
+        before_direct + 1,
+        "rotated Scribe page turn must hit zero-copy direct scanout"
+    );
+    assert_eq!(
+        rt.backend().surface_calls,
+        before_surface,
+        "rotated Scribe direct scanout must not invoke shadow surface rasterization"
+    );
+}

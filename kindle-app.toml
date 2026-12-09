@@ -10,7 +10,200 @@ author = "Aidoku for Kindle contributors"
 features = ["kindle"]
 default_args = ["--kindle"]
 symbol_order_file = "packaging/kindle/startup-trace-symbols.txt"
+symbol_ordering_env = "AIDOKU_SYMBOL_ORDERING"
+offline = true
+
+[[build.helper_scripts]]
+script = "scripts/build-native-catalog-entry.sh"
+args = ["{target_dir}/native-catalog"]
+
+[launcher]
+sources = ["src/native_launcher/launcher.c"]
+cpu = "cortex_a8"
+cflags = ["-mfpu=vfpv3-d16", "-mfloat-abi=hard", "-O2", "-fstack-protector-strong", "-s"]
+out_subdir = "native-launcher"
 
 [kual]
 enabled = true
-name = "Aidoku for Kindle"
+name = "Aidoku"
+
+[staging]
+dir = "dist/kindle"
+fast_dir = "dist/kindle-fast"
+clean_all = false
+clean_dirs = ["aidoku", "extensions", "documents"]
+notices_dir = "aidoku/licenses/kindle-dev-kit"
+
+[[staging.files]]
+src = "{kdk}/sh/kindle-launcher-lib.sh"
+dst = "aidoku/app/kindle-launcher-lib.sh"
+
+[[staging.files]]
+src = "packaging/kindle/launch.sh"
+dst = "aidoku/launch.sh"
+mode = "0755"
+
+[[staging.files]]
+src = "packaging/kindle/install-catalog-entry.sh"
+dst = "aidoku/install-catalog-entry.sh"
+mode = "0755"
+
+[[staging.files]]
+src = "{target_dir}/native-catalog/aidoku-library-dispatch"
+dst = "aidoku/native-catalog/aidoku-library-dispatch"
+mode = "0755"
+
+[[staging.files]]
+src = "{target_dir}/native-catalog/aidoku-catalog-client"
+dst = "aidoku/native-catalog/aidoku-catalog-client"
+mode = "0755"
+
+[[staging.files]]
+src = "{target_dir}/native-catalog/aidoku-entry-hooks.so"
+dst = "aidoku/native-catalog/aidoku-entry-hooks.so"
+
+[[staging.files]]
+src = "{target_dir}/native-catalog/SHA256SUMS"
+dst = "aidoku/native-catalog/SHA256SUMS"
+
+[[staging.files]]
+src = "assets/launcher/aidoku-cover.png"
+dst = "aidoku/assets/aidoku-cover.png"
+
+[[staging.files]]
+src = "assets/launcher/aidoku-cover-v2.png"
+dst = "aidoku/assets/aidoku-cover-v2.png"
+
+[[staging.files]]
+src = "assets/launcher/README.md"
+dst = "aidoku/licenses/launcher/README.md"
+
+[[staging.files]]
+src = "assets/launcher/AIDOKU-LOGO-LICENSE.txt"
+dst = "aidoku/licenses/launcher/AIDOKU-LOGO-LICENSE.txt"
+
+[[staging.files]]
+src = "assets/launcher/official-logo-provenance.json"
+dst = "aidoku/licenses/launcher/official-logo-provenance.json"
+
+[[staging.files]]
+src = "packaging/kindle/document-launcher.sh"
+dst = "documents/Aidoku.sh"
+mode = "0755"
+
+[[staging.files]]
+src = "packaging/kindle/README.md"
+dst = "aidoku/README.md"
+
+[[staging.files]]
+src = "LICENSE"
+dst = "aidoku/LICENSE"
+
+[[staging.files]]
+src = "THIRD_PARTY_NOTICES.md"
+dst = "aidoku/THIRD_PARTY_NOTICES.md"
+
+[[staging.files]]
+src = "packaging/kual/menu.json"
+dst = "extensions/aidoku/menu.json"
+
+[[staging.files]]
+src = "packaging/kual/config.xml"
+dst = "extensions/aidoku/config.xml"
+
+[[staging.files]]
+src = "packaging/kual/set-profile.sh"
+dst = "extensions/aidoku/set-profile.sh"
+mode = "0755"
+
+[[staging.files]]
+src = "{kdk}/vendor/image-triangle-reference-0.25.10/README.md"
+dst = "aidoku/licenses/image-triangle/README.md"
+
+[[staging.files]]
+src = "{kdk}/vendor/image-triangle-reference-0.25.10/LICENSE-MIT"
+dst = "aidoku/licenses/image-triangle/LICENSE-MIT"
+
+[[staging.files]]
+src = "{kdk}/vendor/image-triangle-reference-0.25.10/LICENSE-APACHE"
+dst = "aidoku/licenses/image-triangle/LICENSE-APACHE"
+
+[[staging.files]]
+src = "{kdk}/vendor/libjpeg-turbo-3.1.0/LICENSE.md"
+dst = "aidoku/licenses/libjpeg-turbo/LICENSE.md"
+
+[[staging.files]]
+src = "{kdk}/vendor/libjpeg-turbo-3.1.0/README.ijg"
+dst = "aidoku/licenses/libjpeg-turbo/README.ijg"
+
+[[staging.files]]
+src = "{kdk}/assets/pinyin/LICENSE-AOSP.txt"
+dst = "aidoku/licenses/pinyin/LICENSE-AOSP.txt"
+
+[[staging.files]]
+src = "assets/pinyin/README.md"
+dst = "aidoku/licenses/pinyin/README.md"
+
+[[staging.files]]
+src = "src/sources/aidoku-rs.LICENSE"
+dst = "aidoku/licenses/sources/aidoku-rs.LICENSE"
+
+[[staging.files]]
+src = "src/sources/README.md"
+dst = "aidoku/licenses/sources/README.md"
+
+[[staging.files]]
+src = "assets/icons/README.md"
+dst = "aidoku/licenses/icons/README.md"
+
+[[staging.files]]
+src = "assets/demo/README.md"
+dst = "aidoku/licenses/demo/README.md"
+
+[[staging.files]]
+src = "assets/demo/manifest.json"
+dst = "aidoku/licenses/demo/manifest.json"
+
+[[staging.files]]
+src = "assets/fonts/*.txt"
+dst = "aidoku/licenses/fonts"
+glob = true
+optional = true
+
+[[staging.files]]
+src = "assets/fonts/*.json"
+dst = "aidoku/licenses/fonts"
+glob = true
+optional = true
+
+[[staging.files]]
+src = "assets/fonts/*.md"
+dst = "aidoku/licenses/fonts"
+glob = true
+optional = true
+
+[[staging.files]]
+src = "{kdk}/assets/fonts/NotoSansCJK-LICENSE.txt"
+dst = "aidoku/licenses/fonts/NotoSansCJK-LICENSE.txt"
+
+[[staging.files]]
+src = "{kdk}/assets/fonts/NotoSerifCJK-LICENSE.txt"
+dst = "aidoku/licenses/fonts/NotoSerifCJK-LICENSE.txt"
+
+[package]
+mode = "custom"
+output = "dist/aidoku-kindle-development.zip"
+static_arm = ["aidoku/app/aidoku", "aidoku/app/aidoku-launcher"]
+dynamic_arm = [
+  "aidoku/native-catalog/aidoku-library-dispatch",
+  "aidoku/native-catalog/aidoku-catalog-client",
+]
+packager_cmd = [
+  "python3",
+  "scripts/package-kindle.py",
+  "--staging",
+  "{staging}",
+  "--output",
+  "{output}",
+  "--byte-verified",
+]

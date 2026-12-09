@@ -4,6 +4,7 @@ mod abi;
 pub mod cookies;
 mod fetch;
 mod http_body;
+pub mod local_test_server;
 pub mod network;
 pub mod repository;
 mod settings;
