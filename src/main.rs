@@ -22,12 +22,12 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use kindle_eink_ui::{
     DisplayBackend, EinkRuntime, HeadlessBackend, PreviewConfig, RefreshIntent, Rotation,
-    ThemeMetrics, serve_preview,
+    ThemeMetrics, serve_preview_with_actions,
 };
 use kindle_hw::profile::DeviceProfile;
 
 use aidoku_kindle::eink_ui::{
-    AidokuEinkApp, EinkAppConfig, Screen, load_shared_fonts, run_headless_perf_bench,
+    Action, AidokuEinkApp, EinkAppConfig, Screen, load_shared_fonts, run_headless_perf_bench,
 };
 
 #[cfg(target_os = "linux")]
@@ -266,7 +266,8 @@ fn run(process_start: Instant) -> Result<()> {
         let (fonts, font_info) = load_shared_fonts(&config.data_dir);
         let mut app = AidokuEinkApp::open(config, geom)?;
         app.set_font_info(font_info);
-        serve_preview(app, fonts, preview_cfg).context("run desktop HTTP preview server")?;
+        serve_preview_with_actions(app, fonts, preview_cfg, [Action::WarmVisibleCovers])
+            .context("run desktop HTTP preview server")?;
         return Ok(());
     }
 
