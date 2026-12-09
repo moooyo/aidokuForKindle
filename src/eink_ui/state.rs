@@ -59,6 +59,14 @@ use super::imaging_bridge::{
 use super::source_worker::{DownloadQueueStatus, SourceWorker};
 use super::views;
 
+/// Timer ID for non-blocking cold-page decode polling when a live UI loop is attached.
+pub const READER_COLD_PAGE_POLL_TIMER_ID: u64 = 0xA1D0_0101;
+const LIVE_COLD_PAGE_WAIT: Duration = Duration::from_millis(25);
+const LIVE_SPREAD_COMPANION_WAIT: Duration = Duration::from_millis(10);
+const COLD_PAGE_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const COLD_PAGE_MAX_POLL_ATTEMPTS: u8 = 80;
+const COLD_PAGE_PLACEHOLDER_AFTER_ATTEMPT: u8 = 10;
+
 /// Top-level screen in the native E-ink manga client.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum Screen {
@@ -322,6 +330,20 @@ pub enum Action {
         job: DownloadJob,
         downloaded_pages: Option<Vec<Page>>,
     },
+    DownloadQueueSynced {
+        error: Option<String>,
+    },
+    PollReaderPageReady {
+        chapter_id: String,
+        page_idx: usize,
+        attempt: u8,
+    },
+    CoverDecoded {
+        book_id: String,
+        path: PathBuf,
+        target_w: u32,
+        target_h: u32,
+    },
 
     // Lifecycle
     WarmVisibleCovers,
@@ -404,6 +426,7 @@ pub struct AidokuEinkApp {
 
     // Caches & transient UI feedback
     pub images: MangaImageCache,
+    pub in_flight_covers: HashSet<String>,
     pub progress_dirty: bool,
     pub toast_message: Option<String>,
 }
@@ -520,6 +543,7 @@ impl AidokuEinkApp {
             downloads_page: 0,
             settings_sub_panel: None,
             images,
+            in_flight_covers: HashSet::new(),
             progress_dirty: false,
             toast_message: None,
         };
@@ -530,7 +554,7 @@ impl AidokuEinkApp {
     }
 
     /// Attach the host [`EventLoopCore`]'s [`AppProxy`] to spawn the non-blocking
-    /// [`SourceWorker`] for online WASM/HTTP/download jobs.
+    /// [`SourceWorker`] for online WASM/HTTP/download/cover jobs.
     pub fn attach_worker_proxy(&mut self, proxy: AppProxy<Action>) {
         if let Ok(worker) = SourceWorker::spawn(
             proxy,
@@ -538,6 +562,8 @@ impl AidokuEinkApp {
             self.sources.clone(),
             self.offline,
         ) {
+            let (cw, ch) = self.canvas_dimensions();
+            worker.set_download_viewport(cw, ch);
             self.source_worker = Some(worker);
         }
     }
@@ -551,6 +577,10 @@ impl AidokuEinkApp {
         let next = spec_from_geometry(geom);
         if self.fb_spec != next {
             self.fb_spec = next;
+            if let Some(ref worker) = self.source_worker {
+                let (cw, ch) = self.canvas_dimensions();
+                worker.set_download_viewport(cw, ch);
+            }
             self.images.clear_pages();
             self.reconfigure_reader_pipeline();
         }
@@ -717,6 +747,10 @@ impl AidokuEinkApp {
     }
 
     fn reconfigure_reader_pipeline(&mut self) {
+        self.reconfigure_reader_pipeline_in(None);
+    }
+
+    fn reconfigure_reader_pipeline_in(&mut self, ctx: Option<&mut AppContext<Action>>) {
         let cfg = self.build_prefetch_config();
         let (cw, ch) = self.canvas_dimensions();
         if let Some(ref mut session) = self.reader {
@@ -726,7 +760,7 @@ impl AidokuEinkApp {
             session.current_prepared = None;
         }
         if self.reader.is_some() {
-            self.prepare_current_reader_page();
+            let _ = self.prepare_current_reader_page_in(ctx);
         }
     }
 
@@ -905,42 +939,104 @@ impl AidokuEinkApp {
         if let Some(cached) = self.images.get_cached_cover(&book.id) {
             return Some(cached);
         }
-        let load_from_path = |images: &mut MangaImageCache, id: &str, p: &Path| {
-            if decode_missing {
-                images.get_or_load_cover(id, p, target_w, target_h)
-            } else {
-                images.get_or_load_cached_cover_only(id, p, target_w, target_h)
-            }
-        };
-        if self.demo
-            && let Some(demo_path) =
-                demo::library_cover(&self.data_dir, book, self.device.is_scribe())
+
+        let demo_path = self
+            .demo
+            .then(|| demo::library_cover(&self.data_dir, book, self.device.is_scribe()))
+            .flatten();
+
+        // 1. Always check the fast RAM / `.g8` disk thumbnail cache first.
+        if let Some(ref path) = demo_path
+            && path.is_file()
+            && let Some(img) =
+                self.images
+                    .get_or_load_cached_cover_only(&book.id, path, target_w, target_h)
         {
-            if decode_missing {
-                let _ = demo::ensure_demo_cover_materialized(&self.data_dir, &demo_path);
+            return Some(img);
+        }
+        if !book.cover.is_empty() {
+            let p = Path::new(&book.cover);
+            if p.is_file()
+                && let Some(img) =
+                    self.images
+                        .get_or_load_cached_cover_only(&book.id, p, target_w, target_h)
+            {
+                return Some(img);
             }
-            if demo_path.is_file()
-                && let Some(img) = load_from_path(&mut self.images, &book.id, &demo_path)
+            let rel = self.data_dir.join(&book.cover);
+            if rel.is_file()
+                && let Some(img) =
+                    self.images
+                        .get_or_load_cached_cover_only(&book.id, &rel, target_w, target_h)
+            {
+                return Some(img);
+            }
+        }
+
+        if !decode_missing {
+            return None;
+        }
+
+        // 2. When a live UI event loop (`SourceWorker`) is attached, offload
+        //    cover PNG/JPEG decoding + dithering off the UI thread!
+        if let (Some(worker), Some(thumb_dir)) =
+            (self.source_worker.as_ref(), self.images.thumb_dir())
+        {
+            let candidate = demo_path.or_else(|| {
+                if book.cover.is_empty() {
+                    return None;
+                }
+                let p = PathBuf::from(&book.cover);
+                if p.is_file() {
+                    return Some(p);
+                }
+                let rel = self.data_dir.join(&book.cover);
+                if rel.is_file() || self.demo {
+                    return Some(rel);
+                }
+                None
+            });
+            if let Some(path) = candidate
+                && self.in_flight_covers.insert(book.id.clone())
+            {
+                worker.decode_cover(
+                    book.id.clone(),
+                    path,
+                    self.demo.then(|| self.data_dir.clone()),
+                    target_w,
+                    target_h,
+                    thumb_dir.to_path_buf(),
+                    self.images.thumb_config().clone(),
+                );
+            }
+            return None;
+        }
+
+        // 3. Deterministic synchronous path for proxy-less headless tests / benchmarks.
+        if let Some(ref path) = demo_path {
+            let _ = demo::ensure_demo_cover_materialized(&self.data_dir, path);
+            if path.is_file()
+                && let Some(img) = self.images.get_or_load_cover(&book.id, path, target_w, target_h)
             {
                 return Some(img);
             }
         }
         if !book.cover.is_empty() {
             let p = Path::new(&book.cover);
-            if self.demo && decode_missing {
+            if self.demo {
                 let _ = demo::ensure_demo_cover_materialized(&self.data_dir, p);
             }
             if p.is_file()
-                && let Some(img) = load_from_path(&mut self.images, &book.id, p)
+                && let Some(img) = self.images.get_or_load_cover(&book.id, p, target_w, target_h)
             {
                 return Some(img);
             }
             let rel = self.data_dir.join(&book.cover);
-            if self.demo && decode_missing {
+            if self.demo {
                 let _ = demo::ensure_demo_cover_materialized(&self.data_dir, &rel);
             }
             if rel.is_file()
-                && let Some(img) = load_from_path(&mut self.images, &book.id, &rel)
+                && let Some(img) = self.images.get_or_load_cover(&book.id, &rel, target_w, target_h)
             {
                 return Some(img);
             }
@@ -1075,6 +1171,16 @@ impl AidokuEinkApp {
         book_id: &str,
         chapter_id: Option<&str>,
         page: Option<usize>,
+    ) {
+        self.open_reader_in(book_id, chapter_id, page, None);
+    }
+
+    fn open_reader_in(
+        &mut self,
+        book_id: &str,
+        chapter_id: Option<&str>,
+        page: Option<usize>,
+        ctx: Option<&mut AppContext<Action>>,
     ) {
         let book = self
             .store
@@ -1243,19 +1349,27 @@ impl AidokuEinkApp {
         self.reader_panel = None;
         self.reader_chapter_page = 0;
         self.screen = Screen::Reader;
-        self.prepare_current_reader_page();
+        let _ = self.prepare_current_reader_page_in(ctx);
         self.persist_reader_progress();
     }
 
     /// Drive `ComicPrefetchPipeline` (`current > +1 > +2 > -1`) for the active
     /// page and project it into the active [`ReadingMode`] / [`ZoomPanState`].
     pub fn prepare_current_reader_page(&mut self) {
+        let _ = self.prepare_current_reader_page_in(None);
+    }
+
+    /// Returns `true` when the active page was ready immediately (or running in
+    /// proxy-less headless mode), and `false` when a live UI loop is attached and
+    /// a non-blocking poll timer was scheduled while background decoding finishes.
+    fn prepare_current_reader_page_in(&mut self, ctx: Option<&mut AppContext<Action>>) -> bool {
         let Some(session) = self.reader.as_ref() else {
-            return;
+            return true;
         };
         let page_idx = session.page_idx;
         let total_pages = session.pages.len().max(1);
         let chapter_id = session.chapters[session.chapter_idx].id.clone();
+        let has_live_loop = self.source_worker.is_some();
 
         // Schedule asynchronous remote fetch for any uncached online pages
         // in the read-ahead window (never blocking the UI thread).
@@ -1292,23 +1406,94 @@ impl AidokuEinkApp {
         // Re-target background prefetch window: current > +1 > +2 > -1.
         session.prefetch.set_current_page(page_idx, total_pages);
 
-        let prepared = warm.or_else(|| {
-            session
-                .prefetch
-                .wait_for_page(page_idx, Duration::from_secs(2))
-        });
+        // When a live UI event loop (`SourceWorker` / `AppProxy`) is attached,
+        // never block the UI thread for 2 seconds on a cold turn: give a short
+        // 25ms warm-hit grace window and poll asynchronously if still decoding.
+        // Preserve the deterministic 2s wait for proxy-less headless tests & benches.
+        let wait_budget = if has_live_loop {
+            LIVE_COLD_PAGE_WAIT
+        } else {
+            Duration::from_secs(2)
+        };
+        let prepared = warm.or_else(|| session.prefetch.wait_for_page(page_idx, wait_budget));
 
+        if let Some(prep) = prepared {
+            self.apply_prepared_page_and_render(prep, total_pages);
+            if let Some(ctx) = ctx {
+                if has_live_loop && self.double_spread_companion_missing() {
+                    ctx.schedule_timer(
+                        READER_COLD_PAGE_POLL_TIMER_ID,
+                        COLD_PAGE_POLL_INTERVAL,
+                        Action::PollReaderPageReady {
+                            chapter_id,
+                            page_idx,
+                            attempt: 1,
+                        },
+                    );
+                } else {
+                    ctx.cancel_timer(READER_COLD_PAGE_POLL_TIMER_ID);
+                }
+            }
+            return true;
+        }
+
+        if has_live_loop {
+            let needs_placeholder = self.reader.as_ref().is_some_and(|s| {
+                s.current_image.is_none()
+                    || s.pages
+                        .get(page_idx)
+                        .is_some_and(|p| p.local_path.is_none() && !p.url.is_empty())
+            });
+            if let Some(session) = self.reader.as_mut() {
+                session.current_prepared = None;
+                let ch_title = session.chapters[session.chapter_idx].title.clone();
+                session.unified.set_chapter_info(
+                    session.chapter_idx,
+                    session.chapters.len(),
+                    ch_title,
+                    session.page_idx,
+                    session.pages.len(),
+                );
+            }
+            if needs_placeholder {
+                self.render_placeholder_reader_page(total_pages);
+            }
+            if let Some(ctx) = ctx {
+                ctx.schedule_timer(
+                    READER_COLD_PAGE_POLL_TIMER_ID,
+                    COLD_PAGE_POLL_INTERVAL,
+                    Action::PollReaderPageReady {
+                        chapter_id,
+                        page_idx,
+                        attempt: 1,
+                    },
+                );
+            }
+            return false;
+        }
+
+        self.render_placeholder_reader_page(total_pages);
+        true
+    }
+
+    fn apply_prepared_page_and_render(
+        &mut self,
+        prep: Arc<PreparedComicPage>,
+        total_pages: usize,
+    ) {
         let fb_spec = self.fb_spec;
         let dither = self.spatial_dither();
         let dark_mode = self.prefs.night_mode;
         let gen_id = self.images.alloc_generation();
-
-        // Update controller strip/panel metadata when switching pages.
-        let mode = self.reader.as_ref().map_or(ReadingMode::RightToLeft, |s| s.controller.mode());
+        let mode = self
+            .reader
+            .as_ref()
+            .map_or(ReadingMode::RightToLeft, |s| s.controller.mode());
         let rtl = self.reading_direction() != ReadingDirection::LeftToRight;
         let (canvas_w, _) = self.canvas_dimensions();
 
-        if let (Some(prep), Some(session)) = (prepared.as_ref(), self.reader.as_mut()) {
+        if let Some(session) = self.reader.as_mut() {
+            let page_idx = session.page_idx;
             let scaled_h = if prep.source_width > 0 {
                 ((prep.source_height as f64) * (canvas_w as f64) / (prep.source_width as f64))
                     .round()
@@ -1330,7 +1515,7 @@ impl AidokuEinkApp {
                     );
                 }
             }
-            session.current_prepared = Some(Arc::clone(prep));
+            session.current_prepared = Some(prep);
         }
 
         let img = self.render_active_reader_view(fb_spec, dither, dark_mode, gen_id, total_pages);
@@ -1346,6 +1531,43 @@ impl AidokuEinkApp {
                 session.pages.len(),
             );
         }
+    }
+
+    fn render_placeholder_reader_page(&mut self, total_pages: usize) {
+        let fb_spec = self.fb_spec;
+        let dither = self.spatial_dither();
+        let dark_mode = self.prefs.night_mode;
+        let gen_id = self.images.alloc_generation();
+        if let Some(session) = self.reader.as_mut() {
+            session.current_prepared = None;
+        }
+        let img = self.render_active_reader_view(fb_spec, dither, dark_mode, gen_id, total_pages);
+        if let Some(session) = self.reader.as_mut() {
+            session.scene = Some(PageScene::FullBleedRaster(img.clone()));
+            session.current_image = Some(img);
+            let ch_title = session.chapters[session.chapter_idx].title.clone();
+            session.unified.set_chapter_info(
+                session.chapter_idx,
+                session.chapters.len(),
+                ch_title,
+                session.page_idx,
+                session.pages.len(),
+            );
+        }
+    }
+
+    fn double_spread_companion_missing(&self) -> bool {
+        let Some(session) = self.reader.as_ref() else {
+            return false;
+        };
+        if session.controller.mode() != ReadingMode::DoubleSpread {
+            return false;
+        }
+        if let Some(SpreadPair::Pair { left, right, .. }) = session.controller.current_spread() {
+            return session.prefetch.get_cached(left).is_none()
+                || session.prefetch.get_cached(right).is_none();
+        }
+        false
     }
 
     fn render_active_reader_view(
@@ -1429,13 +1651,18 @@ impl AidokuEinkApp {
                 if let Some(SpreadPair::Pair { left, right, .. }) =
                     session.controller.current_spread()
                 {
+                    let companion_wait = if self.source_worker.is_some() {
+                        LIVE_SPREAD_COMPANION_WAIT
+                    } else {
+                        Duration::from_millis(500)
+                    };
                     let left_p = if left == prepared.page_index {
                         Some(Arc::clone(prepared))
                     } else {
                         session
                             .prefetch
                             .get_cached(left)
-                            .or_else(|| session.prefetch.wait_for_page(left, Duration::from_millis(500)))
+                            .or_else(|| session.prefetch.wait_for_page(left, companion_wait))
                     };
                     let right_p = if right == prepared.page_index {
                         Some(Arc::clone(prepared))
@@ -1443,7 +1670,7 @@ impl AidokuEinkApp {
                         session
                             .prefetch
                             .get_cached(right)
-                            .or_else(|| session.prefetch.wait_for_page(right, Duration::from_millis(500)))
+                            .or_else(|| session.prefetch.wait_for_page(right, companion_wait))
                     };
                     if let Some(spread_img) = render_double_spread_to_fb(
                         left_p.as_deref(),
@@ -1524,9 +1751,17 @@ impl AidokuEinkApp {
                 }
                 self.reader_chrome_visible = false;
                 self.reader_panel = None;
-                self.prepare_current_reader_page();
+                let ready = self.prepare_current_reader_page_in(Some(ctx));
                 self.progress_dirty = true;
-                ctx.request_refresh(intent);
+                let remote_placeholder = !ready
+                    && self.reader.as_ref().is_some_and(|s| {
+                        s.pages
+                            .get(s.page_idx)
+                            .is_some_and(|p| p.local_path.is_none() && !p.url.is_empty())
+                    });
+                if ready || remote_placeholder {
+                    ctx.request_refresh(intent);
+                }
             }
             ComicAction::SpreadChanged { spread, intent, .. } => {
                 let page_index = spread.primary_page();
@@ -1537,9 +1772,17 @@ impl AidokuEinkApp {
                 }
                 self.reader_chrome_visible = false;
                 self.reader_panel = None;
-                self.prepare_current_reader_page();
+                let ready = self.prepare_current_reader_page_in(Some(ctx));
                 self.progress_dirty = true;
-                ctx.request_refresh(intent);
+                let remote_placeholder = !ready
+                    && self.reader.as_ref().is_some_and(|s| {
+                        s.pages
+                            .get(s.page_idx)
+                            .is_some_and(|p| p.local_path.is_none() && !p.url.is_empty())
+                    });
+                if ready || remote_placeholder {
+                    ctx.request_refresh(intent);
+                }
             }
             ComicAction::VerticalScrolled { intent, .. }
             | ComicAction::PanelChanged { intent, .. }
@@ -1566,7 +1809,7 @@ impl AidokuEinkApp {
                     if session.chapter_idx + 1 < session.chapters.len() {
                         let next_ch = session.chapters[session.chapter_idx + 1].id.clone();
                         let book_id = session.book.id.clone();
-                        self.open_reader(&book_id, Some(&next_ch), Some(0));
+                        self.open_reader_in(&book_id, Some(&next_ch), Some(0), Some(ctx));
                         ctx.request_refresh(RefreshIntent::PageTurn { swipe: None });
                     } else {
                         self.toast_message = Some(tr("last_chapter"));
@@ -1579,7 +1822,7 @@ impl AidokuEinkApp {
                     if session.chapter_idx > 0 {
                         let prev_ch = session.chapters[session.chapter_idx - 1].id.clone();
                         let book_id = session.book.id.clone();
-                        self.open_reader(&book_id, Some(&prev_ch), Some(0));
+                        self.open_reader_in(&book_id, Some(&prev_ch), Some(0), Some(ctx));
                         ctx.request_refresh(RefreshIntent::PageTurn { swipe: None });
                     } else {
                         self.toast_message = Some(tr("first_chapter"));
@@ -1711,13 +1954,13 @@ impl AidokuEinkApp {
             ReaderAction::SetComicContrast(val) => {
                 self.prefs.contrast = val.clamp(-100, 100);
                 self.save_preferences();
-                self.prepare_current_reader_page();
+                let _ = self.prepare_current_reader_page_in(Some(ctx));
             }
             ReaderAction::SetComicSharpenPercent(pct) => {
                 if let Some(ref mut session) = self.reader {
                     session.sharpen = (f32::from(pct) / 100.0).clamp(0.0, 2.0);
                 }
-                self.prepare_current_reader_page();
+                let _ = self.prepare_current_reader_page_in(Some(ctx));
             }
             ReaderAction::SetComicDither(dither) => {
                 ctx.dispatch(Action::SetSpatialDither(dither));
@@ -1751,7 +1994,7 @@ impl AidokuEinkApp {
                         } else {
                             0
                         };
-                        self.open_reader(&book_id, Some(&ch_id), Some(start_page));
+                        self.open_reader_in(&book_id, Some(&ch_id), Some(start_page), Some(ctx));
                     }
                 }
                 NavigationRequest::JumpToBookmark(bm) => {
@@ -1760,7 +2003,7 @@ impl AidokuEinkApp {
                     {
                         let book_id = session.book.id.clone();
                         let ch_id = ch.id.clone();
-                        self.open_reader(&book_id, Some(&ch_id), Some(bm.page_index));
+                        self.open_reader_in(&book_id, Some(&ch_id), Some(bm.page_index), Some(ctx));
                     }
                 }
                 NavigationRequest::ScrubToPercent(_) => {
@@ -1771,7 +2014,7 @@ impl AidokuEinkApp {
                         session.bookmarked =
                             session.bookmarked_pages.contains(&(session.page_idx as u32));
                     }
-                    self.prepare_current_reader_page();
+                    let _ = self.prepare_current_reader_page_in(Some(ctx));
                     self.progress_dirty = true;
                 }
             }
@@ -1795,24 +2038,25 @@ impl AidokuEinkApp {
                     if let Some(ref session) = self.reader {
                         let book = session.book.clone();
                         let ch = session.chapters[session.chapter_idx].clone();
-                        let existing_pages = session.pages.clone();
-                        let job = DownloadJob {
-                            chapter_id: ch.id.clone(),
-                            book_id: book.id.clone(),
-                            state: "queued".to_owned(),
-                            completed: 0,
-                            total: ch.page_count.max(1),
-                            error: String::new(),
-                        };
-                        let _ = self.store.save_download(&job);
                         if let Some(ref worker) = self.source_worker {
-                            worker.start_chapter_downloads(book, vec![(ch, existing_pages)]);
+                            worker.start_chapter_downloads(book, vec![ch]);
+                        } else {
+                            let job = DownloadJob {
+                                chapter_id: ch.id.clone(),
+                                book_id: book.id.clone(),
+                                state: "queued".to_owned(),
+                                completed: 0,
+                                total: ch.page_count.max(1),
+                                error: String::new(),
+                            };
+                            let _ = self.store.save_download(&job);
+                            self.reload_downloads();
                         }
-                        self.reload_downloads();
                         let q = self.download_queue_status();
                         self.toast_message = Some(format!(
                             "已加入下载队列 (进行中 {} / 排队 {})",
-                            q.active, q.queued
+                            q.active,
+                            q.queued.max(1)
                         ));
                     }
                 }
@@ -1970,7 +2214,7 @@ impl EinkApp for AidokuEinkApp {
                             .clone()
                             .or_else(|| self.library_books.first().cloned())
                         {
-                            self.open_reader(&book.id, None, None);
+                            self.open_reader_in(&book.id, None, None, Some(ctx));
                         }
                     }
                 }
@@ -1997,10 +2241,11 @@ impl EinkApp for AidokuEinkApp {
                 chapter_id,
                 page,
             } => {
-                self.open_reader(&book_id, chapter_id.as_deref(), page);
+                self.open_reader_in(&book_id, chapter_id.as_deref(), page, Some(ctx));
                 ctx.request_refresh(RefreshIntent::PageTurn { swipe: None });
             }
             Action::CloseReader => {
+                ctx.cancel_timer(READER_COLD_PAGE_POLL_TIMER_ID);
                 self.persist_reader_progress();
                 self.reader_chrome_visible = false;
                 self.reader_panel = None;
@@ -2216,26 +2461,24 @@ impl EinkApp for AidokuEinkApp {
                     self.toast_message = Some(tr("download_complete"));
                 } else {
                     let count = pending.len();
-                    let mut worker_batch = Vec::with_capacity(count);
-                    for ch in &pending {
-                        let job = DownloadJob {
-                            chapter_id: ch.id.clone(),
-                            book_id: book_id.clone(),
-                            state: "queued".to_owned(),
-                            completed: 0,
-                            total: ch.page_count.max(1),
-                            error: String::new(),
-                        };
-                        let _ = self.store.save_download(&job);
-                        let existing_pages = self.store.pages(&ch.id).unwrap_or_default();
-                        worker_batch.push((ch.clone(), existing_pages));
-                    }
                     if let (Some(worker), Some(book)) =
                         (self.source_worker.as_ref(), self.detail_book.clone())
                     {
-                        worker.start_chapter_downloads(book, worker_batch);
+                        worker.start_chapter_downloads(book, pending);
+                    } else {
+                        for ch in &pending {
+                            let job = DownloadJob {
+                                chapter_id: ch.id.clone(),
+                                book_id: book_id.clone(),
+                                state: "queued".to_owned(),
+                                completed: 0,
+                                total: ch.page_count.max(1),
+                                error: String::new(),
+                            };
+                            let _ = self.store.save_download(&job);
+                        }
+                        self.reload_downloads();
                     }
-                    self.reload_downloads();
                     self.toast_message = Some(format!(
                         "{}: {count} {}",
                         tr("queued"),
@@ -2286,7 +2529,7 @@ impl EinkApp for AidokuEinkApp {
                 {
                     let book_id = session.book.id.clone();
                     let ch_id = ch.id.clone();
-                    self.open_reader(&book_id, Some(&ch_id), Some(0));
+                    self.open_reader_in(&book_id, Some(&ch_id), Some(0), Some(ctx));
                     ctx.request_refresh(RefreshIntent::PageTurn { swipe: None });
                 }
             }
@@ -2407,14 +2650,14 @@ impl EinkApp for AidokuEinkApp {
                 }
                 if self.reader.is_some() {
                     self.sync_unified_reader_display();
-                    self.prepare_current_reader_page();
+                    let _ = self.prepare_current_reader_page_in(Some(ctx));
                 }
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::SetReaderFit(fit) => {
                 self.prefs.reader_fit = fit.key().to_owned();
                 self.save_preferences();
-                self.reconfigure_reader_pipeline();
+                self.reconfigure_reader_pipeline_in(Some(ctx));
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::SetSpatialDither(dither) => {
@@ -2438,14 +2681,14 @@ impl EinkApp for AidokuEinkApp {
                 }
                 self.save_preferences();
                 self.sync_unified_reader_display();
-                self.reconfigure_reader_pipeline();
+                self.reconfigure_reader_pipeline_in(Some(ctx));
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::ToggleCropBorders => {
                 self.prefs.crop_borders = !self.prefs.crop_borders;
                 self.save_preferences();
                 self.sync_unified_reader_display();
-                self.reconfigure_reader_pipeline();
+                self.reconfigure_reader_pipeline_in(Some(ctx));
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::SetZoomLevel(pct) => {
@@ -2480,7 +2723,7 @@ impl EinkApp for AidokuEinkApp {
                 }
                 self.sync_unified_reader_display();
                 if self.reader.is_some() {
-                    self.prepare_current_reader_page();
+                    let _ = self.prepare_current_reader_page_in(Some(ctx));
                 }
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
@@ -2517,7 +2760,7 @@ impl EinkApp for AidokuEinkApp {
                 self.save_preferences();
                 ctx.set_dark_mode(self.prefs.night_mode);
                 self.sync_unified_reader_display();
-                self.reconfigure_reader_pipeline();
+                self.reconfigure_reader_pipeline_in(Some(ctx));
                 ctx.request_refresh(RefreshIntent::CleanFlash);
             }
             Action::SetBrightness(level) => {
@@ -2570,7 +2813,7 @@ impl EinkApp for AidokuEinkApp {
                 chapter_id,
                 page,
             } => {
-                self.open_reader(&book_id, Some(&chapter_id), Some(page));
+                self.open_reader_in(&book_id, Some(&chapter_id), Some(page), Some(ctx));
                 ctx.request_refresh(RefreshIntent::PageTurn { swipe: None });
             }
             Action::ClearHistory => {
@@ -2596,22 +2839,42 @@ impl EinkApp for AidokuEinkApp {
             }
             Action::ToggleDownloadPause(chapter_id) => {
                 if let Some(job) = self.downloads.iter().find(|j| j.chapter_id == chapter_id) {
-                    let will_pause = job.state != "paused";
-                    let next_state = if will_pause { "paused" } else { "queued" };
-                    let _ = self.store.set_user_download_state(&chapter_id, next_state);
+                    let will_pause = matches!(job.state.as_str(), "queued" | "downloading");
                     if let Some(ref worker) = self.source_worker {
-                        worker.set_download_paused(&chapter_id, will_pause);
+                        if will_pause {
+                            worker.pause_chapter(&chapter_id);
+                        } else {
+                            worker.resume_chapter(&chapter_id);
+                        }
+                    } else {
+                        let next_state = if will_pause { "paused" } else { "queued" };
+                        let _ = self.store.set_user_download_state(&chapter_id, next_state);
+                        self.reload_downloads();
                     }
-                    self.reload_downloads();
                 }
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::DeleteDownload(chapter_id) => {
                 if let Some(ref worker) = self.source_worker {
-                    worker.cancel_download(&chapter_id);
+                    if let Some(job) = self
+                        .downloads
+                        .iter()
+                        .find(|j| j.chapter_id == chapter_id)
+                        .cloned()
+                    {
+                        if job.state == "cancelled" {
+                            let _ = self.store.delete_download(&chapter_id);
+                            self.reload_downloads();
+                        } else {
+                            worker.remove_or_cancel_chapter(&job.book_id, &chapter_id);
+                        }
+                    } else {
+                        worker.cancel_chapter(&chapter_id);
+                    }
+                } else {
+                    let _ = self.store.delete_download(&chapter_id);
+                    self.reload_downloads();
                 }
-                let _ = self.store.delete_download(&chapter_id);
-                self.reload_downloads();
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::DownloadsPrevPage => {
@@ -2785,7 +3048,7 @@ impl EinkApp for AidokuEinkApp {
                             session.prefetch.clear();
                             session.current_prepared = None;
                         }
-                        self.prepare_current_reader_page();
+                        let _ = self.prepare_current_reader_page_in(Some(ctx));
                     } else if let Some(err) = error {
                         self.toast_message = Some(err);
                     }
@@ -2819,8 +3082,7 @@ impl EinkApp for AidokuEinkApp {
                             .set_current_page(session.page_idx, session.pages.len());
                     }
                 }
-                if should_repaint {
-                    self.prepare_current_reader_page();
+                if should_repaint && self.prepare_current_reader_page_in(Some(ctx)) {
                     ctx.request_refresh(RefreshIntent::PageTurn { swipe: None });
                 }
             }
@@ -2828,10 +3090,15 @@ impl EinkApp for AidokuEinkApp {
                 job,
                 downloaded_pages,
             } => {
-                let _ = self.store.save_download(&job);
+                // Production `DownloadWorker` is the sole SQLite writer for downloads
+                // and emits `downloaded_pages: None` after committing. Only persist
+                // directly when a legacy/direct caller supplies explicit pages.
                 if let Some(pages) = downloaded_pages {
+                    let _ = self.store.save_download(&job);
                     let _ = self.store.save_pages(&job.chapter_id, &pages);
                     let _ = self.store.set_chapter_downloaded(&job.chapter_id, true);
+                }
+                if job.state == "completed" {
                     if let Some(ch) = self
                         .detail_chapters
                         .iter_mut()
@@ -2839,13 +3106,138 @@ impl EinkApp for AidokuEinkApp {
                     {
                         ch.downloaded = true;
                     }
+                    let refreshed_pages = self.store.pages(&job.chapter_id).ok();
+                    if let Some(ref mut session) = self.reader {
+                        for ch in &mut session.chapters {
+                            if ch.id == job.chapter_id {
+                                ch.downloaded = true;
+                            }
+                        }
+                        if session.chapters[session.chapter_idx].id == job.chapter_id {
+                            if let Some(ext) = session
+                                .unified
+                                .panel
+                                .extensions
+                                .iter_mut()
+                                .find(|e| e.id == "download")
+                            {
+                                ext.active = true;
+                            }
+                            if let Some(pages) = refreshed_pages
+                                && !pages.is_empty()
+                            {
+                                session.pages = pages.clone();
+                                session.decoder.replace_pages(pages);
+                            }
+                        }
+                    }
                 }
                 self.reload_downloads();
-                if matches!(self.screen, Screen::Downloads | Screen::Detail { .. }) {
+                if matches!(self.screen, Screen::Downloads | Screen::Detail { .. })
+                    || (self.screen == Screen::Reader && self.reader_chrome_visible)
+                {
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                }
+            }
+            Action::DownloadQueueSynced { error } => {
+                self.reload_downloads();
+                if let Some(ref book) = self.detail_book
+                    && let Ok(chapters) = self.store.chapters(&book.id)
+                    && !chapters.is_empty()
+                {
+                    self.detail_chapters = chapters;
+                }
+                if let Some(err) = error {
+                    self.toast_message = Some(err);
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                } else if matches!(self.screen, Screen::Downloads | Screen::Detail { .. }) {
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                }
+            }
+            Action::PollReaderPageReady {
+                chapter_id,
+                page_idx,
+                attempt,
+            } => {
+                let matches_active = self.screen == Screen::Reader
+                    && self.reader.as_ref().is_some_and(|s| {
+                        s.chapters[s.chapter_idx].id == chapter_id && s.page_idx == page_idx
+                    });
+                if !matches_active {
+                    ctx.cancel_timer(READER_COLD_PAGE_POLL_TIMER_ID);
+                    return;
+                }
+                let (cached, total_pages) = match self.reader.as_ref() {
+                    Some(s) => (s.prefetch.get_cached(page_idx), s.pages.len().max(1)),
+                    None => return,
+                };
+                if let Some(prep) = cached {
+                    self.apply_prepared_page_and_render(prep, total_pages);
+                    if self.double_spread_companion_missing()
+                        && attempt < COLD_PAGE_MAX_POLL_ATTEMPTS
+                    {
+                        ctx.schedule_timer(
+                            READER_COLD_PAGE_POLL_TIMER_ID,
+                            COLD_PAGE_POLL_INTERVAL,
+                            Action::PollReaderPageReady {
+                                chapter_id,
+                                page_idx,
+                                attempt: attempt.saturating_add(1),
+                            },
+                        );
+                    } else {
+                        ctx.cancel_timer(READER_COLD_PAGE_POLL_TIMER_ID);
+                    }
+                    ctx.request_refresh(RefreshIntent::PageTurn { swipe: None });
+                } else if attempt < COLD_PAGE_MAX_POLL_ATTEMPTS {
+                    if attempt == COLD_PAGE_PLACEHOLDER_AFTER_ATTEMPT
+                        && self
+                            .reader
+                            .as_ref()
+                            .is_some_and(|s| s.current_prepared.is_none())
+                    {
+                        self.render_placeholder_reader_page(total_pages);
+                        ctx.request_refresh(RefreshIntent::UiNormal);
+                    }
+                    ctx.schedule_timer(
+                        READER_COLD_PAGE_POLL_TIMER_ID,
+                        COLD_PAGE_POLL_INTERVAL,
+                        Action::PollReaderPageReady {
+                            chapter_id,
+                            page_idx,
+                            attempt: attempt.saturating_add(1),
+                        },
+                    );
+                } else {
+                    ctx.cancel_timer(READER_COLD_PAGE_POLL_TIMER_ID);
+                }
+            }
+            Action::CoverDecoded {
+                book_id,
+                path,
+                target_w,
+                target_h,
+            } => {
+                self.in_flight_covers.remove(&book_id);
+                if self
+                    .images
+                    .get_or_load_cached_cover_only(&book_id, &path, target_w, target_h)
+                    .is_some()
+                    && matches!(
+                        self.screen,
+                        Screen::Library | Screen::Browse | Screen::Search | Screen::Detail { .. }
+                    )
+                {
                     ctx.request_refresh(RefreshIntent::UiNormal);
                 }
             }
             Action::WarmVisibleCovers => {
+                if !self.offline
+                    && self.store.has_unfinished_downloads().unwrap_or(false)
+                    && let Some(ref worker) = self.source_worker
+                {
+                    worker.activate_downloads();
+                }
                 if self.warm_visible_library_covers() > 0 {
                     ctx.request_refresh(RefreshIntent::UiNormal);
                 }
@@ -2860,9 +3252,16 @@ impl EinkApp for AidokuEinkApp {
             }
             Action::ExitSleepCover => {
                 self.sleep_cover_active = false;
+                if let Some(ref worker) = self.source_worker {
+                    worker.resume_downloads(!self.offline);
+                }
                 ctx.request_refresh(RefreshIntent::CleanFlash);
             }
             Action::Quit => {
+                ctx.cancel_timer(READER_COLD_PAGE_POLL_TIMER_ID);
+                if let Some(ref worker) = self.source_worker {
+                    worker.shutdown_downloads();
+                }
                 self.persist_reader_progress();
                 ctx.quit();
             }

@@ -51,7 +51,7 @@ pub struct PageCacheKey {
     pub contrast: i32,
 }
 
-fn cover_versioned_key(cache_key: &str, path: &Path) -> String {
+pub(crate) fn cover_versioned_key(cache_key: &str, path: &Path) -> String {
     let (len, mtime) = fs::metadata(path)
         .ok()
         .map(|m| {
@@ -70,6 +70,7 @@ fn cover_versioned_key(cache_key: &str, path: &Path) -> String {
 /// pre-encoded full-screen page cache.
 pub struct MangaImageCache {
     next_generation: u64,
+    thumb_dir: Option<PathBuf>,
     thumb_store: Option<CoverThumbStore>,
     thumb_config: CoverThumbConfig,
     /// Lightweight `Arc`-sharing index for `&self` reads inside `EinkApp::view()`.
@@ -89,6 +90,7 @@ impl MangaImageCache {
     pub fn new() -> Self {
         Self {
             next_generation: 1,
+            thumb_dir: None,
             thumb_store: None,
             thumb_config: CoverThumbConfig::default(),
             view_covers: HashMap::new(),
@@ -104,9 +106,10 @@ impl MangaImageCache {
         } else {
             CoverThumbConfig::for_kpw6()
         };
-        let store = CoverThumbStore::new(thumb_dir, cfg.clone());
+        let store = CoverThumbStore::new(thumb_dir.clone(), cfg.clone());
         Self {
             next_generation: 1,
+            thumb_dir: Some(thumb_dir),
             thumb_store: Some(store),
             thumb_config: cfg,
             view_covers: HashMap::new(),
@@ -117,8 +120,17 @@ impl MangaImageCache {
     }
 
     pub fn with_cover_thumb_dir(mut self, dir: PathBuf) -> Self {
+        self.thumb_dir = Some(dir.clone());
         self.thumb_store = Some(CoverThumbStore::new(dir, self.thumb_config.clone()));
         self
+    }
+
+    pub fn thumb_dir(&self) -> Option<&Path> {
+        self.thumb_dir.as_deref()
+    }
+
+    pub fn thumb_config(&self) -> &CoverThumbConfig {
+        &self.thumb_config
     }
 
     #[inline]

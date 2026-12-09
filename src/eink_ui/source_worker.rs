@@ -1,22 +1,31 @@
 //! Non-blocking background worker bridge moving ALL `SourceManager`, WASM,
-//! HTTP, repository, and chapter download operations off the E-ink UI thread.
+//! HTTP, repository, cover decoding, and chapter download operations off the
+//! E-ink UI thread.
 //!
-//! Built directly on `kindle_eink_ui::{AppProxy, BackgroundWorker}` so the main
-//! `poll(2)` loop wakes cleanly via `WakePipe` only when background results arrive.
-//! Reuses a single persistent [`SourceManager`] (keeping its SQLite cache index,
-//! live `WasmSourcePool`, RFC 6265 `SourceCookieJar`, and rate-limit state warm
-//! across all background jobs).
+//! Built directly on `kindle_eink_ui::{AppProxy, BackgroundWorker}` and the
+//! production [`crate::downloads::DownloadWorker`] so the main `poll(2)` loop
+//! wakes cleanly via `WakePipe` only when background results or download events
+//! arrive. Reuses a single persistent [`SourceManager`] (keeping its SQLite
+//! cache index, live `WasmSourcePool`, RFC 6265 `SourceCookieJar`, and
+//! rate-limit state warm across all background jobs).
 
 use std::collections::HashSet;
+use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
+use kindle_comic_kit::{CoverThumbConfig, CoverThumbStore};
 use kindle_eink_ui::{AppProxy, BackgroundWorker};
+use kindle_imaging::SpatialDither;
 
+use crate::demo;
 use crate::domain::{Book, Chapter, DownloadJob, Page, SourceConfig};
+use crate::downloads::{DownloadEvent, DownloadOptions, DownloadWorker};
+use crate::imaging::decode_gray_raw;
 use crate::sources::{FetchPriority, RepositorySource, SourceManager};
 
+use super::imaging_bridge::cover_versioned_key;
 use super::state::Action;
 
 /// Aggregate live download queue summary displayed in Settings, Downloads,
@@ -109,15 +118,15 @@ impl SharedManagerSlot {
 
 /// Non-blocking handle owned by `AidokuEinkApp` to dispatch source catalog,
 /// search, filters, repository install/refresh, chapter/page metadata, remote
-/// page fetch, and background chapter download jobs without ever blocking
-/// `EinkApp::update()`.
+/// page fetch, cover decoding, and production [`DownloadWorker`] chapter
+/// download jobs without ever blocking `EinkApp::update()`.
 pub struct SourceWorker {
     worker: BackgroundWorker<Action>,
     proxy: AppProxy<Action>,
     slot: SharedManagerSlot,
+    downloads: DownloadWorker,
+    cover_store_lock: Arc<Mutex<()>>,
     offline: bool,
-    paused_chapters: Arc<Mutex<HashSet<String>>>,
-    cancelled_chapters: Arc<Mutex<HashSet<String>>>,
 }
 
 impl SourceWorker {
@@ -128,13 +137,51 @@ impl SourceWorker {
         offline: bool,
     ) -> io::Result<Self> {
         let worker = BackgroundWorker::new(proxy.clone(), 2, 64)?;
+        let db_path = data_dir.join("aidoku.sqlite");
+        let downloads = DownloadWorker::start_initialized_deferred(
+            data_dir.clone(),
+            db_path,
+            DownloadOptions {
+                offline,
+                page_concurrency: 2,
+            },
+            false,
+        )
+        .map_err(|err| io::Error::other(format!("init DownloadWorker: {err:#}")))?;
+
+        let dl_proxy = proxy.clone();
+        downloads.set_event_callback(move |event| match event {
+            DownloadEvent::Progress(job)
+            | DownloadEvent::Completed(job)
+            | DownloadEvent::Failed(job)
+            | DownloadEvent::StateChanged(job) => {
+                dl_proxy.send(Action::DownloadJobUpdated {
+                    job,
+                    downloaded_pages: None,
+                });
+            }
+            DownloadEvent::Removed { .. }
+            | DownloadEvent::BatchAccepted { .. }
+            | DownloadEvent::QueueChanged { .. }
+            | DownloadEvent::DownloadedMetadataChanged { .. } => {
+                dl_proxy.send(Action::DownloadQueueSynced { error: None });
+            }
+            DownloadEvent::BookRemovalFinished { error, .. } => {
+                dl_proxy.send(Action::DownloadQueueSynced { error });
+            }
+            DownloadEvent::Error(err) => {
+                dl_proxy.send(Action::DownloadQueueSynced { error: Some(err) });
+            }
+            DownloadEvent::Suspended | DownloadEvent::Resumed { .. } => {}
+        });
+
         Ok(Self {
             worker,
             proxy,
             slot: SharedManagerSlot::new(data_dir, sources),
+            downloads,
+            cover_store_lock: Arc::new(Mutex::new(())),
             offline,
-            paused_chapters: Arc::new(Mutex::new(HashSet::new())),
-            cancelled_chapters: Arc::new(Mutex::new(HashSet::new())),
         })
     }
 
@@ -420,208 +467,149 @@ impl SourceWorker {
         });
     }
 
-    /// Spawn background chapter downloads, pushing live [`Action::DownloadJobUpdated`]
-    /// progress updates to the UI loop via [`AppProxy`].
-    pub fn start_chapter_downloads(
+    /// Asynchronously decode and cache a book cover thumbnail into the shared
+    /// `.g8` [`CoverThumbStore`] off the UI thread, then wake the UI via
+    /// [`Action::CoverDecoded`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_cover(
         &self,
-        book: Book,
-        chapters: Vec<(Chapter, Vec<Page>)>,
+        book_id: String,
+        path: PathBuf,
+        demo_data_dir: Option<PathBuf>,
+        target_w: u32,
+        target_h: u32,
+        thumb_dir: PathBuf,
+        thumb_config: CoverThumbConfig,
     ) {
-        if self.offline || chapters.is_empty() {
-            return;
-        }
-        if let Ok(mut cancelled) = self.cancelled_chapters.lock() {
-            for (ch, _) in &chapters {
-                cancelled.remove(&ch.id);
-            }
-        }
-        let slot = self.slot.clone();
-        let proxy = self.proxy.clone();
-        let paused = Arc::clone(&self.paused_chapters);
-        let cancelled = Arc::clone(&self.cancelled_chapters);
-
+        let cover_store_lock = Arc::clone(&self.cover_store_lock);
         let _ = self.worker.try_submit(move |token| {
-            let mgr = match slot.get_or_open() {
-                Ok(m) => m,
-                Err(err) => {
-                    for (ch, _) in chapters {
-                        proxy.send(Action::DownloadJobUpdated {
-                            job: DownloadJob {
-                                chapter_id: ch.id,
-                                book_id: book.id.clone(),
-                                state: "failed".to_owned(),
-                                completed: 0,
-                                total: ch.page_count.max(1),
-                                error: err.to_string(),
-                            },
-                            downloaded_pages: None,
-                        });
-                    }
-                    return None;
-                }
-            };
-
-            for (ch, existing_pages) in chapters {
-                if token.is_cancelled()
-                    || cancelled
-                        .lock()
-                        .is_ok_and(|set| set.contains(&ch.id))
-                {
-                    continue;
-                }
-                if paused.lock().is_ok_and(|set| set.contains(&ch.id)) {
-                    continue;
-                }
-
-                let mut pages = if existing_pages.is_empty() {
-                    match mgr.pages(&book, &ch) {
-                        Ok(list) => list,
-                        Err(err) => {
-                            proxy.send(Action::DownloadJobUpdated {
-                                job: DownloadJob {
-                                    chapter_id: ch.id,
-                                    book_id: book.id.clone(),
-                                    state: "failed".to_owned(),
-                                    completed: 0,
-                                    total: ch.page_count.max(1),
-                                    error: err.to_string(),
-                                },
-                                downloaded_pages: None,
-                            });
-                            continue;
-                        }
-                    }
-                } else {
-                    existing_pages
-                };
-
-                let total = pages.len().max(1) as u32;
-                let mut completed = 0u32;
-                let mut failed_err: Option<String> = None;
-                let mut stopped_early = false;
-
-                proxy.send(Action::DownloadJobUpdated {
-                    job: DownloadJob {
-                        chapter_id: ch.id.clone(),
-                        book_id: book.id.clone(),
-                        state: "downloading".to_owned(),
-                        completed: 0,
-                        total,
-                        error: String::new(),
-                    },
-                    downloaded_pages: None,
-                });
-
-                for page in &mut pages {
-                    if token.is_cancelled()
-                        || cancelled.lock().is_ok_and(|set| set.contains(&ch.id))
-                    {
-                        stopped_early = true;
-                        break;
-                    }
-                    if paused.lock().is_ok_and(|set| set.contains(&ch.id)) {
-                        proxy.send(Action::DownloadJobUpdated {
-                            job: DownloadJob {
-                                chapter_id: ch.id.clone(),
-                                book_id: book.id.clone(),
-                                state: "paused".to_owned(),
-                                completed,
-                                total,
-                                error: String::new(),
-                            },
-                            downloaded_pages: None,
-                        });
-                        stopped_early = true;
-                        break;
-                    }
-
-                    if page.local_path.as_ref().is_some_and(|p| p.is_file()) {
-                        completed += 1;
-                    } else if !page.url.is_empty() {
-                        let fetch_res = if book.source_id.is_empty() || book.source_id == "local" {
-                            mgr.fetch_page(page, FetchPriority::Background, Some(&ch.id))
-                        } else {
-                            mgr.fetch_page_for_source(
-                                &book.source_id,
-                                page,
-                                FetchPriority::Background,
-                                Some(&ch.id),
-                            )
-                        };
-                        match fetch_res {
-                            Ok(local_path) => {
-                                page.local_path = Some(local_path);
-                                completed += 1;
-                            }
-                            Err(err) => {
-                                failed_err = Some(err.to_string());
-                                break;
-                            }
-                        }
-                    } else {
-                        completed += 1;
-                    }
-
-                    proxy.send(Action::DownloadJobUpdated {
-                        job: DownloadJob {
-                            chapter_id: ch.id.clone(),
-                            book_id: book.id.clone(),
-                            state: "downloading".to_owned(),
-                            completed,
-                            total,
-                            error: String::new(),
-                        },
-                        downloaded_pages: None,
-                    });
-                }
-
-                if stopped_early {
-                    continue;
-                }
-
-                if let Some(err) = failed_err {
-                    proxy.send(Action::DownloadJobUpdated {
-                        job: DownloadJob {
-                            chapter_id: ch.id,
-                            book_id: book.id.clone(),
-                            state: "failed".to_owned(),
-                            completed,
-                            total,
-                            error: err,
-                        },
-                        downloaded_pages: None,
-                    });
-                } else {
-                    proxy.send(Action::DownloadJobUpdated {
-                        job: DownloadJob {
-                            chapter_id: ch.id,
-                            book_id: book.id.clone(),
-                            state: "completed".to_owned(),
-                            completed: total,
-                            total,
-                            error: String::new(),
-                        },
-                        downloaded_pages: Some(pages),
-                    });
+            if token.is_cancelled() {
+                return None;
+            }
+            if let Some(dir) = demo_data_dir.as_deref() {
+                let _ = demo::ensure_demo_cover_materialized(dir, &path);
+            }
+            if let Ok(bytes) = fs::read(&path)
+                && let Ok((src_w, src_h, src_gray)) = decode_gray_raw(&bytes)
+            {
+                let tw = target_w.max(32);
+                let th = target_h.max(32);
+                let versioned = cover_versioned_key(&book_id, &path);
+                if let Ok(_guard) = cover_store_lock.lock() {
+                    let mut store = CoverThumbStore::new(thumb_dir, thumb_config);
+                    let _ = store.prepare_and_put(
+                        &versioned,
+                        &src_gray,
+                        src_w,
+                        src_h,
+                        tw,
+                        th,
+                        SpatialDither::Bayer8,
+                    );
                 }
             }
-            None
+            if token.is_cancelled() {
+                return None;
+            }
+            Some(Action::CoverDecoded {
+                book_id,
+                path,
+                target_w,
+                target_h,
+            })
         });
     }
 
-    pub fn set_download_paused(&self, chapter_id: &str, paused: bool) {
-        if let Ok(mut set) = self.paused_chapters.lock() {
-            if paused {
-                set.insert(chapter_id.to_owned());
-            } else {
-                set.remove(chapter_id);
-            }
+    /// Enqueue chapter downloads onto the production [`DownloadWorker`] pipeline
+    /// (2-way concurrent page fetching, durable cache lease pinning, opt-in
+    /// prepared page processing, pause/resume/cancel, and live
+    /// [`Action::DownloadJobUpdated`] callbacks via [`AppProxy`]).
+    pub fn start_chapter_downloads(&self, book: Book, chapters: Vec<Chapter>) {
+        if chapters.is_empty() {
+            return;
+        }
+        if let Err(err) = self.downloads.enqueue_many(&book, &chapters) {
+            self.proxy.send(Action::DownloadQueueSynced {
+                error: Some(format!("{err:#}")),
+            });
         }
     }
 
-    pub fn cancel_download(&self, chapter_id: &str) {
-        if let Ok(mut set) = self.cancelled_chapters.lock() {
-            set.insert(chapter_id.to_owned());
+    /// Directly enqueue chapters onto [`DownloadWorker`], returning any
+    /// validation or queue submission error to the caller.
+    pub fn enqueue_chapters(&self, book: &Book, chapters: &[Chapter]) -> anyhow::Result<()> {
+        self.downloads.enqueue_many(book, chapters)
+    }
+
+    /// Forward logical panel dimensions for opt-in offline prepared-page
+    /// processing without spawning the deferred download worker thread.
+    pub fn set_download_viewport(&self, width: u32, height: u32) {
+        let _ = self.downloads.set_processing_viewport(width, height);
+    }
+
+    /// Activate the deferred [`DownloadWorker`] after Frame #1 so any
+    /// persisted queued downloads from a prior session resume automatically.
+    pub fn activate_downloads(&self) {
+        self.downloads.activate_deferred();
+    }
+
+    pub fn pause_chapter(&self, chapter_id: &str) {
+        let _ = self.downloads.pause(chapter_id);
+    }
+
+    pub fn resume_chapter(&self, chapter_id: &str) {
+        let _ = self.downloads.resume(chapter_id);
+    }
+
+    pub fn set_download_paused(&self, chapter_id: &str, paused: bool) {
+        if paused {
+            self.pause_chapter(chapter_id);
+        } else {
+            self.resume_chapter(chapter_id);
         }
+    }
+
+    pub fn cancel_chapter(&self, chapter_id: &str) {
+        let _ = self.downloads.cancel(chapter_id);
+    }
+
+    pub fn cancel_download(&self, chapter_id: &str) {
+        self.cancel_chapter(chapter_id);
+    }
+
+    pub fn remove_or_cancel_chapter(&self, book_id: &str, chapter_id: &str) {
+        let _ = self.downloads.remove_or_cancel(book_id, chapter_id);
+    }
+
+    pub fn remove_completed_chapter(&self, chapter_id: &str) {
+        let _ = self.downloads.remove_completed(chapter_id);
+    }
+
+    pub fn pause_all_downloads(&self) {
+        let _ = self.downloads.pause_all();
+    }
+
+    pub fn resume_all_downloads(&self) {
+        let _ = self.downloads.resume_all();
+    }
+
+    pub fn cancel_all_downloads(&self) {
+        let _ = self.downloads.cancel_all();
+    }
+
+    pub fn suspend_downloads(&self) {
+        let _ = self.downloads.pause_for_suspend();
+    }
+
+    pub fn resume_downloads(&self, network_ready: bool) {
+        let _ = self.downloads.resume_owned(network_ready);
+    }
+
+    pub fn shutdown_downloads(&self) {
+        self.downloads.shutdown();
+    }
+
+    pub fn download_worker(&self) -> &DownloadWorker {
+        &self.downloads
     }
 }

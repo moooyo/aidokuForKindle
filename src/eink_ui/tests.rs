@@ -1380,3 +1380,258 @@ fn double_spread_applies_spatial_dithering_after_compose_pair() {
         );
     }
 }
+
+#[test]
+fn source_worker_drives_production_download_worker_with_live_callbacks_and_removal() {
+    use crate::sources::SourceManager;
+    use crate::sources::local_test_server::LocalTestComicServer;
+
+    let server = LocalTestComicServer::start(Some("stage3b-dl-key")).expect("start local server");
+    let src_cfg = server.source_config();
+
+    let dir = TempDir::new().expect("tempdir");
+    let backend = HeadlessBackend::new_for_profile(DeviceProfile::Scribe, Rotation::Deg0, false);
+    let geom = backend.geometry();
+    let (fonts, font_info) = load_shared_fonts(dir.path());
+    let mut cfg = EinkAppConfig::new(dir.path().to_path_buf(), DeviceProfile::Scribe);
+    cfg.demo = false;
+    cfg.offline = false;
+    cfg.initial_screen = Screen::Library;
+
+    let mut app = AidokuEinkApp::open(cfg, geom).expect("open app");
+    app.set_font_info(font_info);
+    app.store.save_source(&src_cfg).expect("save source config");
+    app.sources = app.store.sources().expect("load sources");
+
+    // Seed one book + its chapters from the local Komga-compatible test server.
+    let mgr = SourceManager::new(&app.data_dir, std::slice::from_ref(&src_cfg))
+        .expect("create SourceManager");
+    let listing = mgr
+        .browse_page(&src_cfg.id, 1, "popular")
+        .expect("browse local test server");
+    let book = listing.books[0].clone();
+    let chapters = mgr.chapters(&book).expect("fetch chapters");
+    assert!(!chapters.is_empty());
+    let ch0 = chapters[0].clone();
+
+    app.store.upsert_book(&book).expect("upsert book");
+    app.store
+        .save_chapters(&book.id, &chapters)
+        .expect("save chapters");
+
+    let theme = ThemeMetrics::for_profile(DeviceProfile::Scribe, false);
+    let rt = EinkRuntime::new(app, backend, theme).with_fonts(fonts);
+    let mut core = EventLoopCore::new(rt).expect("create EventLoopCore");
+    let proxy = core.proxy();
+    core.runtime_mut().app_mut().attach_worker_proxy(proxy);
+
+    // Open book detail and enqueue chapter 0 through the production DownloadWorker path.
+    let _ = core
+        .dispatch_action(Action::OpenBookDetail(book.id.clone()))
+        .expect("open detail");
+    core.runtime()
+        .app()
+        .source_worker
+        .as_ref()
+        .expect("SourceWorker attached")
+        .start_chapter_downloads(book.clone(), vec![ch0.clone()]);
+
+    // Pump proxy actions until DownloadWorker completes chapter 0 and pushes callbacks.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_completed_job = false;
+    while Instant::now() < deadline {
+        let _ = core.drain_proxy_actions().expect("drain proxy actions");
+        if core
+            .runtime()
+            .app()
+            .downloads
+            .iter()
+            .any(|j| j.chapter_id == ch0.id && j.state == "completed" && j.completed == j.total && j.total > 0)
+        {
+            saw_completed_job = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        saw_completed_job,
+        "DownloadWorker must complete chapter and push Action::DownloadJobUpdated via AppProxy; downloads={:?}",
+        core.runtime().app().downloads
+    );
+
+    // Verify durable Store & filesystem artifacts produced by DownloadWorker.
+    let persisted_ch = core
+        .runtime()
+        .app()
+        .store
+        .chapter(&ch0.id)
+        .expect("load chapter")
+        .expect("chapter exists");
+    assert!(persisted_ch.downloaded, "completed chapter must be marked downloaded");
+    let persisted_pages = core
+        .runtime()
+        .app()
+        .store
+        .pages(&ch0.id)
+        .expect("load pages");
+    assert_eq!(persisted_pages.len(), 3, "chapter 0 has 3 fixture pages");
+    for page in &persisted_pages {
+        let path = page.local_path.as_ref().expect("page has local_path");
+        assert!(path.is_file(), "downloaded page file must exist: {}", path.display());
+    }
+    assert!(
+        core.runtime()
+            .app()
+            .detail_chapters
+            .iter()
+            .any(|c| c.id == ch0.id && c.downloaded),
+        "detail_chapters must reflect completed download"
+    );
+
+    // Delete completed download via Action::DeleteDownload -> DownloadWorker::remove_or_cancel.
+    let _ = core
+        .dispatch_action(Action::DeleteDownload(ch0.id.clone()))
+        .expect("delete completed download");
+    let remove_deadline = Instant::now() + Duration::from_secs(10);
+    let mut removed = false;
+    while Instant::now() < remove_deadline {
+        let _ = core.drain_proxy_actions().expect("drain removal actions");
+        if !core
+            .runtime()
+            .app()
+            .downloads
+            .iter()
+            .any(|j| j.chapter_id == ch0.id)
+        {
+            removed = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(
+        removed,
+        "DeleteDownload must remove completed job via DownloadWorker::remove_or_cancel"
+    );
+    let after_remove_ch = core
+        .runtime()
+        .app()
+        .store
+        .chapter(&ch0.id)
+        .expect("load chapter after remove")
+        .expect("chapter still exists");
+    assert!(
+        !after_remove_ch.downloaded,
+        "removing completed download must reset chapter.downloaded"
+    );
+
+    // Exercise sleep suspend/resume and clean shutdown on the production worker.
+    let worker = core
+        .runtime()
+        .app()
+        .source_worker
+        .as_ref()
+        .expect("worker present");
+    worker.suspend_downloads();
+    let suspend_deadline = Instant::now() + Duration::from_secs(5);
+    while !worker.download_worker().suspend_ready() && Instant::now() < suspend_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        worker.download_worker().suspend_ready(),
+        "DownloadWorker must reach suspend_ready barrier"
+    );
+    worker.resume_downloads(true);
+    worker.shutdown_downloads();
+    assert!(
+        worker.download_worker().wait_stopped(Duration::from_secs(5)),
+        "DownloadWorker must stop cleanly on shutdown"
+    );
+}
+
+#[test]
+fn live_proxy_cold_turn_avoids_2s_stall_and_offloads_cover_decode() {
+    let (_dir, rt) =
+        create_demo_runtime(DeviceProfile::Scribe, Rotation::Deg0, false, Screen::Library);
+    let mut core = EventLoopCore::new(rt).expect("create EventLoopCore");
+    let proxy = core.proxy();
+    core.runtime_mut().app_mut().attach_worker_proxy(proxy);
+
+    // 1. WarmVisibleCovers with an attached SourceWorker offloads cover PNG decoding
+    //    off the UI thread and finishes asynchronously via Action::CoverDecoded.
+    let _ = core
+        .dispatch_action(Action::WarmVisibleCovers)
+        .expect("dispatch WarmVisibleCovers");
+    assert!(
+        !core.runtime().app().in_flight_covers.is_empty(),
+        "missing covers must be offloaded to SourceWorker instead of decoded synchronously"
+    );
+
+    let cover_deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < cover_deadline {
+        let _ = core.drain_proxy_actions().expect("drain cover actions");
+        if core.runtime().app().in_flight_covers.is_empty()
+            && core.runtime().app().images.cover_cache_len() > 0
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        core.runtime().app().images.cover_cache_len() > 0,
+        "async CoverDecoded must populate cover cache"
+    );
+    assert!(
+        core.runtime().app().in_flight_covers.is_empty(),
+        "all in-flight cover decode requests must complete"
+    );
+
+    // 2. Open reader and perform a cold page turn with a live EventLoopCore proxy attached:
+    //    UI-thread dispatch must never block for 2 seconds, and polling timers completes decode.
+    let book_id = core.runtime().app().library_books[0].id.clone();
+    let _ = core
+        .dispatch_action(Action::OpenReader {
+            book_id,
+            chapter_id: None,
+            page: Some(0),
+        })
+        .expect("open reader");
+
+    core.runtime_mut().app_mut().reset_reader_caches();
+    let turn_start = Instant::now();
+    let _ = core
+        .dispatch_action(Action::ReaderNextPage { swipe: None })
+        .expect("cold next page");
+    let turn_elapsed = turn_start.elapsed();
+    assert!(
+        turn_elapsed < Duration::from_millis(500),
+        "cold page turn with live proxy must never stall for 2s (took {turn_elapsed:?})"
+    );
+
+    // Drive scheduled poll timers (if decode didn't finish within the 25ms grace window)
+    // until the decoded page is ready.
+    let page_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < page_deadline {
+        let ready = core.runtime().app().reader.as_ref().is_some_and(|s| {
+            s.page_idx == 1
+                && s.current_prepared
+                    .as_ref()
+                    .is_some_and(|p| p.page_index == 1)
+        });
+        if ready {
+            break;
+        }
+        let _ = core
+            .poll_timers(Instant::now() + Duration::from_secs(1))
+            .expect("poll cold page timers");
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let session = core.runtime().app().reader.as_ref().expect("reader active");
+    assert_eq!(session.page_idx, 1);
+    assert_eq!(
+        session.current_prepared.as_ref().map(|p| p.page_index),
+        Some(1),
+        "cold page turn must finish rendering page 1 asynchronously via poll timer"
+    );
+    assert!(session.current_image.is_some());
+}
+

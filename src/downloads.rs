@@ -93,7 +93,6 @@ impl Default for DownloadOptions {
 #[derive(Clone, Copy)]
 enum DatabaseStartup {
     Initialize,
-    #[cfg_attr(not(test), allow(dead_code))]
     Existing,
 }
 
@@ -188,13 +187,43 @@ impl Drop for ActivityGuard {
     }
 }
 
+type EventCallback = Arc<dyn Fn(DownloadEvent) + Send + Sync>;
+
+#[derive(Clone)]
+struct EventSink {
+    sender: Sender<DownloadEvent>,
+    callback: Arc<Mutex<Option<EventCallback>>>,
+}
+
+impl EventSink {
+    fn new(sender: Sender<DownloadEvent>) -> Self {
+        Self {
+            sender,
+            callback: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn send(&self, event: DownloadEvent) {
+        let cb = self
+            .callback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(cb) = cb {
+            cb(event);
+        } else {
+            let _ = self.sender.send(event);
+        }
+    }
+}
+
 struct DeferredSpawn {
     data_dir: PathBuf,
     database_path: PathBuf,
     options: DownloadOptions,
     database_startup: DatabaseStartup,
     receiver: Receiver<Command>,
-    events_sender: Sender<DownloadEvent>,
+    events_sender: EventSink,
 }
 
 /// The controller is the only owner of the queue's SQLite connection. At most
@@ -202,6 +231,7 @@ struct DeferredSpawn {
 pub struct DownloadWorker {
     commands: Sender<Command>,
     pub events: Receiver<DownloadEvent>,
+    event_callback: Arc<Mutex<Option<EventCallback>>>,
     controls: Controls,
     stopping: Arc<AtomicBool>,
     stopped: Arc<(Mutex<bool>, Condvar)>,
@@ -282,11 +312,10 @@ impl DownloadWorker {
         )
     }
 
-    /// Start the suspended download worker without blocking the caller on its
+    /// Start the download worker without blocking the caller on its
     /// secondary SQLite connection open. Queued commands and suspend barriers
     /// execute once `worker_loop` enters; startup failures still surface via
     /// `terminal_error` and `DownloadEvent::Error`.
-    #[cfg(test)]
     pub(crate) fn start_initialized_deferred(
         data_dir: PathBuf,
         database_path: PathBuf,
@@ -316,7 +345,9 @@ impl DownloadWorker {
             "Download page concurrency must be one or two"
         );
         let (commands, receiver) = mpsc::channel();
-        let (events_sender, events) = mpsc::channel();
+        let (raw_events_sender, events) = mpsc::channel();
+        let events_sender = EventSink::new(raw_events_sender);
+        let event_callback = events_sender.callback.clone();
         let controls = Arc::new(Mutex::new(HashMap::new()));
         let stopping = Arc::new(AtomicBool::new(false));
         let stopped = Arc::new((Mutex::new(false), Condvar::new()));
@@ -329,6 +360,7 @@ impl DownloadWorker {
             return Ok(Self {
                 commands,
                 events,
+                event_callback,
                 controls,
                 stopping,
                 stopped,
@@ -367,6 +399,7 @@ impl DownloadWorker {
         Ok(Self {
             commands,
             events,
+            event_callback,
             controls,
             stopping,
             stopped,
@@ -377,8 +410,20 @@ impl DownloadWorker {
         })
     }
 
+    /// Install a push callback invoked whenever the worker emits a [`DownloadEvent`].
+    /// When set, events are pushed directly to the callback instead of buffering
+    /// in the `events` receiver channel.
+    pub fn set_event_callback<F>(&self, callback: F)
+    where
+        F: Fn(DownloadEvent) + Send + Sync + 'static,
+    {
+        *self
+            .event_callback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(callback));
+    }
+
     /// Start the deferred download worker thread after Frame #1 has submitted.
-    #[cfg(test)]
     pub(crate) fn activate_deferred(&self) {
         if self.stopping.load(Ordering::Acquire) {
             return;
@@ -872,7 +917,7 @@ struct Controller<'a> {
     store: &'a Store,
     cache: &'a CacheManager,
     commands: &'a Receiver<Command>,
-    events: &'a Sender<DownloadEvent>,
+    events: &'a EventSink,
     controls: &'a Controls,
     stopping: &'a AtomicBool,
     suspend: &'a Arc<SuspendState>,
@@ -1026,7 +1071,7 @@ fn worker_loop(
     store: &Store,
     cache: &CacheManager,
     commands: &Receiver<Command>,
-    events: &Sender<DownloadEvent>,
+    events: &EventSink,
     controls: &Controls,
     stopping: &AtomicBool,
     suspend: &Arc<SuspendState>,
@@ -3285,7 +3330,9 @@ mod tests {
         options: DownloadOptions,
     ) -> (DownloadWorker, Receiver<SqliteBusyObservation>) {
         let (commands, receiver) = mpsc::channel();
-        let (events_sender, events) = mpsc::channel();
+        let (raw_events_sender, events) = mpsc::channel();
+        let events_sender = EventSink::new(raw_events_sender);
+        let event_callback = events_sender.callback.clone();
         let (startup_sender, startup) = mpsc::channel::<Result<()>>();
         let (observed_sender, observed) = mpsc::channel();
         let controls = Arc::new(Mutex::new(HashMap::new()));
@@ -3362,6 +3409,7 @@ mod tests {
             DownloadWorker {
                 commands,
                 events,
+                event_callback,
                 controls,
                 stopping,
                 stopped,
