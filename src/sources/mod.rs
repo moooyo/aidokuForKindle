@@ -247,13 +247,25 @@ impl SourceManager {
             .map(|page| page.books)
     }
 
+    fn metadata_client(&self, config: &SourceConfig) -> &Client {
+        if config.kind.eq_ignore_ascii_case("mangadex")
+            && config.token.is_empty()
+            && config.username.is_empty()
+            && config.password.is_empty()
+        {
+            &self.public_client
+        } else {
+            &self.client
+        }
+    }
+
     pub fn search_page(&self, source_id: &str, query: &str, page: u32) -> Result<SourcePage> {
         self.with_network_session(|| {
             let config = self.configuration(source_id)?;
             if config.kind.eq_ignore_ascii_case("wasm") {
                 self.with_wasm(config, |source| source.search_page(query, page))
             } else {
-                network::search_page(&self.client, config, query, page)
+                network::search_page(self.metadata_client(config), config, query, page)
             }
         })
     }
@@ -269,7 +281,7 @@ impl SourceManager {
             if config.kind.eq_ignore_ascii_case("wasm") {
                 self.with_wasm(config, |source| source.browse_page(page, sort))
             } else {
-                network::browse_page(&self.client, config, page, sort)
+                network::browse_page(self.metadata_client(config), config, page, sort)
             }
         })
     }
@@ -283,7 +295,7 @@ impl SourceManager {
             if config.kind.eq_ignore_ascii_case("wasm") {
                 self.with_wasm(config, |source| source.details(book))
             } else {
-                network::details(&self.client, config, book)
+                network::details(self.metadata_client(config), config, book)
             }
         })
     }
@@ -294,7 +306,7 @@ impl SourceManager {
             if config.kind.eq_ignore_ascii_case("wasm") {
                 self.with_wasm(config, |source| source.chapters(book))
             } else {
-                network::chapters(&self.client, config, book)
+                network::chapters(self.metadata_client(config), config, book)
             }
         })
     }
@@ -309,7 +321,7 @@ impl SourceManager {
             if config.kind.eq_ignore_ascii_case("wasm") {
                 self.with_wasm(config, |source| source.pages(book, chapter))
             } else {
-                network::pages(&self.client, config, book, chapter)
+                network::pages(self.metadata_client(config), config, book, chapter)
             }
         })
     }
