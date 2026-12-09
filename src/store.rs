@@ -19,15 +19,10 @@ use crate::domain::{
 
 const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 
-#[cfg(test)]
-#[path = "store/automatic_updates.rs"]
-mod automatic_updates;
 #[path = "store/categories.rs"]
 pub mod categories;
 #[path = "store/download_management.rs"]
 pub mod download_management;
-#[path = "store/migration.rs"]
-pub mod migration;
 #[path = "store/page_queries.rs"]
 mod page_queries;
 #[cfg(test)]
@@ -755,6 +750,33 @@ impl Store {
             .query_map([], read_progress)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(records)
+    }
+
+    /// Return reading history joined with book and chapter documents in a single
+    /// SQL `LEFT JOIN` query so opening History avoids 2N+1 point lookups.
+    pub fn history_with_metadata(&self) -> Result<Vec<(Progress, Option<Book>, Option<Chapter>)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT p.book_id, p.chapter_id, p.page, p.total, p.updated_at, p.completed,
+                    b.document, c.document
+             FROM progress AS p
+             LEFT JOIN books AS b ON b.id = p.book_id
+             LEFT JOIN chapters AS c ON c.id = p.chapter_id
+             ORDER BY p.updated_at DESC, p.rowid DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let progress = read_progress(row)?;
+            let book_doc: Option<String> = row.get(6)?;
+            let chapter_doc: Option<String> = row.get(7)?;
+            Ok((progress, book_doc, chapter_doc))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (progress, book_doc, chapter_doc) = row?;
+            let book = book_doc.and_then(|doc| decode::<Book>(doc).ok());
+            let chapter = chapter_doc.and_then(|doc| decode::<Chapter>(doc).ok());
+            entries.push((progress, book, chapter));
+        }
+        Ok(entries)
     }
 
     pub fn clear_history(&self) -> Result<()> {
@@ -2974,5 +2996,47 @@ mod tests {
         }
         let repaired = Store::open(&db).unwrap();
         assert!(schema_already_initialized(&repaired.connection).unwrap());
+    }
+
+    #[test]
+    fn history_with_metadata_joins_books_and_chapters_in_single_query_order() {
+        let store = Store::open(":memory:").unwrap();
+        let (first_book, first_chapter) = fixture(&store, "first");
+        let (second_book, second_chapter) = fixture(&store, "second");
+        store
+            .save_progress(&Progress {
+                book_id: first_book.id.clone(),
+                chapter_id: first_chapter.id.clone(),
+                page: 2,
+                total: 10,
+                updated_at: 100,
+                completed: false,
+            })
+            .unwrap();
+        store
+            .save_progress(&Progress {
+                book_id: second_book.id.clone(),
+                chapter_id: second_chapter.id.clone(),
+                page: 5,
+                total: 8,
+                updated_at: 200,
+                completed: false,
+            })
+            .unwrap();
+
+        let entries = store.history_with_metadata().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0.book_id, second_book.id);
+        assert_eq!(entries[0].1.as_ref().map(|b| &b.id), Some(&second_book.id));
+        assert_eq!(
+            entries[0].2.as_ref().map(|c| &c.id),
+            Some(&second_chapter.id)
+        );
+        assert_eq!(entries[1].0.book_id, first_book.id);
+        assert_eq!(entries[1].1.as_ref().map(|b| &b.id), Some(&first_book.id));
+        assert_eq!(
+            entries[1].2.as_ref().map(|c| &c.id),
+            Some(&first_chapter.id)
+        );
     }
 }

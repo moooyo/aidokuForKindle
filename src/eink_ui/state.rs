@@ -949,15 +949,7 @@ impl AidokuEinkApp {
     }
 
     pub fn reload_history(&mut self) {
-        let raw = self.store.history().unwrap_or_default();
-        self.history_entries = raw
-            .into_iter()
-            .map(|p| {
-                let book = self.store.book(&p.book_id).ok().flatten();
-                let chapter = self.store.chapter(&p.chapter_id).ok().flatten();
-                (p, book, chapter)
-            })
-            .collect();
+        self.history_entries = self.store.history_with_metadata().unwrap_or_default();
     }
 
     pub fn reload_downloads(&mut self) {
@@ -1399,9 +1391,9 @@ impl AidokuEinkApp {
                     let next_prepared = (session.page_idx + 1 < total_pages)
                         .then(|| session.prefetch.get_cached(session.page_idx + 1))
                         .flatten();
-                    let mut tiles: Vec<(&[u8], u32, u32)> = Vec::with_capacity(2);
+                    let mut tiles: Vec<(Arc<[u8]>, u32, u32)> = Vec::with_capacity(2);
                     tiles.push((
-                        canonical.as_ref(),
+                        Arc::clone(canonical),
                         prepared.display_width,
                         prepared.display_height,
                     ));
@@ -1409,7 +1401,7 @@ impl AidokuEinkApp {
                         && let Some(ref next_gray) = next_p.canonical_gray
                     {
                         tiles.push((
-                            next_gray.as_ref(),
+                            Arc::clone(next_gray),
                             next_p.display_width,
                             next_p.display_height,
                         ));
@@ -1457,6 +1449,7 @@ impl AidokuEinkApp {
                         left_p.as_deref(),
                         right_p.as_deref(),
                         fb_spec,
+                        dither,
                         dark_mode,
                         gen_id,
                     ) {

@@ -640,8 +640,14 @@ fn run_kindle_interactive(
             Ok(true)
         });
 
-    if let Some(fl_backend) = SysfsFrontlightBackend::discover() {
-        let caps = fl_backend.capabilities();
+    if hw.profile.has_frontlight()
+        && let Some(fl_backend) = SysfsFrontlightBackend::discover()
+    {
+        let sys_caps = fl_backend.capabilities();
+        let caps = kindle_hw::frontlight::LightCapabilities {
+            brightness: hw.profile.has_frontlight() && sys_caps.brightness,
+            warmth: hw.profile.has_warmth() && sys_caps.warmth,
+        };
         if let Ok(fl_ctrl) = FrontlightControl::with_worker(caps, Arc::new(fl_backend)) {
             core = core.with_frontlight(fl_ctrl);
         }

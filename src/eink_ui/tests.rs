@@ -848,10 +848,10 @@ fn unified_kindle_reader_kit_comic_view_extensions_and_compositors_work_on_ksc_a
         // 4. Verify `VerticalStripCompositor` multi-image seam stitching and
         // `DoubleSpreadComposer::split_wide_spread` helper on this device's geometry.
         let fb_spec = rt.app().fb_spec;
-        let strip0 = vec![50u8; 100 * 200];
-        let strip1 = vec![190u8; 100 * 200];
+        let strip0: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![50u8; 100 * 200]);
+        let strip1: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![190u8; 100 * 200]);
         let stitched = render_vertical_strip_to_fb(
-            &[(&strip0, 100, 200), (&strip1, 100, 200)],
+            &[(strip0, 100, 200), (strip1, 100, 200)],
             100,
             fb_spec,
             SpatialDither::BlueNoise,
@@ -1114,4 +1114,269 @@ fn aidoku_reader_hits_direct_scanout_on_rotated_scribe_framebuffer() {
         before_surface,
         "rotated Scribe direct scanout must not invoke shadow surface rasterization"
     );
+}
+
+#[test]
+fn dark_mode_xor_folding_matches_explicit_pixel_inversion_across_rotations_and_polarities() {
+    use std::sync::Arc;
+
+    use kindle_comic_kit::PreparedComicPage;
+    use kindle_eink_ui::{GrayImageRef, SurfaceClass};
+    use kindle_hw::epdc::FrameRenderSpec;
+    use kindle_imaging::preencode_native_gray;
+
+    use super::imaging_bridge::{render_double_spread_to_fb, render_vertical_strip_to_fb};
+
+    let make_prepared = |page_index: usize, w: u32, h: u32, bias: u8| -> PreparedComicPage {
+        let mut gray = vec![0u8; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                gray[(y * w + x) as usize] =
+                    bias.wrapping_add(((x * 7 + y * 13) % 200) as u8);
+            }
+        }
+        let image = GrayImageRef::from_vec(vec![0xFF; 4], 2, 2, 1, SurfaceClass::PhotoRaw);
+        PreparedComicPage {
+            page_index,
+            source_width: w,
+            source_height: h,
+            crop_box: (0, 0, w, h),
+            display_width: w,
+            display_height: h,
+            image,
+            canonical_gray: Some(Arc::from(gray)),
+        }
+    };
+
+    let left = make_prepared(0, 40, 60, 20);
+    let right = make_prepared(1, 40, 60, 75);
+    let strip0: Arc<[u8]> = Arc::from(
+        (0..(40 * 80))
+            .map(|i| ((i * 11 + 17) % 256) as u8)
+            .collect::<Vec<u8>>(),
+    );
+    let strip1: Arc<[u8]> = Arc::from(
+        (0..(40 * 80))
+            .map(|i| ((i * 19 + 93) % 256) as u8)
+            .collect::<Vec<u8>>(),
+    );
+
+    for invert in [false, true] {
+        for rotation in [0u32, 90, 180, 270] {
+            let fb_spec = FrameRenderSpec {
+                width: 96,
+                height: 64,
+                rotation,
+                invert,
+                black_and_white: false,
+            };
+
+            // 1. Vertical strip: XOR-folded dark mode must match explicit `255 - p` inversion
+            // while preserving hardware `fb_spec` on `preencoded_spec`.
+            let strip_light = render_vertical_strip_to_fb(
+                &[(Arc::clone(&strip0), 40, 80), (Arc::clone(&strip1), 40, 80)],
+                20,
+                fb_spec,
+                SpatialDither::Bayer8,
+                false,
+                0,
+                0.0,
+                10,
+            )
+            .expect("light vertical strip");
+            let strip_dark = render_vertical_strip_to_fb(
+                &[(Arc::clone(&strip0), 40, 80), (Arc::clone(&strip1), 40, 80)],
+                20,
+                fb_spec,
+                SpatialDither::Bayer8,
+                true,
+                0,
+                0.0,
+                11,
+            )
+            .expect("dark vertical strip");
+            assert_eq!(strip_dark.preencoded_spec, Some(fb_spec));
+            let expected_strip_dark: Vec<u8> = strip_light
+                .pixels
+                .iter()
+                .map(|&p| 255u8.saturating_sub(p))
+                .collect();
+            assert_eq!(
+                strip_dark.pixels.as_ref(),
+                expected_strip_dark.as_slice(),
+                "vertical strip dark mode XOR folding must match pixel inversion (invert={invert}, rot={rotation})"
+            );
+
+            // 2. Double spread (both pair and single-sided fallback): XOR-folded dark mode
+            // must match explicit pixel inversion while preserving `fb_spec`.
+            let spread_light = render_double_spread_to_fb(
+                Some(&left),
+                Some(&right),
+                fb_spec,
+                SpatialDither::Bayer8,
+                false,
+                20,
+            )
+            .expect("light double spread");
+            let spread_dark = render_double_spread_to_fb(
+                Some(&left),
+                Some(&right),
+                fb_spec,
+                SpatialDither::Bayer8,
+                true,
+                21,
+            )
+            .expect("dark double spread");
+            assert_eq!(spread_dark.preencoded_spec, Some(fb_spec));
+            let expected_spread_dark: Vec<u8> = spread_light
+                .pixels
+                .iter()
+                .map(|&p| 255u8.saturating_sub(p))
+                .collect();
+            assert_eq!(
+                spread_dark.pixels.as_ref(),
+                expected_spread_dark.as_slice(),
+                "double spread dark mode XOR folding must match pixel inversion (invert={invert}, rot={rotation})"
+            );
+
+            // Also verify direct preencode identity against manually inverted buffer.
+            let single_light = render_double_spread_to_fb(
+                Some(&left),
+                None,
+                fb_spec,
+                SpatialDither::Off,
+                false,
+                30,
+            )
+            .expect("light single spread");
+            let single_dark = render_double_spread_to_fb(
+                Some(&left),
+                None,
+                fb_spec,
+                SpatialDither::Off,
+                true,
+                31,
+            )
+            .expect("dark single spread");
+            assert_eq!(single_dark.preencoded_spec, Some(fb_spec));
+            let expected_single_dark: Vec<u8> = single_light
+                .pixels
+                .iter()
+                .map(|&p| 255u8.saturating_sub(p))
+                .collect();
+            assert_eq!(
+                single_dark.pixels.as_ref(),
+                expected_single_dark.as_slice(),
+                "single-sided spread dark mode XOR folding must match pixel inversion (invert={invert}, rot={rotation})"
+            );
+
+            // Cross-check preencode_native_gray XOR identity directly.
+            let sample: Vec<u8> = (0..(96 * 64)).map(|i| (i % 256) as u8).collect();
+            let sample_inv: Vec<u8> = sample.iter().map(|&p| 255u8.saturating_sub(p)).collect();
+            let (cw, ch) = match rotation {
+                0 | 180 => (fb_spec.width, fb_spec.height),
+                _ => (fb_spec.height, fb_spec.width),
+            };
+            let via_xor = preencode_native_gray(
+                &sample,
+                cw,
+                ch,
+                rotation as u16,
+                invert ^ true,
+                fb_spec.width as usize,
+            );
+            let via_cpu_invert = preencode_native_gray(
+                &sample_inv,
+                cw,
+                ch,
+                rotation as u16,
+                invert,
+                fb_spec.width as usize,
+            );
+            assert_eq!(via_xor, via_cpu_invert);
+        }
+    }
+}
+
+#[test]
+fn double_spread_applies_spatial_dithering_after_compose_pair() {
+    use std::sync::Arc;
+
+    use kindle_comic_kit::PreparedComicPage;
+    use kindle_eink_ui::{GrayImageRef, SurfaceClass};
+    use kindle_hw::epdc::FrameRenderSpec;
+
+    use super::imaging_bridge::render_double_spread_to_fb;
+
+    // Mid-tone 128 sits midway between E-ink 4-bit gray levels 0x77 (119) and 0x88 (136).
+    let make_midtone_page = |page_index: usize| -> PreparedComicPage {
+        let w = 64u32;
+        let h = 96u32;
+        let gray = vec![128u8; (w * h) as usize];
+        let image = GrayImageRef::from_vec(vec![0xFF; 4], 2, 2, 1, SurfaceClass::PhotoRaw);
+        PreparedComicPage {
+            page_index,
+            source_width: w,
+            source_height: h,
+            crop_box: (0, 0, w, h),
+            display_width: w,
+            display_height: h,
+            image,
+            canonical_gray: Some(Arc::from(gray)),
+        }
+    };
+
+    let left = make_midtone_page(0);
+    let right = make_midtone_page(1);
+    let fb_spec = FrameRenderSpec {
+        width: 144,
+        height: 96,
+        rotation: 0,
+        invert: false,
+        black_and_white: false,
+    };
+
+    let off = render_double_spread_to_fb(
+        Some(&left),
+        Some(&right),
+        fb_spec,
+        SpatialDither::Off,
+        false,
+        100,
+    )
+    .expect("double spread dither off");
+    let bayer = render_double_spread_to_fb(
+        Some(&left),
+        Some(&right),
+        fb_spec,
+        SpatialDither::Bayer8,
+        false,
+        101,
+    )
+    .expect("double spread bayer8");
+    let blue = render_double_spread_to_fb(
+        Some(&left),
+        Some(&right),
+        fb_spec,
+        SpatialDither::BlueNoise,
+        false,
+        102,
+    )
+    .expect("double spread blue noise");
+
+    for (name, img) in [("Bayer8", &bayer), ("BlueNoise", &blue)] {
+        assert!(
+            img.pixels.iter().all(|&p| p % 0x11 == 0),
+            "{name} double spread must quantize all pixels to 16-level E-ink gray"
+        );
+        assert!(
+            img.pixels.contains(&0x77) && img.pixels.contains(&0x88),
+            "{name} double spread must spatially dither mid-tone 128 across 0x77 and 0x88"
+        );
+        assert_ne!(
+            img.pixels.as_ref(),
+            off.pixels.as_ref(),
+            "{name} double spread must differ from SpatialDither::Off"
+        );
+    }
 }

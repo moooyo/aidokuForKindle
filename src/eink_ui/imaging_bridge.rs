@@ -389,20 +389,14 @@ pub fn pack_prepared_page_to_fb(
     };
 
     if let Some(ref canonical) = prepared.canonical_gray {
-        let mut pixels = canonical.to_vec();
-        if dark_mode {
-            for p in &mut pixels {
-                *p = 255u8.saturating_sub(*p);
-            }
-        }
         return pack_upright_buffer_to_fb(
-            &pixels,
+            canonical,
             prepared.display_width,
             prepared.display_height,
             canvas_w,
             canvas_h,
             fb_spec,
-            if dark_mode { 0x00 } else { 0xFF },
+            dark_mode,
             generation,
         );
     }
@@ -498,11 +492,6 @@ pub fn render_panel_box_to_fb(
         plan.dst_height as usize,
         dither,
     );
-    if dark_mode {
-        for p in &mut resized {
-            *p = 255u8.saturating_sub(*p);
-        }
-    }
     Some(pack_upright_buffer_to_fb(
         &resized,
         plan.dst_width,
@@ -510,7 +499,7 @@ pub fn render_panel_box_to_fb(
         canvas_w,
         canvas_h,
         fb_spec,
-        if dark_mode { 0x00 } else { 0xFF },
+        dark_mode,
         generation,
     ))
 }
@@ -557,11 +546,6 @@ pub fn pack_prepared_page_with_adjustments(
             prepared.display_height as usize,
             dither,
         );
-        if dark_mode {
-            for p in &mut pixels {
-                *p = 255u8.saturating_sub(*p);
-            }
-        }
         return pack_upright_buffer_to_fb(
             &pixels,
             prepared.display_width,
@@ -569,7 +553,7 @@ pub fn pack_prepared_page_with_adjustments(
             canvas_w,
             canvas_h,
             fb_spec,
-            if dark_mode { 0x00 } else { 0xFF },
+            dark_mode,
             generation,
         );
     }
@@ -581,7 +565,7 @@ pub fn pack_prepared_page_with_adjustments(
 /// viewport width and slicing seamlessly across adjacent strip boundaries.
 #[allow(clippy::too_many_arguments)]
 pub fn render_vertical_strip_to_fb(
-    strip_pages: &[(&[u8], u32, u32)],
+    strip_pages: &[(Arc<[u8]>, u32, u32)],
     offset_y: u32,
     fb_spec: FrameRenderSpec,
     dither: SpatialDither,
@@ -599,9 +583,9 @@ pub fn render_vertical_strip_to_fb(
         return None;
     }
     let mut compositor = VerticalStripCompositor::new(canvas_w).with_background(0xFF);
-    for &(pixels, w, h) in strip_pages {
-        if w > 0 && h > 0 && pixels.len() >= (w as usize) * (h as usize) {
-            let _ = compositor.push_image(pixels.to_vec(), w, h);
+    for (pixels, w, h) in strip_pages {
+        if *w > 0 && *h > 0 && pixels.len() >= (*w as usize) * (*h as usize) {
+            let _ = compositor.push_image(Arc::clone(pixels), *w, *h);
         }
     }
     if compositor.tile_count() == 0 {
@@ -617,11 +601,6 @@ pub fn render_vertical_strip_to_fb(
         apply_unsharp_mask_gray8(&mut frame, canvas_w as usize, canvas_h as usize, sharpen);
     }
     let _ = apply_spatial_dither(&mut frame, canvas_w as usize, canvas_h as usize, dither);
-    if dark_mode {
-        for p in &mut frame {
-            *p = 255u8.saturating_sub(*p);
-        }
-    }
     Some(pack_upright_buffer_to_fb(
         &frame,
         canvas_w,
@@ -629,7 +608,7 @@ pub fn render_vertical_strip_to_fb(
         canvas_w,
         canvas_h,
         fb_spec,
-        if dark_mode { 0x00 } else { 0xFF },
+        dark_mode,
         generation,
     ))
 }
@@ -637,7 +616,7 @@ pub fn render_vertical_strip_to_fb(
 /// Slice a single continuous vertical strip page at `offset_y` into the full viewport.
 #[allow(clippy::too_many_arguments)]
 pub fn render_vertical_slice_to_fb(
-    canonical_gray: &[u8],
+    canonical_gray: Arc<[u8]>,
     src_w: u32,
     src_h: u32,
     offset_y: u32,
@@ -665,6 +644,7 @@ pub fn render_double_spread_to_fb(
     left: Option<&PreparedComicPage>,
     right: Option<&PreparedComicPage>,
     fb_spec: FrameRenderSpec,
+    dither: SpatialDither,
     dark_mode: bool,
     generation: u64,
 ) -> Option<GrayImageRef> {
@@ -676,12 +656,11 @@ pub fn render_double_spread_to_fb(
     if canvas_w < 2 || canvas_h == 0 {
         return None;
     }
-    let paper = if dark_mode { 0x00u8 } else { 0xFFu8 };
 
     // When both pages are present with canonical gray buffers, compose directly
     // via `kindle_imaging::DoubleSpreadComposer` (LTR order here because caller
     // already resolved `left` and `right` slots according to RTL/LTR spread rules).
-    let mut canvas = if let (Some(l), Some(r)) = (left, right)
+    let (composed_w, composed_h, mut canvas) = if let (Some(l), Some(r)) = (left, right)
         && let (Some(l_gray), Some(r_gray)) = (&l.canonical_gray, &r.canonical_gray)
     {
         let composer = DoubleSpreadComposer::new(SpreadOrder::Ltr)
@@ -695,51 +674,38 @@ pub fn render_double_spread_to_fb(
                 canvas_h,
             )
             .ok()?;
-        let mut pixels = composed.pixels;
-        if dark_mode {
-            for p in &mut pixels {
-                *p = 255u8.saturating_sub(*p);
-            }
-        }
-        pixels
+        (composed.width, composed.height, composed.pixels)
     } else {
         // Single-sided spread fallback (e.g. cover or trailing lone page).
         let single = left.or(right)?;
         let src = single.canonical_gray.as_ref()?;
-        let mut pixels = src.to_vec();
-        if dark_mode {
-            for p in &mut pixels {
-                *p = 255u8.saturating_sub(*p);
-            }
-        }
         return Some(pack_upright_buffer_to_fb(
-            &pixels,
+            src,
             single.display_width,
             single.display_height,
             canvas_w,
             canvas_h,
             fb_spec,
-            paper,
+            dark_mode,
             generation,
         ));
     };
 
-    if canvas.len() != (canvas_w as usize) * (canvas_h as usize) {
-        canvas.resize((canvas_w as usize) * (canvas_h as usize), paper);
-    }
-    let preencoded = preencode_native_gray(
+    let _ = apply_spatial_dither(
+        &mut canvas,
+        composed_w as usize,
+        composed_h as usize,
+        dither,
+    );
+    Some(pack_upright_buffer_to_fb(
         &canvas,
+        composed_w,
+        composed_h,
         canvas_w,
         canvas_h,
-        fb_spec.rotation as u16,
-        fb_spec.invert,
-        fb_spec.width as usize,
-    );
-    Some(GrayImageRef::from_preencoded(
-        Arc::from(preencoded),
         fb_spec,
+        dark_mode,
         generation,
-        SurfaceClass::PhotoRaw,
     ))
 }
 
@@ -780,13 +746,7 @@ pub fn split_wide_spread_to_fb(
             half.height as usize,
             dither,
         );
-        if dark_mode {
-            for p in &mut half.pixels {
-                *p = 255u8.saturating_sub(*p);
-            }
-        }
     }
-    let paper = if dark_mode { 0x00 } else { 0xFF };
     let img0 = pack_upright_buffer_to_fb(
         &first.pixels,
         first.width,
@@ -794,7 +754,7 @@ pub fn split_wide_spread_to_fb(
         canvas_w,
         canvas_h,
         fb_spec,
-        paper,
+        dark_mode,
         generation,
     );
     let img1 = pack_upright_buffer_to_fb(
@@ -804,7 +764,7 @@ pub fn split_wide_spread_to_fb(
         canvas_w,
         canvas_h,
         fb_spec,
-        paper,
+        dark_mode,
         generation.wrapping_add(1),
     );
     Some([img0, img1])
@@ -863,7 +823,7 @@ pub fn preencode_upright_gray_image(
         canvas_w,
         canvas_h,
         fb_spec,
-        0xFF,
+        false,
         generation,
     )
 }
@@ -876,13 +836,14 @@ fn pack_upright_buffer_to_fb(
     canvas_w: u32,
     canvas_h: u32,
     fb_spec: FrameRenderSpec,
-    paper_luma: u8,
+    dark_mode: bool,
     generation: u64,
 ) -> GrayImageRef {
     let cw = canvas_w as usize;
     let ch = canvas_h as usize;
     let sw = src_w as usize;
     let sh = src_h as usize;
+    let effective_invert = fb_spec.invert ^ dark_mode;
 
     let preencoded = if sw == cw && sh == ch && src_raw.len() == cw * ch {
         preencode_native_gray(
@@ -890,11 +851,11 @@ fn pack_upright_buffer_to_fb(
             canvas_w,
             canvas_h,
             fb_spec.rotation as u16,
-            fb_spec.invert,
+            effective_invert,
             fb_spec.width as usize,
         )
     } else {
-        let mut canvas = vec![paper_luma; cw * ch];
+        let mut canvas = vec![0xFFu8; cw * ch];
         let ox = cw.saturating_sub(sw) / 2;
         let oy = ch.saturating_sub(sh) / 2;
         let copy_w = sw.min(cw);
@@ -912,13 +873,13 @@ fn pack_upright_buffer_to_fb(
             canvas_w,
             canvas_h,
             fb_spec.rotation as u16,
-            fb_spec.invert,
+            effective_invert,
             fb_spec.width as usize,
         )
     };
 
     if preencoded.is_empty() {
-        let paper = encode_native_gray(paper_luma, fb_spec.invert);
+        let paper = encode_native_gray(0xFF, effective_invert);
         let fallback = vec![paper; (fb_spec.width as usize) * (fb_spec.height as usize)];
         return GrayImageRef::from_preencoded(
             Arc::from(fallback),
