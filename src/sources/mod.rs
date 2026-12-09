@@ -35,7 +35,10 @@ pub use settings::SourceSetting;
 pub use transfer::{
     DownloadLimits, FetchPriority, NetworkControl, NetworkInterrupted, is_network_interrupted,
 };
-pub use wasm::{HomeSection, SourceFilter};
+pub use wasm::{
+    HomeSection, SourceFilter, configure_wasm_memory_budget, current_wasm_pool_limit,
+    wasm_pool_limit_for_device,
+};
 
 /// Realistic mobile browser User-Agent used by default for source metadata,
 /// WASM source requests, and image downloads.

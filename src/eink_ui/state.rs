@@ -427,6 +427,9 @@ impl AidokuEinkApp {
         fs::create_dir_all(&effective_dir)
             .with_context(|| format!("create data dir {}", effective_dir.display()))?;
 
+        crate::sources::configure_wasm_memory_budget(config.device.is_scribe());
+        crate::input::configure_pinyin_data_dir(&effective_dir);
+
         let db_path = effective_dir.join("aidoku.sqlite");
         let store = Store::open(&db_path)?;
 
@@ -680,10 +683,7 @@ impl AidokuEinkApp {
     }
 
     fn canvas_dimensions(&self) -> (u32, u32) {
-        match Rotation::from_degrees(self.fb_spec.rotation) {
-            Rotation::Deg0 | Rotation::Deg180 => (self.fb_spec.width, self.fb_spec.height),
-            Rotation::Deg90 | Rotation::Deg270 => (self.fb_spec.height, self.fb_spec.width),
-        }
+        kindle_comic_kit::render::upright_canvas_size(self.fb_spec)
     }
 
     fn build_prefetch_config(&self) -> PrefetchPipelineConfig {

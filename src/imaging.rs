@@ -8,9 +8,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use image::{GrayImage, ImageReader, Limits};
+use kindle_comic_kit::render::shared_decode_buffer_pool;
 use kindle_imaging::{
-    FitMode, FitOptions, ImageAdmissionLimits, PixelBufferPool, PngDecodeError, SourceRect,
-    TurboJpegError, apply_lut_inplace, apply_spatial_dither, build_linear_contrast_lut,
+    FitMode, FitOptions, ImageAdmissionLimits, PngDecodeError, SourceRect, TurboJpegError,
+    apply_lut_inplace, apply_spatial_dither, build_linear_contrast_lut,
     decode_png_direct_luma_with_cancel, decode_turbo_jpeg_gray_with_cancel,
     decode_webp_direct_luma_pooled, detect_content_crop_box, luma_a8_to_gray_with_cancel,
     plan_image_fit, resize_gray_triangle_q15, rgb8_to_gray_with_cancel, rgba8_to_gray_with_cancel,
@@ -30,9 +31,6 @@ pub const MAX_DECODE_BYTES: u64 = 96 * 1024 * 1024;
 const MAX_SOURCE_WIDTH: u32 = 32_768;
 const MAX_SOURCE_HEIGHT: u32 = 262_144;
 const MAX_TARGET_SIDE: u32 = 8_192;
-
-static DECODE_BUFFER_POOL: PixelBufferPool =
-    PixelBufferPool::new(4, 32 * 1024 * 1024, 256 * 1024);
 
 pub const fn page_admission_limits() -> ImageAdmissionLimits {
     ImageAdmissionLimits {
@@ -154,13 +152,15 @@ pub fn decode_gray_raw_with_cancel(
         return Err(DecodeCancelled.into());
     }
 
+    let pool = shared_decode_buffer_pool();
+
     // 1. Fast direct-luma JPEG path via vendored libjpeg-turbo (ARMv7 NEON IDCT).
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
         match decode_turbo_jpeg_gray_with_cancel(
             bytes,
             limits,
             true,
-            Some(&DECODE_BUFFER_POOL),
+            Some(pool),
             &cancelled,
         ) {
             Ok(decoded) => return Ok(decoded),
@@ -177,7 +177,7 @@ pub fn decode_gray_raw_with_cancel(
             limits.max_width as usize,
             limits.max_height as usize,
             limits.max_decoded_bytes,
-            Some(&DECODE_BUFFER_POOL),
+            Some(pool),
         )
         .map_err(|err| anyhow::anyhow!("{err}"))?
         {
@@ -190,7 +190,7 @@ pub fn decode_gray_raw_with_cancel(
         match decode_png_direct_luma_with_cancel(
             bytes,
             limits,
-            Some(&DECODE_BUFFER_POOL),
+            Some(pool),
             &cancelled,
         ) {
             Ok(decoded) => return Ok(decoded),

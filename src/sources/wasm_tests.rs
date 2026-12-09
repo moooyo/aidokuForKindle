@@ -1216,3 +1216,71 @@ fn lazy_zip_descriptors_reject_unsafe_paths_and_ambiguous_protocol_fields() {
         .is_err()
     );
 }
+
+#[test]
+fn memory_governor_bounds_wasm_pool_to_two_on_kpw6_and_four_on_scribe() {
+    assert_eq!(super::wasm_pool_limit_for_device(false), 2);
+    assert_eq!(super::wasm_pool_limit_for_device(true), 4);
+
+    assert_eq!(super::configure_wasm_memory_budget(false), 2);
+    assert_eq!(super::current_wasm_pool_limit(), 2);
+    assert_eq!(super::configure_wasm_memory_budget(true), 4);
+    assert_eq!(super::current_wasm_pool_limit(), 4);
+
+    let dir = tempfile::tempdir().unwrap();
+    let wasm_bytes = wat::parse_str(module_with(&search_result(), "", "")).unwrap();
+    let configs: Vec<SourceConfig> = (0..5)
+        .map(|idx| {
+            let id = format!("en.gov-pool-{idx}");
+            let payload = dir.path().join(format!("pkg-{idx}"));
+            fs::create_dir_all(&payload).unwrap();
+            fs::write(
+                payload.join("source.json"),
+                format!(
+                    r#"{{"info":{{"id":"{id}","name":"Pool {idx}","version":1,"languages":["en"],"url":"https://example.invalid"}}}}"#
+                ),
+            )
+            .unwrap();
+            fs::write(payload.join("main.wasm"), &wasm_bytes).unwrap();
+            SourceConfig {
+                id,
+                name: format!("Pool {idx}"),
+                kind: "wasm".into(),
+                base_url: "https://example.invalid".into(),
+                version: 1,
+                languages: vec!["en".into()],
+                enabled: true,
+                options: BTreeMap::from([("package_dir".into(), serde_json::json!(payload))]),
+                ..Default::default()
+            }
+        })
+        .collect();
+
+    let client = Client::builder().build().unwrap();
+
+    // 512 MiB Paperwhite 6: cap live pooled instances at 2.
+    let kpw6_pool = super::WasmSourcePool::for_device(false);
+    for cfg in &configs {
+        kpw6_pool
+            .with_source(dir.path(), cfg, client.clone(), None, |_| Ok(()))
+            .unwrap();
+        assert!(
+            kpw6_pool.len() <= 2,
+            "KPW6 WASM pool must never exceed 2 live instances"
+        );
+    }
+    assert_eq!(kpw6_pool.len(), 2);
+
+    // 1 GiB Scribe: cap live pooled instances at 4.
+    let scribe_pool = super::WasmSourcePool::for_device(true);
+    for cfg in &configs {
+        scribe_pool
+            .with_source(dir.path(), cfg, client.clone(), None, |_| Ok(()))
+            .unwrap();
+        assert!(
+            scribe_pool.len() <= 4,
+            "Scribe WASM pool must never exceed 4 live instances"
+        );
+    }
+    assert_eq!(scribe_pool.len(), 4);
+}

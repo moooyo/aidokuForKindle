@@ -6,12 +6,13 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::UNIX_EPOCH,
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use kindle_hw::MemoryGovernor;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -25,8 +26,41 @@ use super::{
 use crate::domain::{Book, Chapter, Page, SourceConfig, compound_id};
 
 const FUEL_PER_CALL: u64 = 80_000_000;
-const MAX_CACHED_MODULES: usize = 8;
-const MAX_POOLED_INSTANCES: usize = 8;
+const WASM_INSTANCE_MEMORY_BYTES: usize = 32 * 1024 * 1024;
+/// Conservative default pool cap (512 MiB KPW6: 2 instances) until
+/// [`configure_wasm_memory_budget`] applies the active device profile.
+const DEFAULT_WASM_POOL_LIMIT: usize = 2;
+
+static WASM_POOL_LIMIT: AtomicUsize = AtomicUsize::new(DEFAULT_WASM_POOL_LIMIT);
+
+/// Compute the device-tuned WASM module/instance pool ceiling from
+/// [`MemoryGovernor::for_device`] assuming 32 MiB per live instance:
+/// - 512 MiB Paperwhite 6 (`is_scribe = false`) -> 2 instances
+/// - 1 GiB Scribe (`is_scribe = true`) -> 4 instances
+pub fn wasm_pool_limit_for_device(is_scribe: bool) -> usize {
+    let gov = MemoryGovernor::for_device(is_scribe);
+    gov.recommended_wasm_pool_limit(WASM_INSTANCE_MEMORY_BYTES)
+}
+
+/// Configure the process-wide WASM module cache and live instance pool ceiling
+/// from [`MemoryGovernor::for_device`], immediately trimming cached modules to
+/// the new limit.
+pub fn configure_wasm_memory_budget(is_scribe: bool) -> usize {
+    let limit = wasm_pool_limit_for_device(is_scribe);
+    WASM_POOL_LIMIT.store(limit, Ordering::Release);
+    if let Some(cache) = MODULE_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        guard.trim_to(limit);
+    }
+    limit
+}
+
+/// Return the currently active WASM module/instance pool ceiling.
+#[inline]
+pub fn current_wasm_pool_limit() -> usize {
+    WASM_POOL_LIMIT.load(Ordering::Acquire).max(1)
+}
 
 /// Normalized filter definition surfaced by an Aidoku WASM source (either from
 /// `get_filters` export or static `Payload/filters.json`).
@@ -114,7 +148,7 @@ struct CompiledModuleCache {
 impl CompiledModuleCache {
     fn new() -> Self {
         Self {
-            entries: VecDeque::with_capacity(MAX_CACHED_MODULES),
+            entries: VecDeque::with_capacity(current_wasm_pool_limit()),
         }
     }
 
@@ -126,11 +160,19 @@ impl CompiledModuleCache {
         Some(cloned)
     }
 
+    fn trim_to(&mut self, limit: usize) {
+        let cap = limit.max(1);
+        while self.entries.len() > cap {
+            self.entries.pop_front();
+        }
+    }
+
     fn insert(&mut self, key: ModuleCacheKey, value: Arc<CompiledModule>) {
         if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
             self.entries.remove(pos);
         }
-        while self.entries.len() >= MAX_CACHED_MODULES {
+        let limit = current_wasm_pool_limit();
+        while self.entries.len() >= limit {
             self.entries.pop_front();
         }
         self.entries.push_back((key, value));
@@ -250,8 +292,10 @@ struct PooledEntry {
 
 /// Bounded LRU pool of live `WasmSource` instances so repeated calls to the same
 /// source reuse warm WASM linear memory without re-instantiating or re-running `start()`.
+/// Pool capacity is governed by [`MemoryGovernor::for_device`] (2 on KPW6, 4 on Scribe).
 pub(super) struct WasmSourcePool {
     entries: Mutex<VecDeque<PooledEntry>>,
+    max_instances_override: Option<usize>,
     hits: AtomicU64,
     misses: AtomicU64,
 }
@@ -265,10 +309,34 @@ impl Default for WasmSourcePool {
 impl WasmSourcePool {
     pub(super) fn new() -> Self {
         Self {
-            entries: Mutex::new(VecDeque::with_capacity(MAX_POOLED_INSTANCES)),
+            entries: Mutex::new(VecDeque::with_capacity(current_wasm_pool_limit())),
+            max_instances_override: None,
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_device(is_scribe: bool) -> Self {
+        let limit = wasm_pool_limit_for_device(is_scribe);
+        Self {
+            entries: Mutex::new(VecDeque::with_capacity(limit)),
+            max_instances_override: Some(limit),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    fn effective_limit(&self) -> usize {
+        self.max_instances_override
+            .unwrap_or_else(current_wasm_pool_limit)
+            .max(1)
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.lock().map_or(0, |guard| guard.len())
     }
 
     pub(super) fn stats(&self) -> (u64, u64) {
@@ -334,9 +402,10 @@ impl WasmSourcePool {
         // Only return healthy instances to the pool; drop poisoned/trapped instances
         // so the next invocation starts with fresh WASM memory.
         if result.is_ok() {
+            let limit = self.effective_limit();
             if let Ok(mut guard) = self.entries.lock() {
                 guard.retain(|e| e.key.source_id != config.id);
-                while guard.len() >= MAX_POOLED_INSTANCES {
+                while guard.len() >= limit {
                     guard.pop_front();
                 }
                 guard.push_back(PooledEntry {

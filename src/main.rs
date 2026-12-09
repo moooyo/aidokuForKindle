@@ -474,6 +474,9 @@ fn run(process_start: Instant) -> Result<ExitCode> {
     fs::create_dir_all(&data_dir)
         .with_context(|| format!("create data directory {}", data_dir.display()))?;
 
+    aidoku_kindle::sources::configure_wasm_memory_budget(cli.device.is_scribe());
+    aidoku_kindle::input::configure_pinyin_data_dir(&data_dir);
+
     if let Some(ref debug_src) = cli.debug_source {
         return Ok(run_debug_source(
             debug_src,
@@ -600,10 +603,8 @@ fn run_kindle_interactive(
     device_explicit: bool,
     exit_after_ms: Option<u64>,
 ) -> Result<()> {
-    use std::sync::Arc;
-
     use kindle_eink_ui::{
-        EventLoopCore, FrontlightControl, KindleRunConfig, SysfsFrontlightBackend,
+        EventLoopCore, KindleRunConfig, app_runner::discover_hardware_frontlight,
         open_hardware_with_supervisor, run_kindle_event_loop_with_stylus,
     };
 
@@ -640,17 +641,8 @@ fn run_kindle_interactive(
             Ok(true)
         });
 
-    if hw.profile.has_frontlight()
-        && let Some(fl_backend) = SysfsFrontlightBackend::discover()
-    {
-        let sys_caps = fl_backend.capabilities();
-        let caps = kindle_hw::frontlight::LightCapabilities {
-            brightness: hw.profile.has_frontlight() && sys_caps.brightness,
-            warmth: hw.profile.has_warmth() && sys_caps.warmth,
-        };
-        if let Ok(fl_ctrl) = FrontlightControl::with_worker(caps, Arc::new(fl_backend)) {
-            core = core.with_frontlight(fl_ctrl);
-        }
+    if let Some(fl_ctrl) = discover_hardware_frontlight(hw.profile) {
+        core = core.with_frontlight(fl_ctrl);
     }
 
     // Wire non-blocking `SourceWorker` onto the main loop's `WakePipe` `AppProxy`.

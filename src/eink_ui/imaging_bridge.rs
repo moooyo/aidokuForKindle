@@ -1,33 +1,31 @@
 //! Manga cover and full-screen page decoding bridge built directly on
 //! `kindle-comic-kit` (`CoverThumbStore`, `ComicPageDecoder`, `PreparedComicPage`,
-//! `ZoomPanState`) and `kindle-imaging` (`preencode_native_gray`,
-//! `resize_gray_triangle_q15`, `apply_spatial_dither`, `plan_image_fit`).
+//! `ZoomPanState`, `kindle_comic_kit::render`) and `kindle-imaging`.
 //!
-//! Zero copy-pasted `KTHM` codecs: all cover thumbnails go through
-//! `kindle_comic_kit::CoverThumbStore` with bounded RAM+disk LRU eviction and
-//! strict `SurfaceClass::PhotoRaw` tagging.
+//! Zero copy-pasted `KTHM` codecs or comic frame compositors: all cover
+//! thumbnails go through `kindle_comic_kit::CoverThumbStore` and all single-page,
+//! zoom, panel-box, vertical-strip, double-spread, and wide-spread frame packing
+//! delegates directly to `kindle_comic_kit::render`.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
 use image::GrayImage;
+use kindle_comic_kit::render::{self as kdk_render, ComicRenderOptions};
 use kindle_comic_kit::{
     ComicPageDecoder, CoverThumbConfig, CoverThumbStore, DecodedGrayPage, PreparedComicPage,
-    ZoomPanState,
+    SpreadPair, ZoomPanState,
 };
-use kindle_eink_ui::{GrayImageRef, Rotation, SurfaceClass, SurfaceGeometry};
-use kindle_hw::epdc::{FrameRenderSpec, encode_native_gray};
+use kindle_eink_ui::{GrayImageRef, SurfaceClass, SurfaceGeometry};
+use kindle_hw::epdc::FrameRenderSpec;
 use kindle_hw::profile::DeviceProfile;
-use kindle_imaging::{
-    DoubleSpreadComposer, FitMode, FitOptions, SourceRect, SpatialDither, SpreadOrder,
-    VerticalStripCompositor, apply_lut_inplace, apply_spatial_dither, apply_unsharp_mask_gray8,
-    build_linear_contrast_lut, plan_image_fit, preencode_native_gray, resize_gray_triangle_q15,
-};
+use kindle_imaging::{DoubleSpreadComposer, SpatialDither};
 
 use crate::domain::Page;
 use crate::imaging::{
@@ -368,7 +366,7 @@ pub fn pack_prepared_page_to_fb(
 ) -> GrayImageRef {
     // Fast path: adopt the background-preencoded framebuffer buffer with ZERO
     // pixel copy or re-encoding whenever dimensions, rotation, and hardware
-    // polarity already match `fb_spec`.
+    // polarity already match `fb_spec` (prefetch already bakes dark_mode + dither).
     if let Some(spec) = prepared.image.preencoded_spec
         && spec.width == fb_spec.width
         && spec.height == fb_spec.height
@@ -382,14 +380,9 @@ pub fn pack_prepared_page_to_fb(
         return img;
     }
 
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
-    };
-
     if let Some(ref canonical) = prepared.canonical_gray {
-        return pack_upright_buffer_to_fb(
+        let (canvas_w, canvas_h) = kdk_render::upright_canvas_size(fb_spec);
+        return kdk_render::pack_upright_buffer_to_fb(
             canonical,
             prepared.display_width,
             prepared.display_height,
@@ -411,7 +404,7 @@ pub fn pack_prepared_page_to_fb(
 }
 
 /// Render a zoomed viewport directly from a page's canonical upright Gray8 copy
-/// via [`ZoomPanState::rerasterize_for_framebuffer`].
+/// via [`kindle_comic_kit::render::render_zoomed_page_to_fb`].
 pub fn render_zoomed_page_to_fb(
     canonical_gray: &[u8],
     src_w: u32,
@@ -422,34 +415,23 @@ pub fn render_zoomed_page_to_fb(
     dark_mode: bool,
     generation: u64,
 ) -> Option<GrayImageRef> {
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
-    };
-    let effective_invert = fb_spec.invert ^ dark_mode;
-    let raw = zoom_pan
-        .rerasterize_for_framebuffer(
-            canonical_gray,
-            src_w,
-            src_h,
-            canvas_w,
-            canvas_h,
-            dither,
-            fb_spec.rotation as u16,
-            effective_invert,
-            fb_spec.width as usize,
-        )
-        .ok()?;
-    Some(GrayImageRef::from_preencoded(
-        Arc::from(raw),
+    kdk_render::render_zoomed_page_to_fb(
+        canonical_gray,
+        src_w,
+        src_h,
+        zoom_pan,
         fb_spec,
+        ComicRenderOptions {
+            dark_mode,
+            dither,
+            ..ComicRenderOptions::default()
+        },
         generation,
-        SurfaceClass::PhotoRaw,
-    ))
+    )
 }
 
-/// Crop and enlarge a single manga panel box `(x, y, w, h)` onto the full canvas.
+/// Crop and enlarge a single manga panel box `(x, y, w, h)` onto the full canvas
+/// via [`kindle_comic_kit::render::render_panel_box_to_fb`].
 #[allow(clippy::too_many_arguments)]
 pub fn render_panel_box_to_fb(
     canonical_gray: &[u8],
@@ -461,47 +443,19 @@ pub fn render_panel_box_to_fb(
     dark_mode: bool,
     generation: u64,
 ) -> Option<GrayImageRef> {
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
-    };
-    let (px, py, pw, ph) = panel_box;
-    let plan = plan_image_fit(
-        pw.max(1),
-        ph.max(1),
-        canvas_w,
-        canvas_h,
-        FitMode::Contain,
-        FitOptions {
-            allow_upscale: true,
-        },
-    )?;
-    let crop = SourceRect {
-        x: px.min(src_w.saturating_sub(1)),
-        y: py.min(src_h.saturating_sub(1)),
-        width: pw.min(src_w.saturating_sub(px)).max(1),
-        height: ph.min(src_h.saturating_sub(py)).max(1),
-    };
-    let mut resized =
-        resize_gray_triangle_q15(canonical_gray, src_w, src_h, crop, plan.dst_width, plan.dst_height)
-            .ok()?;
-    let _ = apply_spatial_dither(
-        &mut resized,
-        plan.dst_width as usize,
-        plan.dst_height as usize,
-        dither,
-    );
-    Some(pack_upright_buffer_to_fb(
-        &resized,
-        plan.dst_width,
-        plan.dst_height,
-        canvas_w,
-        canvas_h,
+    kdk_render::render_panel_box_to_fb(
+        canonical_gray,
+        src_w,
+        src_h,
+        panel_box,
         fb_spec,
-        dark_mode,
+        ComicRenderOptions {
+            dark_mode,
+            dither,
+            ..ComicRenderOptions::default()
+        },
         generation,
-    ))
+    )
 }
 
 /// Post-process a prepared manga page with optional linear contrast, unsharp-mask
@@ -521,48 +475,20 @@ pub fn pack_prepared_page_with_adjustments(
     if !needs_post {
         return pack_prepared_page_to_fb(prepared, fb_spec, dark_mode, generation);
     }
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
+    let opts = ComicRenderOptions {
+        dark_mode,
+        contrast: contrast.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8,
+        sharpen,
+        dither,
+        ..ComicRenderOptions::default()
     };
-    if let Some(ref canonical) = prepared.canonical_gray {
-        let mut pixels = canonical.to_vec();
-        if contrast != 0 {
-            let lut = build_linear_contrast_lut(contrast);
-            apply_lut_inplace(&mut pixels, &lut);
-        }
-        if sharpen.is_finite() && sharpen > 0.05 {
-            apply_unsharp_mask_gray8(
-                &mut pixels,
-                prepared.display_width as usize,
-                prepared.display_height as usize,
-                sharpen,
-            );
-        }
-        let _ = apply_spatial_dither(
-            &mut pixels,
-            prepared.display_width as usize,
-            prepared.display_height as usize,
-            dither,
-        );
-        return pack_upright_buffer_to_fb(
-            &pixels,
-            prepared.display_width,
-            prepared.display_height,
-            canvas_w,
-            canvas_h,
-            fb_spec,
-            dark_mode,
-            generation,
-        );
-    }
-    pack_prepared_page_to_fb(prepared, fb_spec, dark_mode, generation)
+    let mut img = kdk_render::pack_prepared_page_with_adjustments(prepared, fb_spec, opts, generation);
+    img.generation = generation;
+    img
 }
 
-/// Slice a multi-image continuous vertical webtoon strip at `offset_y` using
-/// [`kindle_imaging::VerticalStripCompositor`], scaling each strip image to full
-/// viewport width and slicing seamlessly across adjacent strip boundaries.
+/// Slice a multi-image continuous vertical webtoon strip at `offset_y` via
+/// [`kindle_comic_kit::render::render_vertical_strip_to_fb`].
 #[allow(clippy::too_many_arguments)]
 pub fn render_vertical_strip_to_fb(
     strip_pages: &[(Arc<[u8]>, u32, u32)],
@@ -574,43 +500,19 @@ pub fn render_vertical_strip_to_fb(
     sharpen: f32,
     generation: u64,
 ) -> Option<GrayImageRef> {
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
-    };
-    if strip_pages.is_empty() || canvas_w == 0 || canvas_h == 0 {
-        return None;
-    }
-    let mut compositor = VerticalStripCompositor::new(canvas_w).with_background(0xFF);
-    for (pixels, w, h) in strip_pages {
-        if *w > 0 && *h > 0 && pixels.len() >= (*w as usize) * (*h as usize) {
-            let _ = compositor.push_image(Arc::clone(pixels), *w, *h);
-        }
-    }
-    if compositor.tile_count() == 0 {
-        return None;
-    }
-    let clamped_off = offset_y.min(compositor.total_height().saturating_sub(canvas_h));
-    let mut frame = compositor.render_viewport(clamped_off, canvas_h).ok()?;
-    if contrast != 0 {
-        let lut = build_linear_contrast_lut(contrast);
-        apply_lut_inplace(&mut frame, &lut);
-    }
-    if sharpen.is_finite() && sharpen > 0.05 {
-        apply_unsharp_mask_gray8(&mut frame, canvas_w as usize, canvas_h as usize, sharpen);
-    }
-    let _ = apply_spatial_dither(&mut frame, canvas_w as usize, canvas_h as usize, dither);
-    Some(pack_upright_buffer_to_fb(
-        &frame,
-        canvas_w,
-        canvas_h,
-        canvas_w,
-        canvas_h,
+    kdk_render::render_vertical_strip_to_fb(
+        strip_pages,
+        offset_y,
         fb_spec,
-        dark_mode,
+        ComicRenderOptions {
+            dark_mode,
+            contrast: contrast.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8,
+            sharpen,
+            dither,
+            ..ComicRenderOptions::default()
+        },
         generation,
-    ))
+    )
 }
 
 /// Slice a single continuous vertical strip page at `offset_y` into the full viewport.
@@ -638,8 +540,7 @@ pub fn render_vertical_slice_to_fb(
 }
 
 /// Composite two pages side-by-side (`left`, `right`) onto the full framebuffer
-/// canvas via [`kindle_imaging::DoubleSpreadComposer`] for
-/// [`kindle_comic_kit::ReadingMode::DoubleSpread`].
+/// canvas via [`kindle_comic_kit::render::render_double_spread_to_fb`].
 pub fn render_double_spread_to_fb(
     left: Option<&PreparedComicPage>,
     right: Option<&PreparedComicPage>,
@@ -648,69 +549,44 @@ pub fn render_double_spread_to_fb(
     dark_mode: bool,
     generation: u64,
 ) -> Option<GrayImageRef> {
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
+    let opts = ComicRenderOptions {
+        dark_mode,
+        dither,
+        spread_gutter_px: 8,
+        ..ComicRenderOptions::default()
     };
-    if canvas_w < 2 || canvas_h == 0 {
-        return None;
-    }
-
-    // When both pages are present with canonical gray buffers, compose directly
-    // via `kindle_imaging::DoubleSpreadComposer` (LTR order here because caller
-    // already resolved `left` and `right` slots according to RTL/LTR spread rules).
-    let (composed_w, composed_h, mut canvas) = if let (Some(l), Some(r)) = (left, right)
+    if let (Some(l), Some(r)) = (left, right)
         && let (Some(l_gray), Some(r_gray)) = (&l.canonical_gray, &r.canonical_gray)
     {
-        let composer = DoubleSpreadComposer::new(SpreadOrder::Ltr)
-            .with_gutter(8)
-            .with_background(0xFF);
-        let composed = composer
-            .compose_pair(
-                (l_gray, l.display_width, l.display_height),
-                (r_gray, r.display_width, r.display_height),
-                canvas_w,
-                canvas_h,
-            )
-            .ok()?;
-        (composed.width, composed.height, composed.pixels)
-    } else {
-        // Single-sided spread fallback (e.g. cover or trailing lone page).
-        let single = left.or(right)?;
-        let src = single.canonical_gray.as_ref()?;
-        return Some(pack_upright_buffer_to_fb(
-            src,
-            single.display_width,
-            single.display_height,
-            canvas_w,
-            canvas_h,
+        return kdk_render::render_double_spread_to_fb(
+            SpreadPair::Pair {
+                left: l.page_index,
+                right: r.page_index,
+                primary: l.page_index,
+            },
+            (l_gray, l.display_width, l.display_height),
+            Some((r_gray, r.display_width, r.display_height)),
+            false,
             fb_spec,
-            dark_mode,
+            opts,
             generation,
-        ));
-    };
-
-    let _ = apply_spatial_dither(
-        &mut canvas,
-        composed_w as usize,
-        composed_h as usize,
-        dither,
-    );
-    Some(pack_upright_buffer_to_fb(
-        &canvas,
-        composed_w,
-        composed_h,
-        canvas_w,
-        canvas_h,
+        );
+    }
+    let single = left.or(right)?;
+    let src = single.canonical_gray.as_ref()?;
+    kdk_render::render_double_spread_to_fb(
+        SpreadPair::Single(single.page_index),
+        (src, single.display_width, single.display_height),
+        None,
+        false,
         fb_spec,
-        dark_mode,
+        opts,
         generation,
-    ))
+    )
 }
 
 /// Split a wide landscape two-page spread into two portrait half-frames in reading
-/// order via [`kindle_imaging::DoubleSpreadComposer::split_wide_spread`] (ideal for KPW6).
+/// order via [`kindle_comic_kit::render::split_wide_spread_to_fb`] (ideal for KPW6).
 #[allow(clippy::too_many_arguments)]
 pub fn split_wide_spread_to_fb(
     canonical_gray: &[u8],
@@ -725,48 +601,29 @@ pub fn split_wide_spread_to_fb(
     if !DoubleSpreadComposer::is_wide_spread(src_w, src_h) {
         return None;
     }
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
+    let opts = ComicRenderOptions {
+        dark_mode,
+        dither,
+        ..ComicRenderOptions::default()
     };
-    let composer = DoubleSpreadComposer::new(if rtl {
-        SpreadOrder::Rtl
-    } else {
-        SpreadOrder::Ltr
-    })
-    .with_background(0xFF);
-    let [mut first, mut second] = composer
-        .split_wide_spread(canonical_gray, src_w, src_h, canvas_w, canvas_h)
-        .ok()?;
-    for half in [&mut first, &mut second] {
-        let _ = apply_spatial_dither(
-            &mut half.pixels,
-            half.width as usize,
-            half.height as usize,
-            dither,
-        );
-    }
-    let img0 = pack_upright_buffer_to_fb(
-        &first.pixels,
-        first.width,
-        first.height,
-        canvas_w,
-        canvas_h,
+    let img0 = kdk_render::split_wide_spread_to_fb(
+        canonical_gray,
+        src_w,
+        src_h,
+        rtl,
         fb_spec,
-        dark_mode,
+        opts,
         generation,
-    );
-    let img1 = pack_upright_buffer_to_fb(
-        &second.pixels,
-        second.width,
-        second.height,
-        canvas_w,
-        canvas_h,
+    )?;
+    let img1 = kdk_render::split_wide_spread_to_fb(
+        canonical_gray,
+        src_w,
+        src_h,
+        !rtl,
         fb_spec,
-        dark_mode,
+        opts,
         generation.wrapping_add(1),
-    );
+    )?;
     Some([img0, img1])
 }
 
@@ -782,12 +639,7 @@ pub fn prepare_manga_page_preencoded(
     contrast: i32,
     generation: u64,
 ) -> Result<GrayImageRef> {
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
-    };
-
+    let (canvas_w, canvas_h) = kdk_render::upright_canvas_size(fb_spec);
     let options = ImageOptions {
         width: canvas_w,
         height: canvas_h,
@@ -805,18 +657,14 @@ pub fn prepare_manga_page_preencoded(
 }
 
 /// Center/pack an upright canonical Gray8 image onto the full `(canvas_w, canvas_h)`
-/// white paper canvas and rotate + polarity-encode via `kindle_imaging::preencode_native_gray`.
+/// white paper canvas via [`kindle_comic_kit::render::pack_upright_buffer_to_fb`].
 pub fn preencode_upright_gray_image(
     upright: &GrayImage,
     fb_spec: FrameRenderSpec,
     generation: u64,
 ) -> GrayImageRef {
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (canvas_w, canvas_h) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
-    };
-    pack_upright_buffer_to_fb(
+    let (canvas_w, canvas_h) = kdk_render::upright_canvas_size(fb_spec);
+    kdk_render::pack_upright_buffer_to_fb(
         upright.as_raw(),
         upright.width(),
         upright.height(),
@@ -825,75 +673,6 @@ pub fn preencode_upright_gray_image(
         fb_spec,
         false,
         generation,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn pack_upright_buffer_to_fb(
-    src_raw: &[u8],
-    src_w: u32,
-    src_h: u32,
-    canvas_w: u32,
-    canvas_h: u32,
-    fb_spec: FrameRenderSpec,
-    dark_mode: bool,
-    generation: u64,
-) -> GrayImageRef {
-    let cw = canvas_w as usize;
-    let ch = canvas_h as usize;
-    let sw = src_w as usize;
-    let sh = src_h as usize;
-    let effective_invert = fb_spec.invert ^ dark_mode;
-
-    let preencoded = if sw == cw && sh == ch && src_raw.len() == cw * ch {
-        preencode_native_gray(
-            src_raw,
-            canvas_w,
-            canvas_h,
-            fb_spec.rotation as u16,
-            effective_invert,
-            fb_spec.width as usize,
-        )
-    } else {
-        let mut canvas = vec![0xFFu8; cw * ch];
-        let ox = cw.saturating_sub(sw) / 2;
-        let oy = ch.saturating_sub(sh) / 2;
-        let copy_w = sw.min(cw);
-        let copy_h = sh.min(ch);
-        for sy in 0..copy_h {
-            let src_start = sy * sw;
-            let dst_start = (oy + sy) * cw + ox;
-            if src_start + copy_w <= src_raw.len() && dst_start + copy_w <= canvas.len() {
-                canvas[dst_start..dst_start + copy_w]
-                    .copy_from_slice(&src_raw[src_start..src_start + copy_w]);
-            }
-        }
-        preencode_native_gray(
-            &canvas,
-            canvas_w,
-            canvas_h,
-            fb_spec.rotation as u16,
-            effective_invert,
-            fb_spec.width as usize,
-        )
-    };
-
-    if preencoded.is_empty() {
-        let paper = encode_native_gray(0xFF, effective_invert);
-        let fallback = vec![paper; (fb_spec.width as usize) * (fb_spec.height as usize)];
-        return GrayImageRef::from_preencoded(
-            Arc::from(fallback),
-            fb_spec,
-            generation,
-            SurfaceClass::PhotoRaw,
-        );
-    }
-
-    GrayImageRef::from_preencoded(
-        Arc::from(preencoded),
-        fb_spec,
-        generation,
-        SurfaceClass::PhotoRaw,
     )
 }
 
@@ -989,11 +768,7 @@ pub fn make_synthetic_manga_page(
     dither: SpatialDither,
     generation: u64,
 ) -> GrayImageRef {
-    let rotation = Rotation::from_degrees(fb_spec.rotation);
-    let (cw, ch) = match rotation {
-        Rotation::Deg0 | Rotation::Deg180 => (fb_spec.width, fb_spec.height),
-        Rotation::Deg90 | Rotation::Deg270 => (fb_spec.height, fb_spec.width),
-    };
+    let (cw, ch) = kdk_render::upright_canvas_size(fb_spec);
     let (_, _, raw) = build_synthetic_gray_buffer(page_index, total_pages, cw, ch);
     let mut gray = GrayImage::from_raw(cw, ch, raw).expect("synthetic page dimensions");
     let _ = apply_dither_inplace(&mut gray, dither);

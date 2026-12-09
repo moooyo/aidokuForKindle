@@ -1,11 +1,29 @@
 //! Offline Pinyin input backed by `kindle-ime`, loading the shared Pinyin
-//! dictionary lazily via `kindle_ime::Dictionary::shared_global`
-//! (without embedding the 1.3 MB TSV inside the application binary).
+//! dictionary lazily via `kindle_eink_ui::app_runner::load_shared_pinyin_dictionary`
+//! (zero-copy `MAP_SHARED` `dict.kime` when available, with automatic fallback
+//! to `kindle_ime::Dictionary::shared_global`, without embedding the 1.3 MB TSV
+//! inside the application binary).
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub use kindle_ime::{Candidate, InputIntent, InputLanguage};
 
+static PINYIN_APP_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static SHARED_DICTIONARY: OnceLock<kindle_ime::Dictionary> = OnceLock::new();
+
+/// Register the application data directory for shared zero-copy `dict.kime`
+/// lookup prior to the first dictionary access.
+pub fn configure_pinyin_data_dir(data_dir: &Path) {
+    let _ = PINYIN_APP_DATA_DIR.set(data_dir.to_path_buf());
+}
+
 pub fn bundled_dictionary() -> &'static kindle_ime::Dictionary {
-    kindle_ime::Dictionary::shared_global(None)
+    SHARED_DICTIONARY.get_or_init(|| {
+        kindle_eink_ui::app_runner::load_shared_pinyin_dictionary(
+            PINYIN_APP_DATA_DIR.get().map(PathBuf::as_path),
+        )
+    })
 }
 
 /// Thin Aidoku wrapper binding [`kindle_ime::PinyinInput`] to Aidoku's shared
