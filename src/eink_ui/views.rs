@@ -2,12 +2,15 @@
 //! widgets, localized via `crate::tr` (Simplified Chinese default) and
 //! responsive to Kindle Scribe (`930x1240`) and Kindle Paperwhite 6 (`636x848`).
 
+use kindle_app_shell::{
+    ShellNavTab, SleepCoverModel, render_shell_bottom_nav, render_sleep_cover,
+    render_toast_overlay as render_shell_toast_overlay,
+};
 use kindle_eink_ui::{
     Align, BoxStyle, Edges, IconId, ImageFit, Justify, LayoutStyle, NodeId, PopoverItem,
-    PressStyle, Size, TextAlign, TextStyle, ThemeMetrics, Ui, action_button, bottom_nav,
-    cover_card, empty_state, filter_chip, frontlight_panel, icon_button, page_bar, page_header,
-    popover_menu, refresh_policy_panel, sleep_screen, tab_strip, text_input, toast, toggle_row,
-    touch_keyboard,
+    PressStyle, Size, TextAlign, TextStyle, ThemeMetrics, Ui, action_button, cover_card,
+    empty_state, filter_chip, frontlight_panel, icon_button, page_bar, page_header, popover_menu,
+    refresh_policy_panel, tab_strip, text_input, toggle_row, touch_keyboard,
 };
 use kindle_reader_kit::{
     PageScene, ReaderAction, render_reader_view, render_reader_view_mapped,
@@ -124,45 +127,34 @@ impl NavLabels {
         }
     }
 
-    fn items(&self) -> [(IconId, &str, Action); 4] {
+    fn tabs(&self) -> [ShellNavTab<'_, Action>; 4] {
         [
-            (
-                IconId::Book,
-                self.library.as_str(),
-                Action::Navigate(Screen::Library),
-            ),
-            (
-                IconId::Grid,
-                self.browse.as_str(),
-                Action::Navigate(Screen::Browse),
-            ),
-            (
-                IconId::List,
-                self.history.as_str(),
-                Action::Navigate(Screen::History),
-            ),
-            (
-                IconId::Settings,
-                self.settings.as_str(),
-                Action::Navigate(Screen::Settings),
-            ),
+            ShellNavTab {
+                icon: IconId::Book,
+                label: self.library.as_str(),
+                action: Action::Navigate(Screen::Library),
+            },
+            ShellNavTab {
+                icon: IconId::Grid,
+                label: self.browse.as_str(),
+                action: Action::Navigate(Screen::Browse),
+            },
+            ShellNavTab {
+                icon: IconId::List,
+                label: self.history.as_str(),
+                action: Action::Navigate(Screen::History),
+            },
+            ShellNavTab {
+                icon: IconId::Settings,
+                label: self.settings.as_str(),
+                action: Action::Navigate(Screen::Settings),
+            },
         ]
     }
 }
 
 fn render_toast_overlay(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
-    if let Some(ref msg) = app.toast_message {
-        let t = *ui.theme();
-        ui.vstack(
-            LayoutStyle::fill()
-                .with_padding(Edges::new(0, t.margin, t.bottom_nav_height + t.gap_md, t.margin))
-                .with_align(Align::Center)
-                .with_justify(Justify::End),
-            |ui| {
-                toast(ui, msg);
-            },
-        );
-    }
+    render_shell_toast_overlay(ui, app.toast_message.as_deref(), true);
 }
 
 /// Library screen: KSC 4-col / KPW6 3-col manga cover grid, category tabs,
@@ -300,7 +292,7 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                 (current_page > 0).then_some(Action::LibraryPrevPage),
                 (current_page + 1 < total_pages).then_some(Action::LibraryNextPage),
             );
-            bottom_nav(ui, &nav.items(), 0);
+            render_shell_bottom_nav(ui, &nav.tabs(), 0);
         });
 
         // Sort popover overlay wrapped in modal_barrier so taps never leak to grid beneath.
@@ -619,7 +611,7 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     );
                 }
             }
-            bottom_nav(ui, &nav.items(), 1);
+            render_shell_bottom_nav(ui, &nav.tabs(), 1);
         });
         render_toast_overlay(app, ui);
     });
@@ -775,7 +767,7 @@ pub fn view_search(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     (current_page > 0).then_some(Action::SearchPrevPage),
                     (current_page + 1 < total_pages).then_some(Action::SearchNextPage),
                 );
-                bottom_nav(ui, &nav.items(), 0);
+                render_shell_bottom_nav(ui, &nav.tabs(), 0);
             }
         });
         render_toast_overlay(app, ui);
@@ -1254,7 +1246,7 @@ pub fn view_history(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                 (current_page > 0).then_some(Action::HistoryPrevPage),
                 (current_page + 1 < total_pages).then_some(Action::HistoryNextPage),
             );
-            bottom_nav(ui, &nav.items(), 2);
+            render_shell_bottom_nav(ui, &nav.tabs(), 2);
         });
         render_toast_overlay(app, ui);
     });
@@ -1561,7 +1553,7 @@ pub fn view_settings(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                 },
             );
 
-            bottom_nav(ui, &nav.items(), 3);
+            render_shell_bottom_nav(ui, &nav.tabs(), 3);
         });
 
         if let Some(sub) = app.settings_sub_panel {
@@ -1655,5 +1647,12 @@ fn settings_action_row(
 /// Sleep cover screen rendered on `SupervisorSockEndpoint` `SleepReq`.
 pub fn view_sleep_cover(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let (title, subtitle, cover) = app.sleep_cover_content();
-    sleep_screen(ui, &title, Some(&subtitle), cover);
+    render_sleep_cover(
+        ui,
+        SleepCoverModel {
+            title: &title,
+            subtitle: Some(&subtitle),
+            cover,
+        },
+    );
 }
