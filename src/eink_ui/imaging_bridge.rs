@@ -20,12 +20,13 @@ use crate::imaging::GrayImage;
 use kindle_comic_kit::render::{self as kdk_render, ComicRenderOptions};
 use kindle_comic_kit::{
     ComicPageDecoder, CoverThumbConfig, CoverThumbStore, DecodedGrayPage, PreparedComicPage,
-    SpreadPair, ZoomPanState,
+    SpreadPair, pack_prepared_page_to_fb as kdk_pack_prepared_page_to_fb,
+    split_wide_spread_pair_to_fb,
 };
 use kindle_eink_ui::{GrayImageRef, SurfaceClass, SurfaceGeometry};
 use kindle_hw::epdc::FrameRenderSpec;
 use kindle_hw::profile::DeviceProfile;
-use kindle_imaging::{DoubleSpreadComposer, SpatialDither};
+use kindle_imaging::SpatialDither;
 
 use crate::domain::Page;
 use crate::imaging::{
@@ -368,135 +369,15 @@ pub const fn spec_from_geometry(geom: SurfaceGeometry) -> FrameRenderSpec {
 }
 
 /// Convert a [`PreparedComicPage`] from `ComicPrefetchPipeline` into a full-canvas
-/// native `FrameRenderSpec` [`GrayImageRef`] (`SurfaceClass::PhotoRaw`) ready for
-/// zero-copy scanout in `PhysicalSurface::blit_image`.
+/// native `FrameRenderSpec` [`GrayImageRef`] (`SurfaceClass::PhotoRaw`) via
+/// [`kindle_comic_kit::pack_prepared_page_to_fb`].
 pub fn pack_prepared_page_to_fb(
     prepared: &PreparedComicPage,
     fb_spec: FrameRenderSpec,
     dark_mode: bool,
     generation: u64,
 ) -> GrayImageRef {
-    // Fast path: adopt the background-preencoded framebuffer buffer with ZERO
-    // pixel copy or re-encoding whenever dimensions, rotation, and hardware
-    // polarity already match `fb_spec` (prefetch already bakes dark_mode + dither).
-    if let Some(spec) = prepared.image.preencoded_spec
-        && spec.width == fb_spec.width
-        && spec.height == fb_spec.height
-        && spec.rotation == fb_spec.rotation
-        && spec.invert == fb_spec.invert
-        && prepared.image.width == fb_spec.width
-        && prepared.image.height == fb_spec.height
-    {
-        let mut img = prepared.image.clone();
-        img.generation = generation;
-        return img;
-    }
-
-    if let Some(ref canonical) = prepared.canonical_gray {
-        let (canvas_w, canvas_h) = kdk_render::upright_canvas_size(fb_spec);
-        return kdk_render::pack_upright_buffer_to_fb(
-            canonical,
-            prepared.display_width,
-            prepared.display_height,
-            canvas_w,
-            canvas_h,
-            fb_spec,
-            dark_mode,
-            generation,
-        );
-    }
-
-    // Fallback: adopt `prepared.image` directly when it already covers the full panel.
-    let mut img = prepared.image.clone();
-    img.generation = generation;
-    if img.width == fb_spec.width && img.height == fb_spec.height {
-        img.preencoded_spec = Some(fb_spec);
-    }
-    img
-}
-
-/// Render a zoomed viewport directly from a page's canonical upright Gray8 copy
-/// via [`kindle_comic_kit::render::render_zoomed_page_to_fb`].
-pub fn render_zoomed_page_to_fb(
-    canonical_gray: &[u8],
-    src_w: u32,
-    src_h: u32,
-    zoom_pan: &ZoomPanState,
-    fb_spec: FrameRenderSpec,
-    dither: SpatialDither,
-    dark_mode: bool,
-    generation: u64,
-) -> Option<GrayImageRef> {
-    kdk_render::render_zoomed_page_to_fb(
-        canonical_gray,
-        src_w,
-        src_h,
-        zoom_pan,
-        fb_spec,
-        ComicRenderOptions {
-            dark_mode,
-            dither,
-            ..ComicRenderOptions::default()
-        },
-        generation,
-    )
-}
-
-/// Crop and enlarge a single manga panel box `(x, y, w, h)` onto the full canvas
-/// via [`kindle_comic_kit::render::render_panel_box_to_fb`].
-#[allow(clippy::too_many_arguments)]
-pub fn render_panel_box_to_fb(
-    canonical_gray: &[u8],
-    src_w: u32,
-    src_h: u32,
-    panel_box: (u32, u32, u32, u32),
-    fb_spec: FrameRenderSpec,
-    dither: SpatialDither,
-    dark_mode: bool,
-    generation: u64,
-) -> Option<GrayImageRef> {
-    kdk_render::render_panel_box_to_fb(
-        canonical_gray,
-        src_w,
-        src_h,
-        panel_box,
-        fb_spec,
-        ComicRenderOptions {
-            dark_mode,
-            dither,
-            ..ComicRenderOptions::default()
-        },
-        generation,
-    )
-}
-
-/// Post-process a prepared manga page with optional linear contrast, unsharp-mask
-/// sharpening, and spatial dithering when non-default adjustments are active,
-/// preserving the zero-copy fast path when `contrast == 0 && sharpen <= 0.05`.
-#[allow(clippy::too_many_arguments)]
-pub fn pack_prepared_page_with_adjustments(
-    prepared: &PreparedComicPage,
-    fb_spec: FrameRenderSpec,
-    dark_mode: bool,
-    contrast: i32,
-    sharpen: f32,
-    dither: SpatialDither,
-    generation: u64,
-) -> GrayImageRef {
-    let needs_post = contrast != 0 || (sharpen.is_finite() && sharpen > 0.05);
-    if !needs_post {
-        return pack_prepared_page_to_fb(prepared, fb_spec, dark_mode, generation);
-    }
-    let opts = ComicRenderOptions {
-        dark_mode,
-        contrast: contrast.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8,
-        sharpen,
-        dither,
-        ..ComicRenderOptions::default()
-    };
-    let mut img = kdk_render::pack_prepared_page_with_adjustments(prepared, fb_spec, opts, generation);
-    img.generation = generation;
-    img
+    kdk_pack_prepared_page_to_fb(prepared, fb_spec, dark_mode, generation)
 }
 
 /// Slice a multi-image continuous vertical webtoon strip at `offset_y` via
@@ -523,30 +404,6 @@ pub fn render_vertical_strip_to_fb(
             dither,
             ..ComicRenderOptions::default()
         },
-        generation,
-    )
-}
-
-/// Slice a single continuous vertical strip page at `offset_y` into the full viewport.
-#[allow(clippy::too_many_arguments)]
-pub fn render_vertical_slice_to_fb(
-    canonical_gray: Arc<[u8]>,
-    src_w: u32,
-    src_h: u32,
-    offset_y: u32,
-    fb_spec: FrameRenderSpec,
-    dither: SpatialDither,
-    dark_mode: bool,
-    generation: u64,
-) -> Option<GrayImageRef> {
-    render_vertical_strip_to_fb(
-        &[(canonical_gray, src_w, src_h)],
-        offset_y,
-        fb_spec,
-        dither,
-        dark_mode,
-        0,
-        0.0,
         generation,
     )
 }
@@ -598,7 +455,7 @@ pub fn render_double_spread_to_fb(
 }
 
 /// Split a wide landscape two-page spread into two portrait half-frames in reading
-/// order via [`kindle_comic_kit::render::split_wide_spread_to_fb`] (ideal for KPW6).
+/// order via [`kindle_comic_kit::split_wide_spread_pair_to_fb`] (ideal for KPW6).
 #[allow(clippy::too_many_arguments)]
 pub fn split_wide_spread_to_fb(
     canonical_gray: &[u8],
@@ -610,33 +467,19 @@ pub fn split_wide_spread_to_fb(
     dark_mode: bool,
     generation: u64,
 ) -> Option<[GrayImageRef; 2]> {
-    if !DoubleSpreadComposer::is_wide_spread(src_w, src_h) {
-        return None;
-    }
-    let opts = ComicRenderOptions {
-        dark_mode,
-        dither,
-        ..ComicRenderOptions::default()
-    };
-    let img0 = kdk_render::split_wide_spread_to_fb(
+    split_wide_spread_pair_to_fb(
         canonical_gray,
         src_w,
         src_h,
         rtl,
         fb_spec,
-        opts,
+        ComicRenderOptions {
+            dark_mode,
+            dither,
+            ..ComicRenderOptions::default()
+        },
         generation,
-    )?;
-    let img1 = kdk_render::split_wide_spread_to_fb(
-        canonical_gray,
-        src_w,
-        src_h,
-        !rtl,
-        fb_spec,
-        opts,
-        generation.wrapping_add(1),
-    )?;
-    Some([img0, img1])
+    )
 }
 
 /// Decode a manga page through `kindle-imaging` and pre-encode it into the exact

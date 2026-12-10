@@ -20,8 +20,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use kindle_comic_kit::{
-    ComicAction, ComicPrefetchPipeline, ComicReaderController, PrefetchPipelineConfig,
-    PreparedComicPage, ReaderTurnIntent, ReadingMode, SpreadOptions, SpreadPair,
+    ComicAction, ComicPrefetchPipeline, ComicReaderController, ComicRenderOptions,
+    ComicViewportOptions, ComicViewportOutcome, PrefetchPipelineConfig, PreparedComicPage,
+    ReaderTurnIntent, ReadingMode, SpreadOptions, SpreadPair, compose_comic_viewport,
 };
 use kindle_eink_ui::{
     AdmissionPolicy, AppContext, AppProxy, EinkApp, Gesture, GrayImageRef, KeyboardAction,
@@ -51,10 +52,8 @@ use crate::tr;
 use super::EinkAppConfig;
 use super::fonts::FontLoadInfo;
 use super::imaging_bridge::{
-    AidokuChapterDecoder, MangaImageCache, make_synthetic_manga_page,
-    pack_prepared_page_with_adjustments, render_double_spread_to_fb, render_panel_box_to_fb,
-    render_vertical_strip_to_fb, render_zoomed_page_to_fb, spec_from_geometry,
-    split_wide_spread_to_fb,
+    AidokuChapterDecoder, MangaImageCache, make_synthetic_manga_page, pack_prepared_page_to_fb,
+    spec_from_geometry,
 };
 use super::source_worker::{DownloadQueueStatus, SourceWorker};
 use super::views;
@@ -1571,163 +1570,71 @@ impl AidokuEinkApp {
     }
 
     fn render_active_reader_view(
-        &self,
+        &mut self,
         fb_spec: FrameRenderSpec,
         dither: SpatialDither,
         dark_mode: bool,
         gen_id: u64,
         total_pages: usize,
     ) -> GrayImageRef {
-        let Some(session) = self.reader.as_ref() else {
+        let Some(session) = self.reader.as_mut() else {
             return make_synthetic_manga_page(0, total_pages, fb_spec, dither, gen_id);
         };
-        let Some(ref prepared) = session.current_prepared else {
+        let Some(prepared) = session.current_prepared.clone() else {
             return make_synthetic_manga_page(session.page_idx, total_pages, fb_spec, dither, gen_id);
         };
-        let contrast = self.prefs.contrast;
-        let sharpen = session.sharpen;
-
-        // 1. Zoomed viewport takes precedence across all modes.
-        if session.controller.zoom_pan.is_zoomed()
-            && let Some(ref canonical) = prepared.canonical_gray
-            && let Some(zoomed) = render_zoomed_page_to_fb(
-                canonical,
-                prepared.display_width,
-                prepared.display_height,
-                &session.controller.zoom_pan,
-                fb_spec,
-                dither,
+        let page_idx = session.page_idx;
+        let rtl = session.controller.mode() == ReadingMode::RightToLeft;
+        let companion_wait = if self.source_worker.is_some() {
+            LIVE_SPREAD_COMPANION_WAIT
+        } else {
+            Duration::from_millis(500)
+        };
+        let viewport_opts = ComicViewportOptions {
+            render: ComicRenderOptions {
                 dark_mode,
-                gen_id,
-            )
-        {
-            return zoomed;
-        }
+                contrast: self.prefs.contrast.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8,
+                sharpen: session.sharpen,
+                dither,
+                spread_gutter_px: 8,
+                ..ComicRenderOptions::default()
+            },
+            prepared_includes_adjustments: false,
+            split_wide_single: self.prefs.split_wide,
+        };
+        let prefetch = &session.prefetch;
+        let prepared_ref = &prepared;
 
-        // 2. Mode-specific projection backed by `kindle_imaging::{VerticalStripCompositor, DoubleSpreadComposer}`.
-        match session.controller.mode() {
-            ReadingMode::VerticalStrip => {
-                if let Some(ref canonical) = prepared.canonical_gray {
-                    // Stitch current strip page + warm next strip page through `VerticalStripCompositor`
-                    // so multi-image webtoons scroll seamlessly across image seams.
-                    let next_prepared = (session.page_idx + 1 < total_pages)
-                        .then(|| session.prefetch.get_cached(session.page_idx + 1))
-                        .flatten();
-                    let mut tiles: Vec<(Arc<[u8]>, u32, u32)> = Vec::with_capacity(2);
-                    tiles.push((
-                        Arc::clone(canonical),
-                        prepared.display_width,
-                        prepared.display_height,
-                    ));
-                    if let Some(ref next_p) = next_prepared
-                        && let Some(ref next_gray) = next_p.canonical_gray
-                    {
-                        tiles.push((
-                            Arc::clone(next_gray),
-                            next_p.display_width,
-                            next_p.display_height,
-                        ));
-                    }
-                    if (session.controller.vertical.max_offset() > 0 || tiles.len() > 1)
-                        && let Some(sliced) = render_vertical_strip_to_fb(
-                            &tiles,
-                            session.controller.vertical.offset_y,
-                            fb_spec,
-                            dither,
-                            dark_mode,
-                            contrast,
-                            sharpen,
-                            gen_id,
-                        )
-                    {
-                        return sliced;
-                    }
+        match compose_comic_viewport(
+            &mut session.controller,
+            page_idx,
+            total_pages,
+            rtl,
+            fb_spec,
+            viewport_opts,
+            gen_id,
+            |idx| {
+                if idx == prepared_ref.page_index {
+                    Some(Arc::clone(prepared_ref))
+                } else {
+                    prefetch
+                        .get_cached(idx)
+                        .or_else(|| prefetch.wait_for_page(idx, companion_wait))
                 }
-                pack_prepared_page_with_adjustments(
-                    prepared, fb_spec, dark_mode, contrast, sharpen, dither, gen_id,
-                )
-            }
-            ReadingMode::DoubleSpread => {
-                if let Some(SpreadPair::Pair { left, right, .. }) =
-                    session.controller.current_spread()
-                {
-                    let companion_wait = if self.source_worker.is_some() {
-                        LIVE_SPREAD_COMPANION_WAIT
-                    } else {
-                        Duration::from_millis(500)
-                    };
-                    let left_p = if left == prepared.page_index {
-                        Some(Arc::clone(prepared))
-                    } else {
-                        session
-                            .prefetch
-                            .get_cached(left)
-                            .or_else(|| session.prefetch.wait_for_page(left, companion_wait))
-                    };
-                    let right_p = if right == prepared.page_index {
-                        Some(Arc::clone(prepared))
-                    } else {
-                        session
-                            .prefetch
-                            .get_cached(right)
-                            .or_else(|| session.prefetch.wait_for_page(right, companion_wait))
-                    };
-                    if let Some(spread_img) = render_double_spread_to_fb(
-                        left_p.as_deref(),
-                        right_p.as_deref(),
-                        fb_spec,
-                        dither,
-                        dark_mode,
-                        gen_id,
-                    ) {
-                        return spread_img;
-                    }
-                }
-                pack_prepared_page_with_adjustments(
-                    prepared, fb_spec, dark_mode, contrast, sharpen, dither, gen_id,
-                )
-            }
-            ReadingMode::PanelSplit => {
-                if let (Some(canonical), Some(panel_box)) =
-                    (&prepared.canonical_gray, session.controller.current_panel())
-                    && let Some(panel_img) = render_panel_box_to_fb(
-                        canonical,
-                        prepared.display_width,
-                        prepared.display_height,
-                        panel_box,
-                        fb_spec,
-                        dither,
-                        dark_mode,
-                        gen_id,
-                    )
-                {
-                    return panel_img;
-                }
-                pack_prepared_page_with_adjustments(
-                    prepared, fb_spec, dark_mode, contrast, sharpen, dither, gen_id,
-                )
-            }
-            ReadingMode::RightToLeft | ReadingMode::LeftToRight => {
-                // On compact portrait screens with `split_wide`, split wide landscape spreads
-                // cleanly via `DoubleSpreadComposer::split_wide_spread`.
-                if self.prefs.split_wide
-                    && let Some(ref canonical) = prepared.canonical_gray
-                    && let Some([first_half, _]) = split_wide_spread_to_fb(
-                        canonical,
-                        prepared.display_width,
-                        prepared.display_height,
-                        session.controller.mode() == ReadingMode::RightToLeft,
-                        fb_spec,
-                        dither,
-                        dark_mode,
-                        gen_id,
-                    )
-                {
-                    return first_half;
-                }
-                pack_prepared_page_with_adjustments(
-                    prepared, fb_spec, dark_mode, contrast, sharpen, dither, gen_id,
-                )
+            },
+            |idx| {
+                let p = if idx == prepared_ref.page_index {
+                    Some(Arc::clone(prepared_ref))
+                } else {
+                    prefetch.get_cached(idx)
+                }?;
+                let gray = p.canonical_gray.as_ref()?;
+                Some((Arc::clone(gray), p.display_width, p.display_height))
+            },
+        ) {
+            ComicViewportOutcome::Ready(frame) => frame.image,
+            ComicViewportOutcome::Pending => {
+                pack_prepared_page_to_fb(&prepared, fb_spec, dark_mode, gen_id)
             }
         }
     }
@@ -1837,7 +1744,7 @@ impl AidokuEinkApp {
     /// [`ReaderController`] and project changes into `AidokuEinkApp` preferences,
     /// `ComicReaderController`, `SourceWorker`, and hardware controls.
     pub fn handle_reader_action(&mut self, action: ReaderAction, ctx: &mut AppContext<Action>) {
-        // Intercept actions that require host-level side effects or delegate cleanly.
+        // Intercept actions that require host-level page-turn / DB side effects.
         match action {
             ReaderAction::ToggleBookmark => {
                 if let Some(ref mut session) = self.reader {
@@ -1849,39 +1756,6 @@ impl AidokuEinkApp {
                     );
                 }
                 ctx.dispatch(Action::ToggleBookmark);
-                return;
-            }
-            ReaderAction::ToggleDarkMode => {
-                ctx.dispatch(Action::ToggleDarkMode);
-                return;
-            }
-            ReaderAction::SetFrontlightBrightness(level) => {
-                ctx.dispatch(Action::SetBrightness(level));
-                return;
-            }
-            ReaderAction::SetFrontlightWarmth(level) => {
-                ctx.dispatch(Action::SetWarmth(level));
-                return;
-            }
-            ReaderAction::SetFrontlightPreset(b, w) => {
-                ctx.dispatch(Action::ApplyFrontlightPreset(b, w));
-                return;
-            }
-            ReaderAction::SetRefreshPreset(preset) => {
-                ctx.dispatch(Action::SetRefreshPreset(preset));
-                return;
-            }
-            ReaderAction::SetFullRefreshEvery(n) => {
-                ctx.dispatch(Action::SetFullRefreshEvery(n));
-                return;
-            }
-            ReaderAction::TriggerFullRefresh => {
-                self.reader_chrome_visible = false;
-                self.reader_panel = None;
-                if let Some(ref mut session) = self.reader {
-                    session.unified.set_chrome_visible(false);
-                }
-                ctx.request_refresh(RefreshIntent::CleanFlash);
                 return;
             }
             ReaderAction::PrevPage => {
@@ -1918,6 +1792,43 @@ impl AidokuEinkApp {
                 ReaderPanelTab::ModeSettings => Some(ReaderSubPanel::Settings),
                 ReaderPanelTab::Bookmarks | ReaderPanelTab::Extensions => None,
             };
+        }
+
+        // Apply display / hardware deltas emitted by `ReaderController::apply_action`.
+        let delta = res.display_delta;
+        if delta.full_refresh_requested {
+            self.reader_chrome_visible = false;
+            self.reader_panel = None;
+            ctx.request_refresh(RefreshIntent::CleanFlash);
+            return;
+        }
+        if delta.dark_mode.is_some() {
+            ctx.dispatch(Action::ToggleDarkMode);
+            return;
+        }
+        if let (Some(b), Some(w)) = (delta.frontlight_brightness, delta.frontlight_warmth) {
+            ctx.dispatch(Action::ApplyFrontlightPreset(b, w));
+            return;
+        }
+        if let Some(b) = delta.frontlight_brightness {
+            ctx.dispatch(Action::SetBrightness(b));
+            return;
+        }
+        if let Some(w) = delta.frontlight_warmth {
+            ctx.dispatch(Action::SetWarmth(w));
+            return;
+        }
+        if let Some(preset) = delta.refresh_preset {
+            ctx.dispatch(Action::SetRefreshPreset(preset));
+            return;
+        }
+        if let Some(every) = delta.full_refresh_every {
+            ctx.dispatch(Action::SetFullRefreshEvery(every));
+            return;
+        }
+        if res.comic_zoom_reset {
+            ctx.dispatch(Action::ZoomReset);
+            return;
         }
 
         // Handle comic profile mutations emitted by `ReaderControlPanel`.
@@ -1964,10 +1875,6 @@ impl AidokuEinkApp {
             }
             ReaderAction::SetComicDither(dither) => {
                 ctx.dispatch(Action::SetSpatialDither(dither));
-                return;
-            }
-            ReaderAction::ResetComicZoom => {
-                ctx.dispatch(Action::ZoomReset);
                 return;
             }
             _ => {}
