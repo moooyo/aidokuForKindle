@@ -3,13 +3,15 @@
 //! responsive to Kindle Scribe (`930x1240`) and Kindle Paperwhite 6 (`636x848`).
 
 use kindle_app_shell::{
-    ShellNavTab, SleepCoverModel, render_shell_bottom_nav, render_sleep_cover,
+    PopoverOverlayModel, SettingsRow, SettingsSection, ShelfCardItem, ShellNavTab,
+    SleepCoverModel, render_cover_grid, render_popover_overlay, render_settings_sections,
+    render_shell_bottom_nav, render_sleep_cover,
     render_toast_overlay as render_shell_toast_overlay,
 };
 use kindle_eink_ui::{
     Align, BoxStyle, Edges, IconId, ImageFit, Justify, LayoutStyle, NodeId, PopoverItem,
     PressStyle, Size, TextAlign, TextStyle, ThemeMetrics, Ui, action_button, cover_card,
-    empty_state, filter_chip, frontlight_panel, icon_button, page_bar, page_header, popover_menu,
+    empty_state, filter_chip, frontlight_panel, icon_button, page_bar, page_header,
     refresh_policy_panel, tab_strip, text_input, toggle_row, touch_keyboard,
 };
 use kindle_reader_kit::{
@@ -252,35 +254,28 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                             Some((&browse_s, Action::Navigate(Screen::Browse))),
                         );
                     } else {
-                        ui.grid_with_gaps(
-                            cols,
-                            t.gap_md,
-                            t.gap_md,
-                            LayoutStyle::fill(),
-                            |ui| {
-                                for book in slice {
-                                    let cover = app.images.get_cached_cover(&book.id);
-                                    let badge = if book.unread > 0 {
-                                        format!("{} {}", book.unread, lbl_unread)
-                                    } else {
-                                        tr("finished_reading")
-                                    };
-                                    let subtitle = if book.author.is_empty() {
-                                        None
-                                    } else {
-                                        Some(book.author.as_str())
-                                    };
-                                    cover_card(
-                                        ui,
-                                        &book.title,
-                                        subtitle,
-                                        cover,
-                                        Some(&badge),
-                                        Action::OpenBookDetail(book.id.clone()),
-                                    );
+                        let badges: Vec<String> = slice
+                            .iter()
+                            .map(|book| {
+                                if book.unread > 0 {
+                                    format!("{} {}", book.unread, lbl_unread)
+                                } else {
+                                    tr("finished_reading")
                                 }
-                            },
-                        );
+                            })
+                            .collect();
+                        let cards: Vec<ShelfCardItem<'_, Action>> = slice
+                            .iter()
+                            .zip(badges.iter())
+                            .map(|(book, badge)| ShelfCardItem {
+                                title: &book.title,
+                                subtitle: (!book.author.is_empty()).then_some(book.author.as_str()),
+                                meta: Some(badge.as_str()),
+                                cover: app.images.get_cached_cover(&book.id),
+                                action: Action::OpenBookDetail(book.id.clone()),
+                            })
+                            .collect();
+                        render_cover_grid(ui, cols, &cards);
                     }
                 },
             );
@@ -300,22 +295,22 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
             let lbl_recent = tr("sort_recent");
             let lbl_title = tr("sort_title");
             let lbl_sort = tr("sort");
-            ui.modal_barrier(
-                LayoutStyle::fill()
-                    .with_padding(Edges::new(t.header_height + t.gap_sm, t.margin, 0, t.margin))
-                    .with_align(Align::End),
-                BoxStyle::default(),
-                Some(Action::ToggleSortPopover),
-                |ui| {
-                    let items = [
-                        PopoverItem::new(&lbl_recent, Action::SetLibrarySort(LibrarySort::Recent))
-                            .with_checked(app.sort == LibrarySort::Recent),
-                        PopoverItem::new(&lbl_title, Action::SetLibrarySort(LibrarySort::Title))
-                            .with_checked(app.sort == LibrarySort::Title),
-                        PopoverItem::new(&lbl_unread, Action::SetLibrarySort(LibrarySort::Unread))
-                            .with_checked(app.sort == LibrarySort::Unread),
-                    ];
-                    popover_menu(ui, Some(&lbl_sort), &items);
+            let items = [
+                PopoverItem::new(&lbl_recent, Action::SetLibrarySort(LibrarySort::Recent))
+                    .with_checked(app.sort == LibrarySort::Recent),
+                PopoverItem::new(&lbl_title, Action::SetLibrarySort(LibrarySort::Title))
+                    .with_checked(app.sort == LibrarySort::Title),
+                PopoverItem::new(&lbl_unread, Action::SetLibrarySort(LibrarySort::Unread))
+                    .with_checked(app.sort == LibrarySort::Unread),
+            ];
+            render_popover_overlay(
+                ui,
+                PopoverOverlayModel {
+                    title: Some(&lbl_sort),
+                    items: &items,
+                    on_dismiss: Action::ToggleSortPopover,
+                    anchor_top: Some(t.header_height + t.gap_sm),
+                    anchor_right: Some(t.margin),
                 },
             );
         }
@@ -1465,19 +1460,26 @@ pub fn view_settings(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                             },
                         );
                     } else {
-                        toggle_row(
+                        let rows = [
+                            SettingsRow::Toggle {
+                                label: &lbl_crop,
+                                description: None,
+                                checked: app.prefs.crop_borders,
+                                on_toggle: Action::ToggleCropBorders,
+                            },
+                            SettingsRow::Toggle {
+                                label: &lbl_night,
+                                description: None,
+                                checked: app.prefs.night_mode,
+                                on_toggle: Action::ToggleDarkMode,
+                            },
+                        ];
+                        render_settings_sections(
                             ui,
-                            &lbl_crop,
-                            None,
-                            app.prefs.crop_borders,
-                            Action::ToggleCropBorders,
-                        );
-                        toggle_row(
-                            ui,
-                            &lbl_night,
-                            None,
-                            app.prefs.night_mode,
-                            Action::ToggleDarkMode,
+                            &[SettingsSection {
+                                title: None,
+                                rows: &rows,
+                            }],
                         );
                     }
 
