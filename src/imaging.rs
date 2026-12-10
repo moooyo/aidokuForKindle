@@ -3,20 +3,63 @@
 //! direct-luma JPEG/WebP/PNG decoding directly to `kindle-imaging`.
 
 use std::fs;
-use std::io::Cursor;
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
-use image::{GrayImage, ImageReader, Limits};
+use anyhow::{Context, Result, bail, ensure};
 use kindle_comic_kit::render::shared_decode_buffer_pool;
 use kindle_imaging::{
     FitMode, FitOptions, ImageAdmissionLimits, PngDecodeError, SourceRect, TurboJpegError,
     apply_lut_inplace, apply_spatial_dither, build_linear_contrast_lut,
-    decode_png_direct_luma_with_cancel, decode_turbo_jpeg_gray_with_cancel,
-    decode_webp_direct_luma_pooled, detect_content_crop_box, luma_a8_to_gray_with_cancel,
-    plan_image_fit, resize_gray_triangle_q15, rgb8_to_gray_with_cancel, rgba8_to_gray_with_cancel,
-    validate_dimensions, validate_encoded_len,
+    decode_png_any_luma_with_cancel, decode_turbo_jpeg_gray_with_cancel,
+    decode_webp_direct_luma_pooled, detect_content_crop_box, plan_image_fit,
+    resize_gray_triangle_q15, validate_encoded_len,
 };
+
+/// Lightweight owned 8-bit grayscale image buffer avoiding a runtime dependency
+/// on the `image` crate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrayImage {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+impl GrayImage {
+    pub fn from_raw(width: u32, height: u32, pixels: Vec<u8>) -> Option<Self> {
+        let expected = (width as usize).checked_mul(height as usize)?;
+        (pixels.len() == expected).then_some(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub const fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    pub fn as_raw(&self) -> &Vec<u8> {
+        &self.pixels
+    }
+
+    pub fn into_raw(self) -> Vec<u8> {
+        self.pixels
+    }
+}
+
+impl AsMut<[u8]> for GrayImage {
+    fn as_mut(&mut self) -> &mut [u8] {
+        &mut self.pixels
+    }
+}
 
 pub use kindle_imaging::SpatialDither;
 pub use kindle_imaging::decode_scheduler::{
@@ -180,57 +223,18 @@ pub fn decode_gray_raw_with_cancel(
         }
     }
 
-    // 3. Fast row-streaming 8-bit PNG-to-Gray8 path.
+    // 3. Direct and expanded PNG-to-Gray8 path (supports 1/2/4/8/16-bit, indexed, interlaced).
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        match decode_png_direct_luma_with_cancel(
-            bytes,
-            limits,
-            Some(pool),
-            &cancelled,
-        ) {
+        match decode_png_any_luma_with_cancel(bytes, limits, Some(pool), &cancelled) {
             Ok(decoded) => return Ok(decoded),
             Err(PngDecodeError::Cancelled) => return Err(DecodeCancelled.into()),
-            Err(PngDecodeError::LimitExceeded(msg)) => anyhow::bail!("{msg}"),
-            Err(PngDecodeError::Unsupported | PngDecodeError::Invalid(_)) => {}
+            Err(PngDecodeError::LimitExceeded(msg)) => bail!("{msg}"),
+            Err(PngDecodeError::Invalid(msg)) => bail!("{msg}"),
+            Err(PngDecodeError::Unsupported) => bail!("Unsupported PNG variant"),
         }
     }
 
-    // 4. General fallback (GIF, interlaced/indexed/16-bit PNG, CMYK JPEG).
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .context("Recognize image format")?;
-    let mut img_limits = Limits::default();
-    img_limits.max_image_width = Some(MAX_SOURCE_WIDTH);
-    img_limits.max_image_height = Some(MAX_SOURCE_HEIGHT);
-    img_limits.max_alloc = Some(MAX_DECODE_BYTES);
-    reader.limits(img_limits);
-    let dyn_img = reader.decode().context("Decode manga image")?;
-    let (w, h) = (dyn_img.width(), dyn_img.height());
-    validate_dimensions(w, h, 1, &limits).map_err(|err| anyhow::anyhow!("{err}"))?;
-    let cancel_check = || if cancelled() { Err(DecodeCancelled) } else { Ok(()) };
-
-    let pixel_count = (w as usize).saturating_mul(h as usize);
-    let pixels = match dyn_img {
-        image::DynamicImage::ImageLuma8(gray) => gray.into_raw(),
-        image::DynamicImage::ImageLumaA8(la) => {
-            luma_a8_to_gray_with_cancel(la.as_raw(), pixel_count, cancel_check)
-                .map_err(|_| anyhow::Error::from(DecodeCancelled))?
-        }
-        image::DynamicImage::ImageRgb8(rgb) => {
-            rgb8_to_gray_with_cancel(rgb.as_raw(), pixel_count, cancel_check)
-                .map_err(|_| anyhow::Error::from(DecodeCancelled))?
-        }
-        image::DynamicImage::ImageRgba8(rgba) => {
-            rgba8_to_gray_with_cancel(rgba.as_raw(), pixel_count, cancel_check)
-                .map_err(|_| anyhow::Error::from(DecodeCancelled))?
-        }
-        other => {
-            let rgba = other.into_rgba8();
-            rgba8_to_gray_with_cancel(rgba.as_raw(), pixel_count, cancel_check)
-                .map_err(|_| anyhow::Error::from(DecodeCancelled))?
-        }
-    };
-    Ok((w, h, pixels))
+    bail!("Unsupported or corrupt manga image format")
 }
 
 /// Validate compressed page bytes within Kindle's memory and dimension budgets.

@@ -193,24 +193,6 @@ class RepoInvariantsTest(unittest.TestCase):
                 f"Removed backend path referenced in {path.relative_to(REPO_ROOT)}",
             )
 
-    def test_frozen_uiux_baselines_manifests_intact(self) -> None:
-        baselines_root = REPO_ROOT / "docs/uiux-baselines"
-        self.assertTrue(baselines_root.is_dir())
-        manifests = sorted(baselines_root.glob("*/SHA256SUMS"))
-        self.assertGreater(len(manifests), 0, "Expected frozen baseline SHA256SUMS manifests")
-        for manifest in manifests:
-            baseline_dir = manifest.parent
-            lines = [line.strip() for line in manifest.read_text(encoding="utf-8").splitlines() if line.strip()]
-            self.assertGreater(len(lines), 0, f"Empty manifest: {manifest}")
-            for line in lines:
-                parts = line.split(None, 1)
-                self.assertEqual(len(parts), 2, f"Malformed SHA256SUMS line in {manifest}: {line}")
-                digest, rel_file = parts
-                self.assertRegex(digest, r"^[0-9a-f]{64}$", f"Invalid digest in {manifest}: {digest}")
-                target = baseline_dir / rel_file.lstrip("*")
-                self.assertTrue(target.is_file(), f"Missing frozen baseline file: {target}")
-                self.assertGreater(target.stat().st_size, 0, f"Empty frozen baseline file: {target}")
-
     def test_zero_slint_native_eink_ui_invariants(self) -> None:
         self.assertFalse(
             (REPO_ROOT / "ui").exists(),

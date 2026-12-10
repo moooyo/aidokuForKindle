@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use anyhow::Result;
-use image::GrayImage;
+use crate::imaging::GrayImage;
 use kindle_comic_kit::render::{self as kdk_render, ComicRenderOptions};
 use kindle_comic_kit::{
     ComicPageDecoder, CoverThumbConfig, CoverThumbStore, DecodedGrayPage, PreparedComicPage,

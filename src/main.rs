@@ -415,13 +415,11 @@ fn run_debug_source(
                 .with_context(|| format!("read fetched page {}", local_path.display()))?;
             let bytes = raw.len() as u64;
             ensure!(bytes > 0, "fetched page {idx} is 0 bytes");
-            let decoded = image::load_from_memory(&raw)
-                .with_context(|| format!("decode fetched page {idx} image bytes"))?
-                .to_luma8();
-            let (w, h) = decoded.dimensions();
+            let (w, h, pixels) = aidoku_kindle::imaging::decode_gray_raw(&raw)
+                .with_context(|| format!("decode fetched page {idx} image bytes"))?;
             ensure!(w > 0 && h > 0, "decoded page {idx} has empty dimensions");
-            let min_luma = decoded.pixels().map(|p| p[0]).min().unwrap_or(255);
-            let max_luma = decoded.pixels().map(|p| p[0]).max().unwrap_or(0);
+            let min_luma = pixels.iter().copied().min().unwrap_or(255);
+            let max_luma = pixels.iter().copied().max().unwrap_or(0);
             if min_luma >= max_luma {
                 all_decoded = false;
             }
