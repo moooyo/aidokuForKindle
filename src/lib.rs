@@ -15,3 +15,8 @@ pub mod store;
 pub fn tr(key: &str) -> String {
     localization::translate(key)
 }
+
+#[inline]
+pub fn tr_ref<'a>(key: &'a str) -> &'a str {
+    localization::text_ref(key)
+}

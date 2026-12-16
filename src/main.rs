@@ -694,7 +694,7 @@ fn run_kindle_interactive(
         let _ = core
             .runtime()
             .fonts()
-            .save_warm_cache(&root_dir.join("eink-glyph-cache.bin"), fp, 256);
+            .save_warm_cache(&root_dir.join("eink-glyph-cache.bin"), fp, 512);
     }
 
     // Record `KHOT0001` cold-boot hot pages so `aidoku-launcher` warms cold starts.

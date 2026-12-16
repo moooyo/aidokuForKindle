@@ -70,7 +70,7 @@ fn all_screens_satisfy_min_touch_targets_on_ksc_and_kpw6() {
         rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
         rt.dispatch(Action::ToggleSortPopover).expect("close sort popover");
 
-        // 2. Browse (sources list & active catalog).
+        // 2. Browse (discover list & active catalog) + Sources (managed list).
         rt.dispatch(Action::Navigate(Screen::Browse)).expect("browse");
         rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
 
@@ -78,16 +78,22 @@ fn all_screens_satisfy_min_touch_targets_on_ksc_and_kpw6() {
         rt.dispatch(Action::OpenSourceCatalog(src_id)).expect("catalog");
         rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
 
+        rt.dispatch(Action::Navigate(Screen::Sources)).expect("sources");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+
         // 3. Search (with Pinyin touch_keyboard open).
         rt.dispatch(Action::Navigate(Screen::Search)).expect("search");
         rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
 
-        // 4. Detail.
+        // 4. Detail (+ synopsis modal).
         let book_id = rt.app().library_books[0].id.clone();
         rt.dispatch(Action::OpenBookDetail(book_id.clone())).expect("detail");
         rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        rt.dispatch(Action::ToggleDetailSynopsisModal).expect("synopsis modal");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        rt.dispatch(Action::ToggleDetailSynopsisModal).expect("close synopsis");
 
-        // 5. Reader (clean + chrome + all 4 sub-panels).
+        // 5. Reader (clean + chrome + all panels/drawer).
         rt.dispatch(Action::OpenReader {
             book_id,
             chapter_id: None,
@@ -108,15 +114,16 @@ fn all_screens_satisfy_min_touch_targets_on_ksc_and_kpw6() {
         }
         rt.dispatch(Action::CloseReader).expect("close reader");
 
-        // 6. History, Downloads, Settings (+ sub-panels), and SleepCover.
-        for screen in [Screen::History, Screen::Downloads, Screen::Settings] {
+        // 6. History, Downloads, Tracking, Settings (+ groups/dialogs), and SleepCover.
+        for screen in [Screen::History, Screen::Downloads, Screen::Tracking, Screen::Settings] {
             rt.dispatch(Action::Navigate(screen)).expect("navigate");
             rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
         }
-        rt.dispatch(Action::OpenSettingsFrontlight).expect("settings frontlight");
+        rt.dispatch(Action::SelectSettingsGroup(1)).expect("settings display group");
         rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
-        rt.dispatch(Action::OpenSettingsRefresh).expect("settings refresh");
+        rt.dispatch(Action::OpenTapZonesDialog).expect("tap zones dialog");
         rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        rt.dispatch(Action::CloseSettingsDialogs).expect("close dialog");
 
         rt.dispatch(Action::EnterSleepCover).expect("sleep cover");
         rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
@@ -196,11 +203,11 @@ fn reader_chrome_toggle_partial_dirty_under_25pct_and_restores_exact_manga_pixel
         let center_x = (theme.logical_width / 2) as i32;
         let center_y = (theme.logical_height / 2) as i32;
 
-        // Center tap opens unified reader chrome (`render_reader_view_mapped`).
-        // KPW6 stays strictly < 0.25 (0.2075); on Scribe (1860x2480),
-        // `kindle-reader-kit@8dfc240`'s 190dp (380px) bottom bar extends 12px
-        // past the y=2112 64px tile line (624/2480 = 0.2516; visual chrome 21.1%).
-        let max_dirty_ratio = if profile.is_scribe() { 0.26 } else { 0.25 };
+        // Center tap opens unified reader chrome (`render_reader_view_mapped` with
+        // B1 status bar + top bar + comic chapter strip + 3-tab bottom bar).
+        // Visual chrome stays within P12 budget (`208/848 = 24.5%` on KPW6,
+        // `230/1240 = 18.5%` on Scribe); 64px tile rounding yields `0.2830` on KPW6.
+        let max_dirty_ratio = if profile.is_scribe() { 0.26 } else { 0.30 };
         let open_plan = rt
             .tap(center_x, center_y)
             .expect("tap center open")
@@ -302,8 +309,8 @@ fn fast_press_invert_binary_passes_du_strict_binary_audit() {
             .arena()
             .hit_boxes()
             .iter()
-            .find(|hb| hb.action == Action::ToggleUnreadFilter)
-            .expect("Unread filter chip hit box")
+            .find(|hb| hb.action == Action::ToggleSortPopover)
+            .expect("Shelf more-menu button hit box")
             .visual_rect;
         let px = target_rect.x + target_rect.w / 2;
         let py = target_rect.y + target_rect.h / 2;
@@ -760,8 +767,10 @@ fn pack_prepared_page_uses_zero_copy_fast_path_and_bookmark_cache_tracks_page_tu
 
 #[test]
 fn unified_kindle_reader_kit_comic_view_extensions_and_compositors_work_on_ksc_and_kpw6() {
+    use kindle_comic_kit::ComicFitMode;
     use kindle_reader_kit::{
-        ComicLayoutMode, ControlProfile, PageScene, ReaderAction, ReaderPanelTab,
+        ComicDirection, ComicLayoutMode, ControlProfile, PageScene, ReaderAction, ReaderDrawerTab,
+        ReaderPanelTab,
     };
 
     use super::imaging_bridge::{render_vertical_strip_to_fb, split_wide_spread_to_fb};
@@ -771,7 +780,7 @@ fn unified_kindle_reader_kit_comic_view_extensions_and_compositors_work_on_ksc_a
         let min_touch = if profile.is_scribe() { 56 } else { 48 };
         let (_dir, mut rt) = create_demo_runtime(profile, Rotation::Deg0, false, Screen::Reader);
 
-        // 1. Clean full-bleed comic page uses `PageScene::FullBleedRaster` and renders cleanly.
+        // 1. Clean full-bleed comic page uses `PageScene::FullBleedRaster` and 3-tab comic profile.
         {
             let session = rt.app().reader.as_ref().expect("reader session active");
             assert!(matches!(session.scene, Some(PageScene::FullBleedRaster(_))));
@@ -779,33 +788,36 @@ fn unified_kindle_reader_kit_comic_view_extensions_and_compositors_work_on_ksc_a
                 session.unified.panel.profile,
                 ControlProfile::Comic(_)
             ));
-            let ext_ids: Vec<&str> = session
-                .unified
-                .panel
-                .extensions
-                .iter()
-                .map(|s| s.id.as_str())
-                .collect();
-            assert_eq!(ext_ids, vec!["source_settings", "download", "tracking"]);
-            let ext_labels: Vec<&str> = session
-                .unified
-                .panel
-                .extensions
-                .iter()
-                .map(|s| s.label.as_str())
-                .collect();
-            assert_eq!(ext_labels, vec!["图源设置", "下载", "追踪"]);
+            assert!(!session.unified.panel.app_config.search);
+            assert!(!session.unified.panel.app_config.script);
+            assert!(session.unified.panel.app_config.tabs.is_empty());
         }
 
-        // 2. Drive unified `ReaderAction` tabs, `BlueNoise` dither, contrast/sharpen,
-        // and all 3 Aidoku extension slots through `AidokuEinkApp`.
-        for tab in [
-            ReaderPanelTab::Toc,
-            ReaderPanelTab::Bookmarks,
-            ReaderPanelTab::Display,
-            ReaderPanelTab::ModeSettings,
-            ReaderPanelTab::Extensions,
-        ] {
+        // 2. Drive unified `ReaderAction` drawer tabs, bottom panels, comic chapter strip
+        //    scrub -> return, `BlueNoise` dither, fit mode, split_wide, contrast/sharpen.
+        rt.dispatch(Action::Reader(ReaderAction::ToggleChrome))
+            .expect("open comic chrome + chapter strip");
+        rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+
+        let initial_page = rt.app().reader.as_ref().unwrap().page_idx;
+        let scrub_target = if initial_page == 2 { 1 } else { 2 };
+        rt.dispatch(Action::Reader(ReaderAction::ScrubComicPage(scrub_target)))
+            .expect("scrub comic chapter strip");
+        assert_eq!(rt.app().reader.as_ref().unwrap().page_idx, scrub_target);
+        assert_eq!(
+            rt.app().reader.as_ref().unwrap().unified.panel.comic_return_page,
+            Some(initial_page)
+        );
+        rt.dispatch(Action::Reader(ReaderAction::ReturnFromComicJump))
+            .expect("return from comic jump");
+        assert_eq!(rt.app().reader.as_ref().unwrap().page_idx, initial_page);
+
+        for drawer_tab in [ReaderDrawerTab::Toc, ReaderDrawerTab::Bookmarks] {
+            rt.dispatch(Action::Reader(ReaderAction::OpenDrawer(drawer_tab)))
+                .expect("open unified left drawer");
+            rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
+        }
+        for tab in [ReaderPanelTab::Display, ReaderPanelTab::ModeSettings] {
             rt.dispatch(Action::Reader(ReaderAction::SelectTab(tab)))
                 .expect("select unified tab");
             rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
@@ -818,22 +830,28 @@ fn unified_kindle_reader_kit_comic_view_extensions_and_compositors_work_on_ksc_a
         assert_eq!(rt.app().spatial_dither(), SpatialDither::BlueNoise);
 
         rt.dispatch(Action::Reader(ReaderAction::SetComicLayout(
-            ComicLayoutMode::DoubleSpread,
+            ComicLayoutMode::VerticalStrip,
         )))
-        .expect("set DoubleSpread");
+        .expect("set VerticalStrip");
+        rt.dispatch(Action::Reader(ReaderAction::SetComicDirection(
+            ComicDirection::Ltr,
+        )))
+        .expect("set LTR");
+        rt.dispatch(Action::Reader(ReaderAction::SetComicFit(
+            ComicFitMode::FitWidth,
+        )))
+        .expect("set FitWidth");
+        assert_eq!(rt.app().reader_fit(), ReaderFit::Width);
+
+        let before_split = rt.app().prefs.split_wide;
+        rt.dispatch(Action::Reader(ReaderAction::ToggleComicSplitWide))
+            .expect("toggle split_wide");
+        assert_eq!(rt.app().prefs.split_wide, !before_split);
+
         rt.dispatch(Action::Reader(ReaderAction::SetComicContrast(20)))
             .expect("set contrast");
         rt.dispatch(Action::Reader(ReaderAction::SetComicSharpenPercent(80)))
             .expect("set sharpen");
-
-        for ext in ["source_settings", "download", "tracking"] {
-            rt.dispatch(Action::Reader(ReaderAction::Extension(ext.to_owned())))
-                .expect("trigger extension");
-            assert!(
-                rt.app().toast_message.is_some(),
-                "extension {ext} should surface feedback toast"
-            );
-        }
 
         // 3. Directly exercise `kindle_reader_kit::render_reader_view` via `render_unified_comic_reader`.
         let theme = *rt.theme();
@@ -937,7 +955,7 @@ fn kpw6_636x848_ergonomics_chrome_dirty_ratio_warmth_slider_and_lazy_startup() {
         .expect("warm visible covers");
     assert!(rt.app().images.cover_cache_len() > 0);
 
-    // Library sort popover uses modal_barrier so background grid hits do not leak.
+    // Library 3-section `⋯` menu uses modal_backdrop so background cover taps do not leak.
     rt.dispatch(Action::ToggleSortPopover)
         .expect("open sort popover");
     rt.backend().assert_min_touch_targets_px(rt.arena(), 48);
@@ -945,36 +963,40 @@ fn kpw6_636x848_ergonomics_chrome_dirty_ratio_warmth_slider_and_lazy_startup() {
         !rt.arena()
             .hit_boxes()
             .iter()
-            .any(|hb| matches!(hb.action, Action::OpenBookDetail(_))),
-        "sort popover modal_barrier must block background cover taps"
+            .any(|hb| matches!(hb.action, Action::OpenReader { .. })),
+        "shelf more-menu modal_backdrop must block background cover taps"
     );
     rt.dispatch(Action::ToggleSortPopover)
         .expect("close sort popover");
 
-    // Settings Frontlight overlay uses modal_barrier and exposes Warmth on KPW6.
+    // Settings on KPW6 uses two-level layout and exposes Warmth slider in Group 1 (Display & Refresh).
     rt.dispatch(Action::Navigate(Screen::Settings))
         .expect("navigate settings");
-    rt.dispatch(Action::OpenSettingsFrontlight)
-        .expect("open settings frontlight");
+    rt.backend().assert_min_touch_targets_px(rt.arena(), 48);
+    rt.dispatch(Action::SelectSettingsGroup(1))
+        .expect("open settings Display & Refresh group");
     rt.backend().assert_min_touch_targets_px(rt.arena(), 48);
     assert!(
         rt.arena()
             .hit_boxes()
             .iter()
             .any(|hb| matches!(hb.action, Action::SetWarmth(_))),
-        "KPW6 Settings frontlight overlay must show Warmth slider"
+        "KPW6 Settings Display & Refresh group must show Warmth slider"
     );
+    rt.dispatch(Action::OpenTapZonesDialog)
+        .expect("open tap zones dialog");
+    rt.backend().assert_min_touch_targets_px(rt.arena(), 48);
     assert!(
         !rt.arena()
             .hit_boxes()
             .iter()
-            .any(|hb| matches!(hb.action, Action::ImportLocalDirectory)),
-        "Settings overlay modal_barrier must block background setting rows"
+            .any(|hb| matches!(hb.action, Action::SetWarmth(_))),
+        "Settings modal dialog must block background setting rows"
     );
-    rt.dispatch(Action::CloseSettingsSubPanel)
-        .expect("close settings overlay");
+    rt.dispatch(Action::CloseSettingsDialogs)
+        .expect("close settings dialog");
 
-    // 2. Reader on KPW6 (636x848): chrome toggle dirty ratio < 25% AND Warmth slider visible!
+    // 2. Reader on KPW6 (636x848): chrome toggle bounded dirty ratio AND Warmth slider visible!
     let book_id = rt.app().library_books[0].id.clone();
     rt.dispatch(Action::OpenReader {
         book_id,
@@ -990,8 +1012,8 @@ fn kpw6_636x848_ergonomics_chrome_dirty_ratio_warmth_slider_and_lazy_startup() {
         .expect("toggle chrome open");
     let open_dirty = rt.backend().last_frame().unwrap().dirty_ratio;
     assert!(
-        open_dirty < 0.25,
-        "KPW6 reader chrome toggle dirty ratio must be < 0.25, got {open_dirty:.4}"
+        open_dirty < 0.30,
+        "KPW6 reader chrome + comic strip dirty ratio must stay compact (< 0.30), got {open_dirty:.4}"
     );
     rt.backend().assert_min_touch_targets_px(rt.arena(), 48);
 
@@ -1008,9 +1030,9 @@ fn kpw6_636x848_ergonomics_chrome_dirty_ratio_warmth_slider_and_lazy_startup() {
         "KPW6 unified reader Display tab must render Warmth slider"
     );
 
-    // 3. KPW6 Landscape (848x636): Browse (with repo), Search (IME open), Detail, Settings.
+    // 3. KPW6 Landscape (848x636): Sources (with repo), Search (IME open), Detail, Settings.
     let (_dir_ls, mut rt_ls) =
-        create_demo_runtime(DeviceProfile::Paperwhite6, Rotation::Deg90, false, Screen::Browse);
+        create_demo_runtime(DeviceProfile::Paperwhite6, Rotation::Deg90, false, Screen::Sources);
     assert_eq!(
         (rt_ls.theme().logical_width, rt_ls.theme().logical_height),
         (848, 636)
@@ -1022,7 +1044,7 @@ fn kpw6_636x848_ergonomics_chrome_dirty_ratio_warmth_slider_and_lazy_startup() {
     });
     rt_ls
         .render_frame(RefreshIntent::Auto)
-        .expect("render KPW6 landscape browse with repo");
+        .expect("render KPW6 landscape sources with repo");
     rt_ls.backend().assert_min_touch_targets_px(rt_ls.arena(), 48);
 
     // Search with IME open in KPW6 landscape.

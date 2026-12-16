@@ -133,7 +133,7 @@ fn run_perf_bench_on_backend_with_info<B: DisplayBackend>(
         };
         let _ = runtime
             .fonts()
-            .save_warm_cache(&root_dir.join("eink-glyph-cache.bin"), fp, 256);
+            .save_warm_cache(&root_dir.join("eink-glyph-cache.bin"), fp, 512);
     }
 
     // 2. Open manga reader on the primary/first book — NO bench-only prewarm!
