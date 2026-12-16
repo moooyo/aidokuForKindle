@@ -168,7 +168,13 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         .categories
         .iter()
         .enumerate()
-        .map(|(idx, name)| (name.as_str(), Action::SelectCategory(idx)))
+        .map(|(idx, name)| {
+            let label = match name.as_str() {
+                "reading" | "planned" | "completed" => tr_ref(name.as_str()),
+                other => other,
+            };
+            (label, Action::SelectCategory(idx))
+        })
         .collect();
 
     let finished_lbl = tr_ref("finished_reading");
