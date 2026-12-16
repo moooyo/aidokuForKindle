@@ -136,6 +136,27 @@ fn run_perf_bench_on_backend_with_info<B: DisplayBackend>(
             .save_warm_cache(&root_dir.join("eink-glyph-cache.bin"), fp, 512);
     }
 
+    // Record `KHOT0001` startup hot pages (`hot-pages.v1`) so subsequent cold
+    // boots via `aidoku-launcher` prefetch the hot ELF pages in parallel with
+    // D-Bus/WM handoff instead of faulting the 9.1 MiB binary synchronously.
+    #[cfg(target_os = "linux")]
+    {
+        let root_dir = if runtime.app().demo {
+            runtime
+                .app()
+                .data_dir
+                .parent()
+                .unwrap_or(&runtime.app().data_dir)
+        } else {
+            &runtime.app().data_dir
+        };
+        let hp_cfg = kindle_hot_pages::RecordConfig {
+            requested_flags: crate::hot_pages::FLAG_CJK,
+            ..kindle_hot_pages::RecordConfig::default()
+        };
+        let _ = kindle_hot_pages::record_current_exe(&root_dir.join("hot-pages.v1"), None, &hp_cfg);
+    }
+
     // 2. Open manga reader on the primary/first book — NO bench-only prewarm!
     let book_id = runtime
         .app()

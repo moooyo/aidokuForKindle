@@ -308,6 +308,17 @@ impl Store {
         )
     }
 
+    /// Startup Frame #1 fast path: load only `in_library = 1` books without
+    /// scanning or deserializing cached non-library browse/catalog rows.
+    pub fn library_books(&self) -> Result<Vec<Book>> {
+        query_documents(
+            &self.connection,
+            "SELECT document FROM books WHERE in_library = 1
+             ORDER BY updated_at DESC, title COLLATE NOCASE, id",
+            [],
+        )
+    }
+
     /// Include cached catalog entries without decoding books owned by other sources.
     pub fn books_for_source(&self, source_id: &str) -> Result<Vec<Book>> {
         query_documents(

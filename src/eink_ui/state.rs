@@ -462,6 +462,7 @@ pub struct AidokuEinkApp {
 
     // Browse & Sources state
     pub sources: Vec<SourceConfig>,
+    pub sources_loaded: bool,
     pub sources_page: usize,
     pub active_source_id: Option<String>,
     pub active_source_filters: Vec<SourceFilter>,
@@ -564,10 +565,17 @@ impl AidokuEinkApp {
         // Restore persisted interface language (defaults to Simplified Chinese `zh-CN`).
         crate::localization::set_language(&prefs.language);
 
-        let mut sources = store.sources().unwrap_or_default();
-        if sources.is_empty() && config.demo {
-            sources = demo::sources();
-        }
+        // Defer `store.sources()` query off Frame #1 when booting straight into Library.
+        let load_sources_now = config.initial_screen != Screen::Library;
+        let sources = if load_sources_now {
+            let mut s = store.sources().unwrap_or_default();
+            if s.is_empty() && config.demo {
+                s = demo::sources();
+            }
+            s
+        } else {
+            Vec::new()
+        };
 
         let refresh_preset = prefs.display_mode.to_refresh_preset();
         let full_refresh_every = prefs.refresh_every;
@@ -616,6 +624,7 @@ impl AidokuEinkApp {
             shelf_jump_group: 0,
             library_page: 0,
             sources,
+            sources_loaded: load_sources_now,
             sources_page: 0,
             active_source_id: None,
             active_source_filters: Vec::new(),
@@ -951,9 +960,23 @@ impl AidokuEinkApp {
         }
     }
 
+    pub fn ensure_sources_loaded(&mut self) {
+        if self.sources_loaded {
+            return;
+        }
+        let mut s = self.store.sources().unwrap_or_default();
+        if s.is_empty() && self.demo {
+            s = demo::sources();
+        }
+        self.sources = s;
+        self.sources_loaded = true;
+        if let Some(ref mut worker) = self.source_worker {
+            worker.update_sources(self.sources.clone());
+        }
+    }
+
     fn reload_library_metadata(&mut self) {
-        let all = self.store.books().unwrap_or_default();
-        self.library_books = all.into_iter().filter(|b| b.in_library).collect();
+        self.library_books = self.store.library_books().unwrap_or_default();
 
         let all_label = tr("suite.shelf.filter_all");
         let mut cats = vec![all_label];
@@ -2251,12 +2274,15 @@ impl EinkApp for AidokuEinkApp {
                         self.screen = Screen::Library;
                     }
                     Screen::Browse => {
+                        self.ensure_sources_loaded();
                         self.screen = Screen::Browse;
                     }
                     Screen::Sources => {
+                        self.ensure_sources_loaded();
                         self.screen = Screen::Sources;
                     }
                     Screen::Search => {
+                        self.ensure_sources_loaded();
                         self.screen = Screen::Search;
                         self.search_input.open_ime(
                             &mut self.ime,
@@ -2277,6 +2303,7 @@ impl EinkApp for AidokuEinkApp {
                         self.screen = Screen::Tracking;
                     }
                     Screen::Settings => {
+                        self.ensure_sources_loaded();
                         self.reload_downloads();
                         self.refresh_cache_stats();
                         self.screen = Screen::Settings;
@@ -3542,6 +3569,7 @@ impl EinkApp for AidokuEinkApp {
                 }
             }
             Action::WarmVisibleCovers => {
+                self.ensure_sources_loaded();
                 if !self.offline
                     && self.store.has_unfinished_downloads().unwrap_or(false)
                     && let Some(ref worker) = self.source_worker

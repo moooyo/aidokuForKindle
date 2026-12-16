@@ -34,7 +34,7 @@ fi
 kindle_maybe_exec_native \
     "${AIDOKU_LAUNCHER_MODE:-native}" \
     "$_use_cache" \
-    /var/local/aidoku-app-cache/app/aidoku-launcher \
+    /var/local/aidoku-app-cache/aidoku-launcher \
     "$APP_DIR/aidoku-launcher" \
     "$@"
 
