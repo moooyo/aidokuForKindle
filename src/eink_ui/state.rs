@@ -28,7 +28,7 @@ use kindle_comic_kit::{
     ReaderTurnIntent, ReadingMode, SpreadOptions, SpreadPair, compose_comic_viewport,
 };
 use kindle_eink_ui::{
-    AdmissionPolicy, AppContext, AppProxy, EinkApp, Gesture, GrayImageRef, KeyboardAction,
+    AdmissionPolicy, AppContext, AppProxy, EinkApp, Gesture, GrayImageRef, IconId, KeyboardAction,
     KeyboardOutcome, RefreshIntent, Rotation, SurfaceGeometry, TextInputState, Ui,
 };
 use kindle_hw::epdc::FrameRenderSpec;
@@ -40,9 +40,9 @@ use kindle_hw::refresh_policy::{RefreshPolicyConfig, RefreshPreset};
 use kindle_hw::status::{SystemStatusProvider, SystemStatusSnapshot};
 use kindle_ime::ImeController;
 use kindle_reader_kit::{
-    ComicControlState, ComicDirection, ComicLayoutMode, ControlProfile, NavigationRequest,
-    PageScene, ReaderAction, ReaderAppConfig, ReaderController, ReaderDrawerState,
-    ReaderDrawerTab, ReaderPanelTab, TocItem,
+    BookmarkEntry, ComicControlState, ComicDirection, ComicLayoutMode, ControlProfile,
+    NavigationRequest, PageScene, PanelActionButton, PanelRow, ReaderAction, ReaderAppConfig,
+    ReaderAppTab, ReaderController, ReaderDrawerState, ReaderDrawerTab, ReaderPanelTab, TocItem,
 };
 
 use crate::cache::CacheManager;
@@ -219,6 +219,7 @@ pub struct ReaderSession {
 pub enum Action {
     // Navigation
     Navigate(Screen),
+    NavigateBack,
     OpenBookDetail(String),
     OpenSourceCatalog(String),
     BackFromSourceCatalog,
@@ -429,7 +430,7 @@ pub struct AidokuEinkApp {
     pub font_info: Option<FontLoadInfo>,
 
     pub screen: Screen,
-    pub prev_screen: Option<Screen>,
+    pub nav_stack: Vec<Screen>,
     pub sleep_cover_active: bool,
 
     // System status bar snapshot (`SystemStatusProvider`)
@@ -438,6 +439,7 @@ pub struct AidokuEinkApp {
 
     // Preferences & display policy
     pub prefs: Preferences,
+    pub comic_rtl: bool,
     pub tap_zone_preset: TapZonePreset,
     pub refresh_preset: RefreshPreset,
     pub full_refresh_every: u32,
@@ -487,6 +489,7 @@ pub struct AidokuEinkApp {
     pub detail_book: Option<Book>,
     pub detail_chapters: Vec<Chapter>,
     pub detail_bookmarks: Vec<Bookmark>,
+    pub detail_current_chapter_id: Option<String>,
     pub detail_filter: DetailFilter,
     pub detail_sort_asc: bool,
     pub detail_synopsis_open: bool,
@@ -580,6 +583,7 @@ impl AidokuEinkApp {
         let refresh_preset = prefs.display_mode.to_refresh_preset();
         let full_refresh_every = prefs.refresh_every;
         let tap_zone_preset = tap_zone_from_pref(&prefs.tap_layout);
+        let comic_rtl = prefs.reading_direction != "ltr";
 
         let mut status_provider = SystemStatusProvider::new();
         let status_snapshot = status_provider.snapshot(Instant::now());
@@ -599,11 +603,12 @@ impl AidokuEinkApp {
             source_worker: None,
             font_info: None,
             screen: Screen::Library,
-            prev_screen: None,
+            nav_stack: Vec::new(),
             sleep_cover_active: false,
             status_provider,
             status_snapshot,
             prefs,
+            comic_rtl,
             tap_zone_preset,
             refresh_preset,
             full_refresh_every,
@@ -645,6 +650,7 @@ impl AidokuEinkApp {
             detail_book: None,
             detail_chapters: Vec::new(),
             detail_bookmarks: Vec::new(),
+            detail_current_chapter_id: None,
             detail_filter: DetailFilter::All,
             detail_sort_asc: true,
             detail_synopsis_open: false,
@@ -760,18 +766,17 @@ impl AidokuEinkApp {
 
     fn comic_control_state_from_prefs(&self) -> ComicControlState {
         let mode = self.reading_mode();
-        let dir_from_pref = if self.reading_direction() == ReadingDirection::LeftToRight {
-            ComicDirection::Ltr
-        } else {
+        let dir_from_pref = if self.comic_rtl {
             ComicDirection::Rtl
+        } else {
+            ComicDirection::Ltr
         };
         let (layout_mode, direction) = match mode {
             ReadingMode::VerticalStrip => (ComicLayoutMode::VerticalStrip, dir_from_pref),
             ReadingMode::PanelSplit => (ComicLayoutMode::PanelSplit, dir_from_pref),
             ReadingMode::LeftToRight => (ComicLayoutMode::Single, ComicDirection::Ltr),
-            ReadingMode::RightToLeft | ReadingMode::DoubleSpread => {
-                (ComicLayoutMode::Single, ComicDirection::Rtl)
-            }
+            ReadingMode::RightToLeft => (ComicLayoutMode::Single, ComicDirection::Rtl),
+            ReadingMode::DoubleSpread => (ComicLayoutMode::Single, dir_from_pref),
         };
         let fit_mode = match self.reader_fit() {
             ReaderFit::Width => ComicFitMode::FitWidth,
@@ -813,6 +818,7 @@ impl AidokuEinkApp {
         let tap_zone = self.tap_zone_preset;
 
         if let Some(ref mut session) = self.reader {
+            session.controller.set_tap_zone_preset(tap_zone);
             session.unified.set_tap_zone_preset(tap_zone);
             session.unified.panel.display.dark_mode = dark_mode;
             session.unified.panel.display.set_brightness(brightness);
@@ -1217,6 +1223,334 @@ impl AidokuEinkApp {
         self.downloads = self.store.downloads().unwrap_or_default();
     }
 
+    fn push_nav_history(&mut self, from: Screen) {
+        if self.nav_stack.last() != Some(&from) {
+            self.nav_stack.push(from);
+            if self.nav_stack.len() > 16 {
+                self.nav_stack.remove(0);
+            }
+        }
+    }
+
+    fn warm_visible_browse_covers(&mut self) {
+        let page_size = self.library_page_size().max(1);
+        let start = self.browse_page * page_size;
+        let to_warm: Vec<Book> = self
+            .browse_books
+            .iter()
+            .skip(start)
+            .take(page_size)
+            .cloned()
+            .collect();
+        for b in &to_warm {
+            self.load_cover_for_book(b, 320, 420);
+        }
+    }
+
+    fn warm_visible_search_covers(&mut self, per_page: usize) {
+        let per_page = per_page.max(1);
+        let start = self.search_page * per_page;
+        let to_warm: Vec<Book> = self
+            .search_results
+            .iter()
+            .skip(start)
+            .take(per_page)
+            .cloned()
+            .collect();
+        for b in &to_warm {
+            self.load_cover_for_book(b, 320, 420);
+        }
+    }
+
+    fn detail_filtered_item_count(&self) -> usize {
+        match self.detail_filter {
+            DetailFilter::All => self.detail_chapters.len(),
+            DetailFilter::Unread => self.detail_chapters.iter().filter(|c| !c.read).count(),
+            DetailFilter::Cached => self.detail_chapters.iter().filter(|c| c.downloaded).count(),
+            DetailFilter::Bookmarks => self.detail_bookmarks.len(),
+        }
+    }
+
+    fn sync_unified_bookmarks(&mut self) {
+        let Some(ref mut session) = self.reader else {
+            return;
+        };
+        let book_bookmarks = self.store.bookmarks(&session.book.id).unwrap_or_default();
+        let active_ch_id = session.chapters[session.chapter_idx].id.clone();
+        session.bookmarked_pages = book_bookmarks
+            .iter()
+            .filter(|bm| bm.chapter_id == active_ch_id)
+            .map(|bm| bm.page)
+            .collect();
+        session.bookmarked = session.bookmarked_pages.contains(&(session.page_idx as u32));
+        for (idx, item) in session.toc.iter_mut().enumerate() {
+            if let Some(ch) = session.chapters.get(idx) {
+                item.has_bookmark = book_bookmarks.iter().any(|bm| bm.chapter_id == ch.id);
+            }
+        }
+        let entries: Vec<BookmarkEntry> = book_bookmarks
+            .iter()
+            .filter_map(|bm| {
+                let ch_idx = session.chapters.iter().position(|c| c.id == bm.chapter_id)?;
+                let ch = &session.chapters[ch_idx];
+                let display_page = if ch.page_count > 0 {
+                    (bm.page + 1).min(ch.page_count)
+                } else {
+                    bm.page + 1
+                };
+                let location_meta = localization::format(
+                    "suite.list.jump_page_fmt",
+                    &[("page", display_page.to_string())],
+                );
+                Some(BookmarkEntry {
+                    chapter_index: ch_idx,
+                    page_index: bm.page as usize,
+                    byte_offset: 0,
+                    label: ch.title.clone(),
+                    location_meta,
+                })
+            })
+            .collect();
+        session.unified.set_bookmarks(entries);
+    }
+
+    fn build_reader_app_config(
+        &self,
+        book: &Book,
+        chapter: &Chapter,
+        page_count: usize,
+        has_next_undownloaded: bool,
+    ) -> ReaderAppConfig {
+        let source_name = self
+            .sources
+            .iter()
+            .find(|s| s.id == book.source_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| book.source_id.clone());
+        let page_unit = tr("pages_unit");
+        let chapter_summary = format!("{} · {}{page_unit}", chapter.title, page_count.max(1));
+
+        ReaderAppConfig {
+            search: false,
+            script: false,
+            tabs: vec![
+                ReaderAppTab {
+                    id: "download".to_owned(),
+                    label: tr("download"),
+                    icon: IconId::Download,
+                    rows: vec![PanelRow::Actions {
+                        label: tr("download"),
+                        buttons: vec![
+                            PanelActionButton::new(
+                                tr("reader_tab_this_chapter"),
+                                "download_current_chapter",
+                            )
+                            .with_enabled(!chapter.downloaded),
+                            PanelActionButton::new(
+                                tr("reader_tab_next_10_chapters"),
+                                "download_next_10_chapters",
+                            )
+                            .with_enabled(has_next_undownloaded),
+                        ],
+                    }],
+                },
+                ReaderAppTab {
+                    id: "source".to_owned(),
+                    label: tr("source"),
+                    icon: IconId::Source,
+                    rows: vec![
+                        PanelRow::Value {
+                            label: tr("source"),
+                            value: source_name,
+                            button: None,
+                        },
+                        PanelRow::Value {
+                            label: tr("reader_tab_this_chapter"),
+                            value: chapter_summary,
+                            button: Some(PanelActionButton::new(
+                                tr("reader_tab_reload"),
+                                "reload_chapter",
+                            )),
+                        },
+                    ],
+                },
+            ],
+        }
+    }
+
+    fn sync_reader_app_config(&mut self) {
+        let Some((book, chapter, page_count, has_next_undownloaded)) =
+            self.reader.as_ref().map(|session| {
+                let ch = session.chapters[session.chapter_idx].clone();
+                let has_next = session
+                    .chapters
+                    .iter()
+                    .skip(session.chapter_idx + 1)
+                    .any(|c| !c.downloaded);
+                (session.book.clone(), ch, session.pages.len(), has_next)
+            })
+        else {
+            return;
+        };
+        let app_config =
+            self.build_reader_app_config(&book, &chapter, page_count, has_next_undownloaded);
+        if let Some(ref mut session) = self.reader {
+            session.unified.panel.app_config = app_config;
+        }
+    }
+
+    fn enqueue_reader_chapter_downloads(&mut self, max_chapters: usize) {
+        let Some((book, pending)) = self.reader.as_ref().map(|session| {
+            let chapters: Vec<Chapter> = if max_chapters == 1 {
+                session
+                    .chapters
+                    .get(session.chapter_idx)
+                    .filter(|c| !c.downloaded)
+                    .cloned()
+                    .into_iter()
+                    .collect()
+            } else {
+                session
+                    .chapters
+                    .iter()
+                    .skip(session.chapter_idx + 1)
+                    .filter(|c| !c.downloaded)
+                    .take(max_chapters)
+                    .cloned()
+                    .collect()
+            };
+            (session.book.clone(), chapters)
+        }) else {
+            return;
+        };
+
+        if pending.is_empty() {
+            self.toast_message = Some(tr("download_complete"));
+            return;
+        }
+
+        let count = pending.len();
+        if let Some(worker) = self.source_worker.as_ref() {
+            worker.start_chapter_downloads(book, pending);
+        } else {
+            for ch in &pending {
+                let job = DownloadJob {
+                    chapter_id: ch.id.clone(),
+                    book_id: book.id.clone(),
+                    state: "queued".to_owned(),
+                    completed: 0,
+                    total: ch.page_count.max(1),
+                    error: String::new(),
+                };
+                let _ = self.store.save_download(&job);
+            }
+            self.reload_downloads();
+        }
+        self.toast_message = Some(localization::format(
+            "queued_chapters_fmt",
+            &[("count", count.to_string())],
+        ));
+    }
+
+    fn reload_active_reader_chapter(&mut self, ctx: Option<&mut AppContext<Action>>) {
+        let Some((book, chapter)) = self
+            .reader
+            .as_ref()
+            .map(|s| (s.book.clone(), s.chapters[s.chapter_idx].clone()))
+        else {
+            return;
+        };
+        self.reset_reader_caches();
+        if !self.offline
+            && !self.demo
+            && book.source_id != "local"
+            && let Some(ref worker) = self.source_worker
+        {
+            worker.fetch_chapter_pages(book, chapter);
+        } else {
+            let _ = self.prepare_current_reader_page_in(ctx);
+        }
+        self.sync_reader_app_config();
+        self.toast_message = Some(tr("reader_chapter_reloaded"));
+    }
+
+    fn transition_back_to(&mut self, target: Screen) {
+        self.ime.close();
+        self.search_input.set_focused(false);
+        self.sort_popover_open = false;
+        self.shelf_filter_overflow_open = false;
+        self.shelf_jump_open = false;
+        self.show_tap_zones_dialog = false;
+        self.show_clear_cache_dialog = false;
+        self.show_exit_dialog = false;
+
+        match target {
+            Screen::Library => {
+                self.reload_library();
+                self.screen = Screen::Library;
+            }
+            Screen::Browse => {
+                self.ensure_sources_loaded();
+                self.warm_visible_browse_covers();
+                self.screen = Screen::Browse;
+            }
+            Screen::Sources => {
+                self.ensure_sources_loaded();
+                self.screen = Screen::Sources;
+            }
+            Screen::Search => {
+                self.ensure_sources_loaded();
+                self.screen = Screen::Search;
+            }
+            Screen::History => {
+                self.reload_history();
+                self.screen = Screen::History;
+            }
+            Screen::Downloads => {
+                self.reload_downloads();
+                self.screen = Screen::Downloads;
+            }
+            Screen::Tracking => {
+                self.screen = Screen::Tracking;
+            }
+            Screen::Settings => {
+                self.ensure_sources_loaded();
+                self.reload_downloads();
+                self.refresh_cache_stats();
+                self.screen = Screen::Settings;
+            }
+            Screen::Detail { book_id } => {
+                if self.detail_book.as_ref().is_some_and(|b| b.id == book_id) {
+                    if let Ok(Some(fresh_book)) = self.store.book(&book_id) {
+                        self.detail_book = Some(fresh_book);
+                    }
+                    if let Ok(chapters) = self.store.chapters(&book_id)
+                        && !chapters.is_empty()
+                    {
+                        self.detail_chapters = chapters;
+                    }
+                    self.detail_bookmarks = self.store.bookmarks(&book_id).unwrap_or_default();
+                    self.detail_current_chapter_id = self
+                        .store
+                        .progress(&book_id)
+                        .ok()
+                        .flatten()
+                        .map(|p| p.chapter_id);
+                    self.screen = Screen::Detail { book_id };
+                } else {
+                    self.open_book_detail_internal(&book_id, false);
+                }
+            }
+            Screen::Reader => {
+                self.screen = if self.reader.is_some() {
+                    Screen::Reader
+                } else {
+                    Screen::Library
+                };
+            }
+        }
+    }
+
     fn open_source_catalog(&mut self, source_id: &str) {
         self.active_source_id = Some(source_id.to_owned());
         self.active_source_filters.clear();
@@ -1239,15 +1573,7 @@ impl AidokuEinkApp {
             }
         }
 
-        let to_warm: Vec<Book> = self
-            .browse_books
-            .iter()
-            .take(self.library_page_size())
-            .cloned()
-            .collect();
-        for b in &to_warm {
-            self.load_cover_for_book(b, 320, 420);
-        }
+        self.warm_visible_browse_covers();
     }
 
     fn execute_search(&mut self) {
@@ -1308,6 +1634,10 @@ impl AidokuEinkApp {
     }
 
     pub fn open_book_detail(&mut self, book_id: &str) {
+        self.open_book_detail_internal(book_id, true);
+    }
+
+    fn open_book_detail_internal(&mut self, book_id: &str, push_history: bool) {
         let book = self
             .store
             .book(book_id)
@@ -1319,6 +1649,12 @@ impl AidokuEinkApp {
             let _ = self.store.upsert_book(&book);
             let chapters = self.store.chapters(&book.id).unwrap_or_default();
             let bookmarks = self.store.bookmarks(&book.id).unwrap_or_default();
+            let current_ch_id = self
+                .store
+                .progress(&book.id)
+                .ok()
+                .flatten()
+                .map(|p| p.chapter_id);
             self.detail_loading = false;
             if chapters.is_empty()
                 && !self.offline
@@ -1330,17 +1666,31 @@ impl AidokuEinkApp {
                 worker.fetch_book_chapters(book.clone());
             }
             self.load_cover_for_book(&book, 400, 560);
-            self.prev_screen = Some(self.screen.clone());
-            self.detail_book = Some(book.clone());
+            let target = Screen::Detail {
+                book_id: book.id.clone(),
+            };
+            if push_history && self.screen != target {
+                let prev = self.screen.clone();
+                self.push_nav_history(prev);
+            }
+            self.ime.close();
+            self.search_input.set_focused(false);
+            let per_page = if self.device.is_scribe() { 13 } else { 7 };
+            let initial_ch_page = current_ch_id
+                .as_deref()
+                .and_then(|cid| chapters.iter().position(|c| c.id == cid))
+                .map_or(0, |pos| pos / per_page);
+            self.detail_book = Some(book);
             self.detail_chapters = chapters;
             self.detail_bookmarks = bookmarks;
+            self.detail_current_chapter_id = current_ch_id;
             self.detail_filter = DetailFilter::All;
             self.detail_sort_asc = true;
             self.detail_synopsis_open = false;
-            self.detail_chapter_page = 0;
+            self.detail_chapter_page = initial_ch_page;
             self.detail_jump_open = false;
             self.detail_jump_group = 0;
-            self.screen = Screen::Detail { book_id: book.id };
+            self.screen = target;
         }
     }
 
@@ -1437,16 +1787,19 @@ impl AidokuEinkApp {
         let (canvas_w, canvas_h) = self.canvas_dimensions();
         let mode = self.reading_mode();
         let mut controller = ComicReaderController::new(mode, canvas_w, canvas_h);
+        controller.set_tap_zone_preset(self.tap_zone_preset);
         let default_dims: Vec<(u32, u32)> = vec![(canvas_w, canvas_h); pages.len()];
         controller.set_spread_options(
             SpreadOptions {
                 cover_alone: self.prefs.cover_alone,
-                rtl: self.reading_direction() != ReadingDirection::LeftToRight,
+                rtl: self.comic_rtl,
                 wide_aspect_threshold: 1.15,
             },
             &default_dims,
         );
         controller.set_page_index(initial_page);
+
+        self.ensure_sources_loaded();
 
         let decoder = Arc::new(AidokuChapterDecoder::new(
             self.data_dir.clone(),
@@ -1458,7 +1811,7 @@ impl AidokuEinkApp {
         let prefetch = ComicPrefetchPipeline::new(Arc::clone(&decoder), prefetch_cfg);
 
         // Initialize unified `kindle-reader-kit` controller with `ControlProfile::Comic`
-        // and the canonical 3-tab Kindle Suite comic profile (TOC · Display · Comic).
+        // and the Aidoku 5-tab comic profile (TOC · Display · Comic · Download · Source).
         let mut unified = ReaderController::new(
             book.id.clone(),
             book.title.clone(),
@@ -1485,11 +1838,18 @@ impl AidokuEinkApp {
         } else {
             Rotation::from_degrees(self.fb_spec.rotation)
         };
-        unified.panel.app_config = ReaderAppConfig {
-            search: false,
-            script: false,
-            tabs: Vec::new(),
-        };
+        let has_next_undownloaded = chapters
+            .iter()
+            .skip(chapter_idx + 1)
+            .any(|c| !c.downloaded);
+        unified.panel.app_config = self.build_reader_app_config(
+            &book,
+            &active_chapter,
+            pages.len(),
+            has_next_undownloaded,
+        );
+        let drawer_per_page = if self.device.is_scribe() { 16 } else { 12 };
+        unified.panel.toc_page = chapter_idx / drawer_per_page;
 
         let page_unit = tr("pages_unit");
         let toc: Vec<TocItem> = chapters
@@ -1505,8 +1865,11 @@ impl AidokuEinkApp {
             .collect();
 
         if self.screen != Screen::Reader {
-            self.prev_screen = Some(self.screen.clone());
+            let prev = self.screen.clone();
+            self.push_nav_history(prev);
         }
+        self.ime.close();
+        self.search_input.set_focused(false);
         self.reader = Some(ReaderSession {
             book,
             chapters,
@@ -1525,6 +1888,7 @@ impl AidokuEinkApp {
             current_image: None,
             current_prepared: None,
         });
+        self.sync_unified_bookmarks();
         self.reader_chrome_visible = false;
         self.reader_panel = None;
         self.reader_chapter_page = 0;
@@ -1669,7 +2033,7 @@ impl AidokuEinkApp {
             .reader
             .as_ref()
             .map_or(ReadingMode::RightToLeft, |s| s.controller.mode());
-        let rtl = self.reading_direction() != ReadingDirection::LeftToRight;
+        let rtl = self.comic_rtl;
         let (canvas_w, _) = self.canvas_dimensions();
 
         if let Some(session) = self.reader.as_mut() {
@@ -1758,6 +2122,12 @@ impl AidokuEinkApp {
         gen_id: u64,
         total_pages: usize,
     ) -> GrayImageRef {
+        let fit_mode = match self.reader_fit() {
+            ReaderFit::Width => ComicFitMode::FitWidth.to_imaging_fit_mode(),
+            ReaderFit::Height => ComicFitMode::Cover.to_imaging_fit_mode(),
+            ReaderFit::Page | ReaderFit::Original => ComicFitMode::WholePage.to_imaging_fit_mode(),
+        };
+        let rtl = self.comic_rtl;
         let Some(session) = self.reader.as_mut() else {
             return make_synthetic_manga_page(0, total_pages, fb_spec, dither, gen_id);
         };
@@ -1765,7 +2135,6 @@ impl AidokuEinkApp {
             return make_synthetic_manga_page(session.page_idx, total_pages, fb_spec, dither, gen_id);
         };
         let page_idx = session.page_idx;
-        let rtl = session.controller.mode() == ReadingMode::RightToLeft;
         let companion_wait = if self.source_worker.is_some() {
             LIVE_SPREAD_COMPANION_WAIT
         } else {
@@ -1777,8 +2146,8 @@ impl AidokuEinkApp {
                 contrast: self.prefs.contrast.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8,
                 sharpen: session.sharpen,
                 dither,
+                fit_mode,
                 spread_gutter_px: 8,
-                ..ComicRenderOptions::default()
             },
             prepared_includes_adjustments: false,
             split_wide_single: self.prefs.split_wide,
@@ -1928,15 +2297,37 @@ impl AidokuEinkApp {
         // Intercept actions that require host-level page-turn / DB side effects.
         match action {
             ReaderAction::ToggleBookmark => {
-                if let Some(ref mut session) = self.reader {
-                    let scene_clone = session.scene.clone();
-                    let _ = session.unified.apply_action(
-                        ReaderAction::ToggleBookmark,
-                        scene_clone.as_ref(),
-                        Instant::now(),
-                    );
-                }
                 ctx.dispatch(Action::ToggleBookmark);
+                return;
+            }
+            ReaderAction::RemoveBookmark(idx) => {
+                let mut removed_book_id: Option<String> = None;
+                if let Some(ref mut session) = self.reader
+                    && let Some(entry) = session.unified.bookmarks().get(idx).cloned()
+                    && let Some(ch) = session.chapters.get(entry.chapter_index)
+                {
+                    let bm = Bookmark {
+                        book_id: session.book.id.clone(),
+                        chapter_id: ch.id.clone(),
+                        page: entry.page_index as u32,
+                        created_at: 0,
+                    };
+                    let _ = self.store.toggle_bookmark(&bm);
+                    if entry.chapter_index == session.chapter_idx {
+                        session.bookmarked_pages.remove(&bm.page);
+                        session.bookmarked =
+                            session.bookmarked_pages.contains(&(session.page_idx as u32));
+                    }
+                    removed_book_id = Some(session.book.id.clone());
+                }
+                if let Some(book_id) = removed_book_id
+                    && self.detail_book.as_ref().is_some_and(|b| b.id == book_id)
+                {
+                    self.detail_bookmarks = self.store.bookmarks(&book_id).unwrap_or_default();
+                }
+                self.sync_unified_bookmarks();
+                self.toast_message = Some(tr("bookmark_removed"));
+                ctx.request_refresh(RefreshIntent::UiNormal);
                 return;
             }
             ReaderAction::PrevPage => {
@@ -2028,10 +2419,10 @@ impl AidokuEinkApp {
                     ComicLayoutMode::VerticalStrip => ReadingMode::VerticalStrip,
                     ComicLayoutMode::PanelSplit => ReadingMode::PanelSplit,
                     ComicLayoutMode::Single => {
-                        if self.reading_direction() == ReadingDirection::LeftToRight {
-                            ReadingMode::LeftToRight
-                        } else {
+                        if self.comic_rtl {
                             ReadingMode::RightToLeft
+                        } else {
+                            ReadingMode::LeftToRight
                         }
                     }
                 };
@@ -2039,11 +2430,50 @@ impl AidokuEinkApp {
                 return;
             }
             ReaderAction::SetComicDirection(dir) => {
-                let mode = match dir {
-                    ComicDirection::Rtl => ReadingMode::RightToLeft,
-                    ComicDirection::Ltr => ReadingMode::LeftToRight,
-                };
-                ctx.dispatch(Action::SetReadingMode(mode));
+                let rtl = matches!(dir, ComicDirection::Rtl);
+                self.comic_rtl = rtl;
+                let current_mode = self
+                    .reader
+                    .as_ref()
+                    .map_or_else(|| self.reading_mode(), |s| s.controller.mode());
+                match current_mode {
+                    ReadingMode::PanelSplit | ReadingMode::DoubleSpread => {
+                        let (cw, ch) = self.canvas_dimensions();
+                        if let Some(ref mut session) = self.reader {
+                            let dims = vec![(cw, ch); session.pages.len()];
+                            let mut opts = session.controller.spread_options();
+                            opts.rtl = rtl;
+                            session.controller.set_spread_options(opts, &dims);
+                            if current_mode == ReadingMode::PanelSplit
+                                && let Some(ref prep) = session.current_prepared
+                                && let Some(ref gray) = prep.canonical_gray
+                            {
+                                session.controller.panels.load_from_gray(
+                                    gray,
+                                    prep.display_width,
+                                    prep.display_height,
+                                    rtl,
+                                    false,
+                                );
+                            }
+                        }
+                        self.sync_unified_reader_display();
+                        let _ = self.prepare_current_reader_page_in(Some(ctx));
+                        ctx.request_refresh(RefreshIntent::UiNormal);
+                    }
+                    ReadingMode::VerticalStrip => {
+                        self.sync_unified_reader_display();
+                        ctx.request_refresh(RefreshIntent::UiNormal);
+                    }
+                    ReadingMode::RightToLeft | ReadingMode::LeftToRight => {
+                        let mode = if rtl {
+                            ReadingMode::RightToLeft
+                        } else {
+                            ReadingMode::LeftToRight
+                        };
+                        ctx.dispatch(Action::SetReadingMode(mode));
+                    }
+                }
                 return;
             }
             ReaderAction::SetComicFit(fit_mode) => {
@@ -2142,6 +2572,21 @@ impl AidokuEinkApp {
         // Handle optional app actions dispatched from `ReaderAction::AppAction`.
         if let Some(ext_id) = res.extension_triggered {
             match ext_id.as_str() {
+                "download_current_chapter" => {
+                    self.enqueue_reader_chapter_downloads(1);
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                    return;
+                }
+                "download_next_10_chapters" => {
+                    self.enqueue_reader_chapter_downloads(10);
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                    return;
+                }
+                "reload_chapter" => {
+                    self.reload_active_reader_chapter(Some(ctx));
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                    return;
+                }
                 "tracking" => {
                     ctx.dispatch(Action::ToggleTrackingAutoSync);
                     return;
@@ -2270,18 +2715,31 @@ impl EinkApp for AidokuEinkApp {
                 };
                 match target {
                     Screen::Library => {
+                        self.nav_stack.clear();
+                        self.ime.close();
+                        self.search_input.set_focused(false);
                         self.reload_library();
                         self.screen = Screen::Library;
                     }
                     Screen::Browse => {
+                        self.nav_stack.clear();
+                        self.ime.close();
+                        self.search_input.set_focused(false);
                         self.ensure_sources_loaded();
                         self.screen = Screen::Browse;
                     }
                     Screen::Sources => {
+                        self.nav_stack.clear();
+                        self.ime.close();
+                        self.search_input.set_focused(false);
                         self.ensure_sources_loaded();
                         self.screen = Screen::Sources;
                     }
                     Screen::Search => {
+                        if self.screen != Screen::Search {
+                            let prev = self.screen.clone();
+                            self.push_nav_history(prev);
+                        }
                         self.ensure_sources_loaded();
                         self.screen = Screen::Search;
                         self.search_input.open_ime(
@@ -2292,17 +2750,35 @@ impl EinkApp for AidokuEinkApp {
                         );
                     }
                     Screen::History => {
+                        self.nav_stack.clear();
+                        self.ime.close();
+                        self.search_input.set_focused(false);
                         self.reload_history();
                         self.screen = Screen::History;
                     }
                     Screen::Downloads => {
+                        if self.screen != Screen::Downloads {
+                            let prev = self.screen.clone();
+                            self.push_nav_history(prev);
+                        }
+                        self.ime.close();
+                        self.search_input.set_focused(false);
                         self.reload_downloads();
                         self.screen = Screen::Downloads;
                     }
                     Screen::Tracking => {
+                        if self.screen != Screen::Tracking {
+                            let prev = self.screen.clone();
+                            self.push_nav_history(prev);
+                        }
+                        self.ime.close();
+                        self.search_input.set_focused(false);
                         self.screen = Screen::Tracking;
                     }
                     Screen::Settings => {
+                        self.nav_stack.clear();
+                        self.ime.close();
+                        self.search_input.set_focused(false);
                         self.ensure_sources_loaded();
                         self.reload_downloads();
                         self.refresh_cache_stats();
@@ -2322,6 +2798,20 @@ impl EinkApp for AidokuEinkApp {
                     }
                 }
                 ctx.request_refresh(nav_intent);
+            }
+            Action::NavigateBack => {
+                let fallback = if self.screen == Screen::Tracking {
+                    Screen::Settings
+                } else {
+                    Screen::Library
+                };
+                let target = self.nav_stack.pop().unwrap_or(fallback);
+                self.transition_back_to(target);
+                ctx.request_refresh(if self.nav_full_refresh {
+                    RefreshIntent::CleanFlash
+                } else {
+                    RefreshIntent::UiNormal
+                });
             }
             Action::OpenBookDetail(book_id) => {
                 self.sort_popover_open = false;
@@ -2361,7 +2851,8 @@ impl EinkApp for AidokuEinkApp {
                 }
                 self.reload_library();
                 self.reload_history();
-                self.screen = self.prev_screen.take().unwrap_or(Screen::Library);
+                let target = self.nav_stack.pop().unwrap_or(Screen::Library);
+                self.transition_back_to(target);
                 ctx.request_refresh(if self.nav_full_refresh {
                     RefreshIntent::CleanFlash
                 } else {
@@ -2484,6 +2975,7 @@ impl EinkApp for AidokuEinkApp {
             Action::BrowsePrevPage => {
                 if self.browse_page > 0 {
                     self.browse_page -= 1;
+                    self.warm_visible_browse_covers();
                     ctx.request_refresh(RefreshIntent::FastUi);
                 }
             }
@@ -2492,6 +2984,7 @@ impl EinkApp for AidokuEinkApp {
                 let total_pages = self.browse_books.len().div_ceil(page_size).max(1);
                 if self.browse_page + 1 < total_pages {
                     self.browse_page += 1;
+                    self.warm_visible_browse_covers();
                     ctx.request_refresh(RefreshIntent::FastUi);
                 }
             }
@@ -2599,6 +3092,7 @@ impl EinkApp for AidokuEinkApp {
                 let total_pages = self.search_results.len().div_ceil(per_page.max(1)).max(1);
                 self.search_page = page.min(total_pages.saturating_sub(1));
                 self.search_jump_open = false;
+                self.warm_visible_search_covers(per_page);
                 ctx.request_refresh(RefreshIntent::FastUi);
             }
             Action::ToggleSearchJump => {
@@ -2612,8 +3106,10 @@ impl EinkApp for AidokuEinkApp {
             }
             Action::SearchPrevPage => {
                 if self.search_page > 0 {
+                    let per_page = views::search_rows_per_page(ctx.theme(), self.ime.is_open());
                     self.search_page -= 1;
                     self.search_jump_open = false;
+                    self.warm_visible_search_covers(per_page);
                     ctx.request_refresh(RefreshIntent::FastUi);
                 }
             }
@@ -2623,6 +3119,7 @@ impl EinkApp for AidokuEinkApp {
                 if self.search_page + 1 < total_pages {
                     self.search_page += 1;
                     self.search_jump_open = false;
+                    self.warm_visible_search_covers(per_page);
                     ctx.request_refresh(RefreshIntent::FastUi);
                 }
             }
@@ -2698,7 +3195,9 @@ impl EinkApp for AidokuEinkApp {
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::SetDetailPage(page) => {
-                self.detail_chapter_page = page;
+                let per_page = views::detail_chapters_per_page(ctx.theme()).max(1);
+                let total_pages = self.detail_filtered_item_count().div_ceil(per_page).max(1);
+                self.detail_chapter_page = page.min(total_pages.saturating_sub(1));
                 self.detail_jump_open = false;
                 ctx.request_refresh(RefreshIntent::FastUi);
             }
@@ -2724,6 +3223,13 @@ impl EinkApp for AidokuEinkApp {
                 };
                 let _ = self.store.toggle_bookmark(&bm);
                 self.detail_bookmarks = self.store.bookmarks(&book_id).unwrap_or_default();
+                let per_page = views::detail_chapters_per_page(ctx.theme()).max(1);
+                let total_pages = self.detail_filtered_item_count().div_ceil(per_page).max(1);
+                self.detail_chapter_page =
+                    self.detail_chapter_page.min(total_pages.saturating_sub(1));
+                if self.reader.as_ref().is_some_and(|s| s.book.id == book_id) {
+                    self.sync_unified_bookmarks();
+                }
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::DetailPrevChapterPage => {
@@ -2734,8 +3240,8 @@ impl EinkApp for AidokuEinkApp {
                 }
             }
             Action::DetailNextChapterPage => {
-                let per_page = views::detail_chapters_per_page(ctx.theme());
-                let total_pages = self.detail_chapters.len().div_ceil(per_page.max(1)).max(1);
+                let per_page = views::detail_chapters_per_page(ctx.theme()).max(1);
+                let total_pages = self.detail_filtered_item_count().div_ceil(per_page).max(1);
                 if self.detail_chapter_page + 1 < total_pages {
                     self.detail_chapter_page += 1;
                     self.detail_jump_open = false;
@@ -2838,6 +3344,7 @@ impl EinkApp for AidokuEinkApp {
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::ToggleBookmark => {
+                let mut toggled_book_id: Option<String> = None;
                 if let Some(ref mut session) = self.reader {
                     let ch = &session.chapters[session.chapter_idx];
                     let bm = Bookmark {
@@ -2853,6 +3360,7 @@ impl EinkApp for AidokuEinkApp {
                         } else {
                             session.bookmarked_pages.remove(&bm.page);
                         }
+                        toggled_book_id = Some(session.book.id.clone());
                         self.toast_message = Some(if active {
                             tr("bookmark_added")
                         } else {
@@ -2860,6 +3368,12 @@ impl EinkApp for AidokuEinkApp {
                         });
                     }
                 }
+                if let Some(book_id) = toggled_book_id
+                    && self.detail_book.as_ref().is_some_and(|b| b.id == book_id)
+                {
+                    self.detail_bookmarks = self.store.bookmarks(&book_id).unwrap_or_default();
+                }
+                self.sync_unified_bookmarks();
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::SetReadingDirection(dir) => {
@@ -2873,6 +3387,13 @@ impl EinkApp for AidokuEinkApp {
                 ctx.dispatch(Action::SetReadingMode(mode));
             }
             Action::SetReadingMode(mode) => {
+                match mode {
+                    ReadingMode::LeftToRight => self.comic_rtl = false,
+                    ReadingMode::RightToLeft => self.comic_rtl = true,
+                    ReadingMode::VerticalStrip
+                    | ReadingMode::DoubleSpread
+                    | ReadingMode::PanelSplit => {}
+                }
                 self.prefs.reading_direction = match mode {
                     ReadingMode::LeftToRight => "ltr",
                     ReadingMode::VerticalStrip => "vertical",
@@ -2883,8 +3404,13 @@ impl EinkApp for AidokuEinkApp {
                 .to_owned();
                 self.prefs.spread = mode == ReadingMode::DoubleSpread;
                 self.save_preferences();
-                let rtl = self.reading_direction() != ReadingDirection::LeftToRight;
+                let rtl = self.comic_rtl;
+                let (cw, ch) = self.canvas_dimensions();
                 if let Some(ref mut session) = self.reader {
+                    let dims = vec![(cw, ch); session.pages.len()];
+                    let mut opts = session.controller.spread_options();
+                    opts.rtl = rtl;
+                    session.controller.set_spread_options(opts, &dims);
                     session.controller.set_mode(mode);
                     if mode == ReadingMode::PanelSplit
                         && let Some(ref prep) = session.current_prepared
@@ -2908,6 +3434,7 @@ impl EinkApp for AidokuEinkApp {
             Action::SetReaderFit(fit) => {
                 self.prefs.reader_fit = fit.key().to_owned();
                 self.save_preferences();
+                self.sync_unified_reader_display();
                 self.reconfigure_reader_pipeline_in(Some(ctx));
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
@@ -3259,15 +3786,7 @@ impl EinkApp for AidokuEinkApp {
                     self.browse_loading = false;
                     if !books.is_empty() {
                         self.browse_books = books;
-                        let to_warm: Vec<Book> = self
-                            .browse_books
-                            .iter()
-                            .take(self.library_page_size())
-                            .cloned()
-                            .collect();
-                        for b in &to_warm {
-                            self.load_cover_for_book(b, 320, 420);
-                        }
+                        self.warm_visible_browse_covers();
                     } else if let Some(err) = error {
                         self.toast_message = Some(err);
                     }
@@ -3340,6 +3859,8 @@ impl EinkApp for AidokuEinkApp {
                             self.search_results.push(b);
                         }
                     }
+                    let per_page = views::search_rows_per_page(ctx.theme(), self.ime.is_open());
+                    self.warm_visible_search_covers(per_page);
                     if self.search_results.is_empty()
                         && let Some(err) = error
                     {
@@ -3395,6 +3916,7 @@ impl EinkApp for AidokuEinkApp {
                             session.prefetch.clear();
                             session.current_prepared = None;
                         }
+                        self.sync_reader_app_config();
                         let _ = self.prepare_current_reader_page_in(Some(ctx));
                     } else if let Some(err) = error {
                         self.toast_message = Some(err);
@@ -3468,6 +3990,7 @@ impl EinkApp for AidokuEinkApp {
                             session.decoder.replace_pages(pages);
                         }
                     }
+                    self.sync_reader_app_config();
                 }
                 self.reload_downloads();
                 if matches!(self.screen, Screen::Downloads | Screen::Detail { .. })
@@ -3584,6 +4107,8 @@ impl EinkApp for AidokuEinkApp {
                 self.flush_reading_progress();
             }
             Action::EnterSleepCover => {
+                self.sort_popover_open = false;
+                self.shelf_filter_overflow_open = false;
                 self.flush_reading_progress();
                 self.sleep_cover_active = true;
                 ctx.request_refresh(RefreshIntent::CleanFlash);
@@ -3627,32 +4152,57 @@ impl EinkApp for AidokuEinkApp {
 
     fn on_gesture(&mut self, gesture: Gesture, ctx: &mut AppContext<Action>) {
         if self.sleep_cover_active {
+            if matches!(gesture, Gesture::Tap { .. }) {
+                self.sleep_cover_active = false;
+                if let Some(ref worker) = self.source_worker {
+                    worker.resume_downloads(!self.offline);
+                }
+                ctx.request_refresh(RefreshIntent::CleanFlash);
+            }
             return;
         }
         if self.screen == Screen::Reader {
-            if matches!(gesture, Gesture::Tap { .. }) {
-                if self.reader_panel.is_some() {
-                    self.reader_panel = None;
-                    if let Some(ref mut session) = self.reader {
-                        session.unified.panel.active_tab = ReaderPanelTab::None;
-                        session.unified.panel.drawer = ReaderDrawerState::Closed;
-                    }
-                    ctx.request_refresh(RefreshIntent::UiNormal);
-                    return;
-                }
-                if self.reader_chrome_visible {
-                    self.reader_chrome_visible = false;
-                    if let Some(ref mut session) = self.reader {
-                        session.unified.set_chrome_visible(false);
-                    }
-                    ctx.request_refresh(RefreshIntent::UiNormal);
-                    return;
-                }
-            }
-
             let t = ctx.theme();
             let vw = t.logical_width as f32;
             let vh = t.logical_height as f32;
+            if let Some(ref session) = self.reader
+                && session.unified.lightbox().is_some()
+            {
+                if let Some(act) =
+                    session
+                        .unified
+                        .map_gesture(gesture, vw, vh, session.scene.as_ref())
+                {
+                    ctx.dispatch(Action::Reader(act));
+                }
+                return;
+            }
+            let has_open_panel_or_drawer = self.reader_panel.is_some()
+                || self.reader.as_ref().is_some_and(|s| {
+                    s.unified.panel.drawer.is_open()
+                        || s.unified.panel.active_tab != ReaderPanelTab::None
+                });
+            if has_open_panel_or_drawer || self.reader_chrome_visible {
+                if matches!(gesture, Gesture::Tap { .. }) {
+                    if has_open_panel_or_drawer {
+                        self.reader_panel = None;
+                        if let Some(ref mut session) = self.reader {
+                            session.unified.panel.active_tab = ReaderPanelTab::None;
+                            session.unified.panel.drawer = ReaderDrawerState::Closed;
+                            self.reader_chrome_visible = session.unified.is_any_menu_open();
+                        }
+                        ctx.request_refresh(RefreshIntent::UiNormal);
+                    } else if self.reader_chrome_visible {
+                        self.reader_chrome_visible = false;
+                        if let Some(ref mut session) = self.reader {
+                            session.unified.set_chrome_visible(false);
+                        }
+                        ctx.request_refresh(RefreshIntent::UiNormal);
+                    }
+                }
+                return;
+            }
+
             let comic_action = self
                 .reader
                 .as_mut()

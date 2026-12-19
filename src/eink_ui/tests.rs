@@ -790,7 +790,9 @@ fn unified_kindle_reader_kit_comic_view_extensions_and_compositors_work_on_ksc_a
             ));
             assert!(!session.unified.panel.app_config.search);
             assert!(!session.unified.panel.app_config.script);
-            assert!(session.unified.panel.app_config.tabs.is_empty());
+            assert_eq!(session.unified.panel.app_config.tabs.len(), 2);
+            assert_eq!(session.unified.panel.app_config.tabs[0].id, "download");
+            assert_eq!(session.unified.panel.app_config.tabs[1].id, "source");
         }
 
         // 2. Drive unified `ReaderAction` drawer tabs, bottom panels, comic chapter strip
@@ -817,7 +819,12 @@ fn unified_kindle_reader_kit_comic_view_extensions_and_compositors_work_on_ksc_a
                 .expect("open unified left drawer");
             rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);
         }
-        for tab in [ReaderPanelTab::Display, ReaderPanelTab::ModeSettings] {
+        for tab in [
+            ReaderPanelTab::Display,
+            ReaderPanelTab::ModeSettings,
+            ReaderPanelTab::App(0),
+            ReaderPanelTab::App(1),
+        ] {
             rt.dispatch(Action::Reader(ReaderAction::SelectTab(tab)))
                 .expect("select unified tab");
             rt.backend().assert_min_touch_targets_px(rt.arena(), min_touch);

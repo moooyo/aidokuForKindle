@@ -725,7 +725,7 @@ pub fn view_search(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         .then_some(app.ime.input.composition.as_str());
     let model = SearchPageModel {
         status: &app.status_snapshot,
-        on_back: Action::Navigate(Screen::Library),
+        on_back: Action::NavigateBack,
         input: &app.search_input,
         composition: comp,
         on_focus_input: Action::FocusSearchInput,
@@ -751,7 +751,6 @@ pub fn view_search(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
 pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let t = *ui.theme();
     let strings = localization::shell_strings();
-    let back_screen = app.prev_screen.clone().unwrap_or(Screen::Library);
 
     let Some(ref book) = app.detail_book else {
         render_shell_frame(
@@ -759,7 +758,7 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
             Some(&app.status_snapshot),
             Some(ShellHeader::simple(
                 &strings.detail.comic_title,
-                Some((IconId::Back, Action::Navigate(back_screen))),
+                Some((IconId::Back, Action::NavigateBack)),
                 None,
             )),
             None,
@@ -786,16 +785,40 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         0
     };
     let pct_str = format!("{pct}%");
-    let primary_label = if read_ch > 0 {
+    let current_ch_id: Option<&str> = app
+        .detail_current_chapter_id
+        .as_deref()
+        .or_else(|| {
+            app.reader
+                .as_ref()
+                .filter(|s| s.book.id == book.id)
+                .and_then(|s| s.chapters.get(s.chapter_idx))
+                .map(|c| c.id.as_str())
+        })
+        .or_else(|| {
+            if read_ch > 0 {
+                app.detail_chapters
+                    .iter()
+                    .find(|c| !c.read)
+                    .or_else(|| app.detail_chapters.last())
+                    .map(|c| c.id.as_str())
+            } else {
+                None
+            }
+        });
+    let primary_label = if read_ch > 0 || current_ch_id.is_some() {
         strings.detail.continue_reading.as_str()
     } else {
         strings.detail.start_reading.as_str()
     };
-    let pos_label = app
-        .detail_chapters
-        .iter()
-        .find(|c| !c.read)
-        .or_else(|| app.detail_chapters.last())
+    let pos_label = current_ch_id
+        .and_then(|cid| app.detail_chapters.iter().find(|c| c.id == cid))
+        .or_else(|| {
+            app.detail_chapters
+                .iter()
+                .find(|c| !c.read)
+                .or_else(|| app.detail_chapters.last())
+        })
         .map(|c| {
             localization::format(
                 "detail_reading_pos_fmt",
@@ -902,7 +925,7 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     sub_line: t
                         .scribe
                         .then_some(if ch.read { read_lbl } else { unread_lbl }),
-                    is_current: false,
+                    is_current: current_ch_id == Some(ch.id.as_str()),
                     is_read: ch.read,
                     has_bookmark: has_bm,
                     trailing: if ch.downloaded {
@@ -922,17 +945,23 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
             .collect()
     };
 
-    let bm_locs: Vec<String> = if is_bookmarks {
+    let bm_rows_data: Vec<(&str, String)> = if is_bookmarks {
         app.detail_bookmarks[start..end]
             .iter()
             .map(|bm| {
-                let ch_title = app
-                    .detail_chapters
-                    .iter()
-                    .find(|c| c.id == bm.chapter_id)
+                let ch = app.detail_chapters.iter().find(|c| c.id == bm.chapter_id);
+                let ch_title = ch
                     .map(|c| c.title.as_str())
                     .unwrap_or(bm.chapter_id.as_str());
-                format!("{ch_title} · {}", bm.page + 1)
+                let display_page = match ch {
+                    Some(c) if c.page_count > 0 => (bm.page + 1).min(c.page_count),
+                    _ => bm.page + 1,
+                };
+                let page_meta = localization::format(
+                    "suite.list.jump_page_fmt",
+                    &[("page", display_page.to_string())],
+                );
+                (ch_title, page_meta)
             })
             .collect()
     } else {
@@ -943,8 +972,8 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
             .iter()
             .enumerate()
             .map(|(i, bm)| DetailBookmarkItem {
-                excerpt: bm_locs[i].as_str(),
-                location_meta: bm_locs[i].as_str(),
+                excerpt: bm_rows_data[i].0,
+                location_meta: bm_rows_data[i].1.as_str(),
                 on_jump: Action::OpenReader {
                     book_id: book.id.clone(),
                     chapter_id: Some(bm.chapter_id.clone()),
@@ -991,7 +1020,7 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let model = WorkDetailModel {
         kind: AppKind::Comic,
         status: &app.status_snapshot,
-        on_back: Action::Navigate(back_screen),
+        on_back: Action::NavigateBack,
         on_open_more: None,
         more_open: false,
         cover: app.images.get_cached_cover(&book.id),
@@ -1160,11 +1189,13 @@ pub fn view_history(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                         let page_labels: Vec<String> = slice
                             .iter()
                             .map(|(prog, _, _)| {
+                                let total = prog.total.max(1);
+                                let page = (prog.page + 1).clamp(1, total);
                                 localization::format(
                                     "page_progress_fmt",
                                     &[
-                                        ("page", (prog.page + 1).to_string()),
-                                        ("total", prog.total.max(1).to_string()),
+                                        ("page", page.to_string()),
+                                        ("total", total.to_string()),
                                     ],
                                 )
                             })
@@ -1226,7 +1257,7 @@ pub fn view_downloads(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         Some(&app.status_snapshot),
         Some(ShellHeader::simple(
             tr_ref("downloads"),
-            Some((IconId::Back, Action::Navigate(Screen::Settings))),
+            Some((IconId::Back, Action::NavigateBack)),
             None,
         )),
         None,
@@ -1314,7 +1345,7 @@ pub fn view_tracking(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         Some(&app.status_snapshot),
         Some(ShellHeader::simple(
             tr_ref("tracking_title"),
-            Some((IconId::Back, Action::Navigate(Screen::Settings))),
+            Some((IconId::Back, Action::NavigateBack)),
             None,
         )),
         None,
@@ -1536,7 +1567,7 @@ pub fn view_settings(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     title: &strings.settings.exit_title,
                     body: &strings.settings.exit_body,
                     cancel_label: Some(&strings.common.cancel),
-                    confirm_label: &strings.common.confirm,
+                    confirm_label: &strings.common.exit,
                     on_cancel: Some(Action::CloseSettingsDialogs),
                     on_confirm: Action::Quit,
                     on_backdrop: Action::CloseSettingsDialogs,
