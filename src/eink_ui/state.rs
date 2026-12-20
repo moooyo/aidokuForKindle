@@ -338,6 +338,7 @@ pub enum Action {
     SelectSettingsGroup(usize),
     CloseSettingsGroup,
     ToggleSleepCover,
+    ToggleTapCoverOpenReader,
     ToggleKeepAwake,
     ToggleTrackingAutoSync,
     ToggleTrackingQueueOffline,
@@ -3708,6 +3709,11 @@ impl EinkApp for AidokuEinkApp {
             }
             Action::ToggleSleepCover => {
                 self.prefs.sleep_cover = !self.prefs.sleep_cover;
+                self.save_preferences();
+                ctx.request_refresh(RefreshIntent::UiNormal);
+            }
+            Action::ToggleTapCoverOpenReader => {
+                self.prefs.tap_cover_open_reader = !self.prefs.tap_cover_open_reader;
                 self.save_preferences();
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }

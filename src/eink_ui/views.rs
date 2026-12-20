@@ -209,18 +209,35 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let cards: Vec<ShelfCardItem<'_, Action>> = slice
         .iter()
         .enumerate()
-        .map(|(i, book)| ShelfCardItem {
-            title: &book.title,
-            subtitle_with_progress: Some(subs_with_prog[i].as_str()),
-            subtitle_plain: (!book.author.is_empty()).then_some(book.author.as_str()),
-            badge: badge_labels[i].as_deref().or(Some(finished_lbl)),
-            cover: app.images.get_cached_cover(&book.id),
-            on_tap: Action::OpenReader {
-                book_id: book.id.clone(),
-                chapter_id: None,
-                page: None,
-            },
-            on_long_press: Some(Action::OpenBookDetail(book.id.clone())),
+        .map(|(i, book)| {
+            let (on_tap, on_long_press) = if app.prefs.tap_cover_open_reader {
+                (
+                    Action::OpenReader {
+                        book_id: book.id.clone(),
+                        chapter_id: None,
+                        page: None,
+                    },
+                    Some(Action::OpenBookDetail(book.id.clone())),
+                )
+            } else {
+                (
+                    Action::OpenBookDetail(book.id.clone()),
+                    Some(Action::OpenReader {
+                        book_id: book.id.clone(),
+                        chapter_id: None,
+                        page: None,
+                    }),
+                )
+            };
+            ShelfCardItem {
+                title: &book.title,
+                subtitle_with_progress: Some(subs_with_prog[i].as_str()),
+                subtitle_plain: (!book.author.is_empty()).then_some(book.author.as_str()),
+                badge: badge_labels[i].as_deref().or(Some(finished_lbl)),
+                cover: app.images.get_cached_cover(&book.id),
+                on_tap,
+                on_long_press,
+            }
         })
         .collect();
 
@@ -371,20 +388,38 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                         } else {
                             let cards: Vec<ShelfCardItem<'_, Action>> = slice
                                 .iter()
-                                .map(|book| ShelfCardItem {
-                                    title: &book.title,
-                                    subtitle_with_progress: (!book.author.is_empty())
-                                        .then_some(book.author.as_str()),
-                                    subtitle_plain: (!book.author.is_empty())
-                                        .then_some(book.author.as_str()),
-                                    badge: book.in_library.then_some(in_lib_lbl),
-                                    cover: app.images.get_cached_cover(&book.id),
-                                    on_tap: Action::OpenBookDetail(book.id.clone()),
-                                    on_long_press: Some(Action::OpenReader {
-                                        book_id: book.id.clone(),
-                                        chapter_id: None,
-                                        page: None,
-                                    }),
+                                .map(|book| {
+                                    let (on_tap, on_long_press) =
+                                        if app.prefs.tap_cover_open_reader {
+                                            (
+                                                Action::OpenReader {
+                                                    book_id: book.id.clone(),
+                                                    chapter_id: None,
+                                                    page: None,
+                                                },
+                                                Some(Action::OpenBookDetail(book.id.clone())),
+                                            )
+                                        } else {
+                                            (
+                                                Action::OpenBookDetail(book.id.clone()),
+                                                Some(Action::OpenReader {
+                                                    book_id: book.id.clone(),
+                                                    chapter_id: None,
+                                                    page: None,
+                                                }),
+                                            )
+                                        };
+                                    ShelfCardItem {
+                                        title: &book.title,
+                                        subtitle_with_progress: (!book.author.is_empty())
+                                            .then_some(book.author.as_str()),
+                                        subtitle_plain: (!book.author.is_empty())
+                                            .then_some(book.author.as_str()),
+                                        badge: book.in_library.then_some(in_lib_lbl),
+                                        cover: app.images.get_cached_cover(&book.id),
+                                        on_tap,
+                                        on_long_press,
+                                    }
                                 })
                                 .collect();
                             render_cover_grid(ui, cols, &cards, true, true);
@@ -1488,6 +1523,8 @@ pub fn view_settings(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         on_toggle_rotate_180: Action::TogglePortrait180,
         tap_zone_label: tap_zone_label_for(app.tap_zone_preset, strings),
         on_open_tap_zones: Action::OpenTapZonesDialog,
+        tap_cover_open_reader: app.prefs.tap_cover_open_reader,
+        on_toggle_tap_cover_open_reader: Action::ToggleTapCoverOpenReader,
         font_dir_summary: None,
         comic_smart_crop: app.prefs.crop_borders,
         on_toggle_comic_smart_crop: Action::ToggleCropBorders,

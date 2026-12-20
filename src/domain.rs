@@ -131,6 +131,8 @@ pub struct Preferences {
     pub stylus_navigation: bool,
     pub palm_rejection: bool,
     pub split_wide: bool,
+    #[serde(default)]
+    pub tap_cover_open_reader: bool,
     pub language: String,
     pub tracking_auto_sync: bool,
     pub tracking_queue_offline: bool,
@@ -176,6 +178,7 @@ impl Default for Preferences {
             stylus_navigation: false,
             palm_rejection: false,
             split_wide: false,
+            tap_cover_open_reader: false,
             language: "zh-CN".into(),
             tracking_auto_sync: false,
             tracking_queue_offline: true,
