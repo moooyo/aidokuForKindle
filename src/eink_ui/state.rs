@@ -1716,14 +1716,23 @@ impl AidokuEinkApp {
             .book(book_id)
             .ok()
             .flatten()
-            .or_else(|| self.detail_book.clone())
+            .or_else(|| {
+                self.detail_book
+                    .as_ref()
+                    .filter(|b| b.id == book_id)
+                    .cloned()
+            })
+            .or_else(|| self.browse_books.iter().find(|b| b.id == book_id).cloned())
+            .or_else(|| self.search_results.iter().find(|b| b.id == book_id).cloned())
             .or_else(|| self.library_books.first().cloned());
         let Some(book) = book else {
             self.toast_message = Some(tr("chapters_empty"));
             return;
         };
+        let _ = self.store.upsert_book(&book);
 
         let mut chapters = self.store.chapters(&book.id).unwrap_or_default();
+        let has_real_chapters = !chapters.is_empty();
         if chapters.is_empty() {
             chapters.push(Chapter {
                 id: format!("{}::ch-1", book.id),
@@ -1756,12 +1765,23 @@ impl AidokuEinkApp {
             let _ = demo::ensure_demo_pages_seeded(&self.store, &self.data_dir, &active_chapter.id);
         }
         let mut pages = self.store.pages(&active_chapter.id).unwrap_or_default();
-        let needs_remote_pages = pages.is_empty() && !self.offline && !self.demo && book.source_id != "local";
+        let needs_remote_pages =
+            pages.is_empty() && !self.offline && !self.demo && book.source_id != "local";
         if pages.is_empty() {
             let count = active_chapter.page_count.max(8) as usize;
             pages = (0..count).map(|_| Page::default()).collect();
         }
-        if needs_remote_pages
+        if !has_real_chapters
+            && !self.offline
+            && !self.demo
+            && book.source_id != "local"
+            && let Some(ref worker) = self.source_worker
+        {
+            // Local catalog is missing (e.g. opened reader directly before visiting
+            // manga detail). Fetch the real chapter list first so `BookChaptersLoaded`
+            // reloads the reader with real chapter IDs instead of querying `"ch-1"`.
+            worker.fetch_book_chapters(book.clone());
+        } else if needs_remote_pages
             && let Some(ref worker) = self.source_worker
         {
             worker.fetch_chapter_pages(book.clone(), active_chapter.clone());
@@ -3880,8 +3900,34 @@ impl EinkApp for AidokuEinkApp {
                 chapters,
                 error,
             } => {
-                if !chapters.is_empty() {
-                    let _ = self.store.save_chapters(&book_id, &chapters);
+                let source_id = self
+                    .store
+                    .book(&book_id)
+                    .ok()
+                    .flatten()
+                    .map(|b| b.source_id)
+                    .or_else(|| {
+                        self.detail_book
+                            .as_ref()
+                            .filter(|b| b.id == book_id)
+                            .map(|b| b.source_id.clone())
+                    })
+                    .or_else(|| {
+                        self.reader
+                            .as_ref()
+                            .filter(|s| s.book.id == book_id)
+                            .map(|s| s.book.source_id.clone())
+                    });
+                let sanitized = sanitize_remote_chapters(&book_id, source_id.as_deref(), chapters);
+                if !sanitized.is_empty()
+                    && let Err(err) = self.store.save_chapters(&book_id, &sanitized)
+                {
+                    kindle_diag::diagnostic!(
+                        "aidoku: save_chapters failed book_id={} chapters={} err={}",
+                        book_id,
+                        sanitized.len(),
+                        err
+                    );
                 }
                 if self
                     .detail_book
@@ -3889,8 +3935,24 @@ impl EinkApp for AidokuEinkApp {
                     .is_some_and(|b| b.id == book_id)
                 {
                     self.detail_loading = false;
-                    if !chapters.is_empty() {
-                        self.detail_chapters = chapters;
+                    if !sanitized.is_empty() {
+                        self.detail_chapters = sanitized.clone();
+                    } else if let Some(ref err) = error {
+                        self.toast_message = Some(err.clone());
+                    }
+                    ctx.request_refresh(RefreshIntent::UiNormal);
+                }
+                let placeholder_id = format!("{book_id}::ch-1");
+                let waiting_in_reader = self.screen == Screen::Reader
+                    && self.reader.as_ref().is_some_and(|s| {
+                        s.book.id == book_id
+                            && s.chapters.len() == 1
+                            && s.chapters[0].id == placeholder_id
+                            && s.chapters[0].remote_id == "ch-1"
+                    });
+                if waiting_in_reader {
+                    if !sanitized.is_empty() {
+                        self.open_reader_in(&book_id, None, None, Some(ctx));
                     } else if let Some(err) = error {
                         self.toast_message = Some(err);
                     }
@@ -4222,6 +4284,31 @@ impl EinkApp for AidokuEinkApp {
             ctx.request_refresh(RefreshIntent::UiNormal);
         }
     }
+}
+
+fn sanitize_remote_chapters(
+    book_id: &str,
+    source_id: Option<&str>,
+    chapters: Vec<Chapter>,
+) -> Vec<Chapter> {
+    let mut seen_ids = HashSet::with_capacity(chapters.len());
+    let mut out = Vec::with_capacity(chapters.len());
+    for (idx, mut ch) in chapters.into_iter().enumerate() {
+        if ch.id.is_empty() || ch.remote_id.is_empty() {
+            continue;
+        }
+        ch.book_id = book_id.to_owned();
+        if let Some(src) = source_id {
+            ch.source_id = src.to_owned();
+        }
+        if !ch.number.is_finite() {
+            ch.number = (idx + 1) as f64;
+        }
+        if seen_ids.insert(ch.id.clone()) {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn unix_now_secs() -> i64 {

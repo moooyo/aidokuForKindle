@@ -1664,3 +1664,87 @@ fn live_proxy_cold_turn_avoids_2s_stall_and_offloads_cover_decode() {
     assert!(session.current_image.is_some());
 }
 
+#[test]
+fn book_chapters_loaded_sanitizes_dirty_entries_and_upgrades_reader_placeholder() {
+    use crate::domain::{Book, Chapter};
+
+    let tmp = TempDir::new().unwrap();
+    let backend = HeadlessBackend::new_for_profile(DeviceProfile::Scribe, Rotation::Deg0, false);
+    let geom = backend.geometry();
+    let (fonts, font_info) = load_shared_fonts(tmp.path());
+    let mut cfg = EinkAppConfig::new(tmp.path().to_path_buf(), DeviceProfile::Scribe);
+    cfg.demo = false;
+    cfg.offline = true;
+    cfg.initial_screen = Screen::Library;
+    let mut app = AidokuEinkApp::open(cfg, geom).unwrap();
+    app.set_font_info(font_info);
+    let theme = ThemeMetrics::for_profile(DeviceProfile::Scribe, false);
+    let mut rt = EinkRuntime::new(app, backend, theme).with_fonts(fonts);
+    let book_id = "komga::manga-42".to_owned();
+    let book = Book {
+        id: book_id.clone(),
+        source_id: "komga".into(),
+        remote_id: "manga-42".into(),
+        title: "Unsynced Manga".into(),
+        in_library: true,
+        ..Default::default()
+    };
+    rt.app().store.upsert_book(&book).unwrap();
+
+    let _ = rt
+        .dispatch(Action::OpenReader {
+            book_id: book_id.clone(),
+            chapter_id: None,
+            page: None,
+        })
+        .unwrap();
+    assert_eq!(rt.app().screen, Screen::Reader);
+    assert_eq!(
+        rt.app().reader.as_ref().unwrap().chapters[0].remote_id,
+        "ch-1"
+    );
+
+    let dirty_chapters = vec![
+        Chapter {
+            id: format!("{book_id}::bad"),
+            book_id: book_id.clone(),
+            source_id: "komga".into(),
+            remote_id: String::new(), // empty remote_id must be skipped
+            number: 0.0,
+            title: "Bad".into(),
+            date: String::new(),
+            page_count: 0,
+            downloaded: false,
+            read: false,
+        },
+        Chapter {
+            id: format!("{book_id}::ep-101"),
+            book_id: "wrong-book".into(), // mismatched book_id normalized
+            source_id: "wrong-source".into(), // mismatched source_id normalized
+            remote_id: "ep-101".into(),
+            number: f64::NAN, // non-finite chapter number normalized
+            title: "Real Chapter 1".into(),
+            date: String::new(),
+            page_count: 12,
+            downloaded: false,
+            read: false,
+        },
+    ];
+    let _ = rt
+        .dispatch(Action::BookChaptersLoaded {
+            book_id: book_id.clone(),
+            chapters: dirty_chapters,
+            error: None,
+        })
+        .unwrap();
+
+    let saved = rt.app().store.chapters(&book_id).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].remote_id, "ep-101");
+    assert!(saved[0].number.is_finite());
+    assert_eq!(
+        rt.app().reader.as_ref().unwrap().chapters[0].remote_id,
+        "ep-101"
+    );
+}
+
