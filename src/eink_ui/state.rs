@@ -67,6 +67,8 @@ use super::views;
 
 /// Timer ID for non-blocking cold-page decode polling when a live UI loop is attached.
 pub const READER_COLD_PAGE_POLL_TIMER_ID: u64 = 0xA1D0_0101;
+/// Coalesces bursts of background shelf cover arrivals into a single EPDC repaint.
+pub const COVER_REFRESH_TIMER_ID: u64 = 0xA1D0_0102;
 const LIVE_COLD_PAGE_WAIT: Duration = Duration::from_millis(25);
 const LIVE_SPREAD_COMPANION_WAIT: Duration = Duration::from_millis(10);
 const COLD_PAGE_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -244,6 +246,7 @@ pub enum Action {
     SetShelfJumpGroup(usize),
     LibraryPrevPage,
     LibraryNextPage,
+    FlushCoverRefresh,
 
     // Browse, Sources & Search
     SourcesPrevPage,
@@ -1070,23 +1073,45 @@ impl AidokuEinkApp {
         self.warm_visible_library_covers_impl(true)
     }
 
+    fn is_book_visible_on_current_shelf_page(&self, book_id: &str) -> bool {
+        let page_size = self.library_page_size().max(1);
+        let filtered = self.filtered_library_books();
+        let total_pages = filtered.len().div_ceil(page_size).max(1);
+        let page = self.library_page.min(total_pages - 1);
+        let start = page * page_size;
+        let end = (start + page_size).min(filtered.len());
+        filtered[start..end].iter().any(|b| b.id == book_id)
+    }
+
     fn warm_visible_library_covers_impl(&mut self, decode_missing: bool) -> usize {
         let before = self.images.cover_cache_len();
-        let page_size = self.library_page_size();
-        let start = self.library_page * page_size;
-        let visible_books: Vec<Book> = self
-            .filtered_library_books()
-            .into_iter()
-            .skip(start)
-            .take(page_size)
-            .cloned()
-            .collect();
-        let (tw, th) = if self.device.is_scribe() {
-            (360, 480)
-        } else {
-            (320, 420)
-        };
-        for book in &visible_books {
+        let page_size = self.library_page_size().max(1);
+        let filtered = self.filtered_library_books();
+        let total_pages = filtered.len().div_ceil(page_size).max(1);
+        let page = self.library_page.min(total_pages - 1);
+
+        // Warm current page first, then adjacent pages (`page + 1`, `page - 1`)
+        // so continuous left/right shelf paging hits RAM 100% with zero lag.
+        let mut pages_to_warm = Vec::with_capacity(3);
+        pages_to_warm.push(page);
+        if page + 1 < total_pages {
+            pages_to_warm.push(page + 1);
+        }
+        if page > 0 {
+            pages_to_warm.push(page - 1);
+        }
+        let mut books_to_warm: Vec<Book> = Vec::with_capacity(page_size * pages_to_warm.len());
+        for p in pages_to_warm {
+            let start = p * page_size;
+            let end = (start + page_size).min(filtered.len());
+            for book in &filtered[start..end] {
+                books_to_warm.push((*book).clone());
+            }
+        }
+        // Exact physical size of shelf cover cards (`150 x 200` logical at `scale = 2`
+        // on both KSC and KPW6) so `surface.blit_image` hits the 1:1 row `memcpy` fast path.
+        let (tw, th) = (300, 400);
+        for book in &books_to_warm {
             self.load_cover_for_book_impl(book, tw, th, decode_missing);
         }
         self.images.cover_cache_len().saturating_sub(before)
@@ -1244,7 +1269,7 @@ impl AidokuEinkApp {
             .cloned()
             .collect();
         for b in &to_warm {
-            self.load_cover_for_book(b, 320, 420);
+            self.load_cover_for_book(b, 300, 400);
         }
     }
 
@@ -1259,7 +1284,7 @@ impl AidokuEinkApp {
             .cloned()
             .collect();
         for b in &to_warm {
-            self.load_cover_for_book(b, 320, 420);
+            self.load_cover_for_book(b, 300, 400);
         }
     }
 
@@ -1630,7 +1655,7 @@ impl AidokuEinkApp {
         self.search_results = results;
         let to_warm: Vec<Book> = self.search_results.iter().take(6).cloned().collect();
         for b in &to_warm {
-            self.load_cover_for_book(b, 320, 420);
+            self.load_cover_for_book(b, 300, 400);
         }
     }
 
@@ -2931,6 +2956,7 @@ impl EinkApp for AidokuEinkApp {
                 ctx.request_refresh(RefreshIntent::UiNormal);
             }
             Action::SetLibraryPage(page) => {
+                ctx.cancel_timer(COVER_REFRESH_TIMER_ID);
                 let total = self.filtered_library_books().len();
                 let page_size = self.library_page_size().max(1);
                 let total_pages = total.div_ceil(page_size).max(1);
@@ -2950,6 +2976,7 @@ impl EinkApp for AidokuEinkApp {
             }
             Action::LibraryPrevPage => {
                 if self.library_page > 0 {
+                    ctx.cancel_timer(COVER_REFRESH_TIMER_ID);
                     self.library_page -= 1;
                     self.shelf_jump_open = false;
                     self.warm_visible_library_covers();
@@ -2961,9 +2988,15 @@ impl EinkApp for AidokuEinkApp {
                 let page_size = self.library_page_size().max(1);
                 let total_pages = total.div_ceil(page_size).max(1);
                 if self.library_page + 1 < total_pages {
+                    ctx.cancel_timer(COVER_REFRESH_TIMER_ID);
                     self.library_page += 1;
                     self.shelf_jump_open = false;
                     self.warm_visible_library_covers();
+                    ctx.request_refresh(RefreshIntent::FastUi);
+                }
+            }
+            Action::FlushCoverRefresh => {
+                if self.screen == Screen::Library {
                     ctx.request_refresh(RefreshIntent::FastUi);
                 }
             }
@@ -4151,12 +4184,31 @@ impl EinkApp for AidokuEinkApp {
                     .images
                     .get_or_load_cached_cover_only(&book_id, &path, target_w, target_h)
                     .is_some()
-                    && matches!(
-                        self.screen,
-                        Screen::Library | Screen::Browse | Screen::Search | Screen::Detail { .. }
-                    )
                 {
-                    ctx.request_refresh(RefreshIntent::UiNormal);
+                    match self.screen {
+                        Screen::Library => {
+                            if self.is_book_visible_on_current_shelf_page(&book_id) {
+                                ctx.schedule_timer(
+                                    COVER_REFRESH_TIMER_ID,
+                                    Duration::from_millis(80),
+                                    Action::FlushCoverRefresh,
+                                );
+                            }
+                        }
+                        Screen::Detail { .. } => {
+                            if self
+                                .detail_book
+                                .as_ref()
+                                .is_some_and(|b| b.id == book_id)
+                            {
+                                ctx.request_refresh(RefreshIntent::UiNormal);
+                            }
+                        }
+                        Screen::Browse | Screen::Search => {
+                            ctx.request_refresh(RefreshIntent::UiNormal);
+                        }
+                        _ => {}
+                    }
                 }
             }
             Action::WarmVisibleCovers => {
@@ -4282,6 +4334,21 @@ impl EinkApp for AidokuEinkApp {
             self.sort_popover_open = false;
             self.shelf_filter_overflow_open = false;
             ctx.request_refresh(RefreshIntent::UiNormal);
+        } else if self.screen == Screen::Library
+            && !self.sort_popover_open
+            && !self.shelf_filter_overflow_open
+            && !self.shelf_jump_open
+            && let Gesture::Swipe { direction, .. } = gesture
+        {
+            match direction {
+                kindle_hw::refresh::SwipeDirection::Left => {
+                    ctx.dispatch(Action::LibraryNextPage);
+                }
+                kindle_hw::refresh::SwipeDirection::Right => {
+                    ctx.dispatch(Action::LibraryPrevPage);
+                }
+                _ => {}
+            }
         }
     }
 }

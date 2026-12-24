@@ -34,7 +34,7 @@ use crate::imaging::{
     decode_gray_raw_with_cancel,
 };
 
-const MAX_VIEW_COVER_REFS: usize = 48;
+const MAX_VIEW_COVER_REFS: usize = 128;
 const MAX_CACHED_PAGES: usize = 6;
 
 /// Key uniquely identifying a pre-encoded manga reader page buffer.
