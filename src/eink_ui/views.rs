@@ -9,7 +9,8 @@ use kindle_app_shell::{
     SettingsPageModel, SharedSettingsState, ShelfCardItem, ShelfMoreMenuModel, ShelfPageModel,
     ShellHeader, ShellNavTab, SleepCoverModel, SnippetJumpItem, TransferQueueItem, ValueKind,
     WorkDetailModel, build_shared_settings_groups, clamp_chip_label,
-    detail_chapters_per_page as shell_detail_chapters_per_page, render_confirm_dialog,
+    detail_chapters_per_page as shell_detail_chapters_per_page,
+    detail_episodes_per_page as shell_detail_episodes_per_page, render_confirm_dialog,
     render_cover_grid, render_managed_list, render_search_page, render_setting_rows,
     render_settings_page, render_shelf_page, render_shell_frame, render_sleep_cover,
     render_snippet_list, render_tap_zone_dialog, render_transfer_queue, render_work_detail_page,
@@ -17,13 +18,14 @@ use kindle_app_shell::{
 };
 use kindle_comic_kit::ReadingMode;
 use kindle_eink_ui::{
-    Align, BoxStyle, ChapterRowModel, ChapterTrailing, Edges, HeaderAction, IconId, JumpPageEntry,
+    Align, BoxStyle, Edges, EpisodeCellModel, HeaderAction, HeaderPager, IconId, JumpPageEntry,
     Justify, LayoutStyle, NodeId, PopoverItem, Size, TextStyle, ThemeMetrics, Ui, action_button,
-    empty_state, pager, tab_strip_styled, touch_keyboard,
+    empty_state, tab_strip_styled, touch_keyboard,
 };
 use kindle_hw::gestures::TapZonePreset;
 use kindle_reader_kit::{
-    PageScene, ReaderAction, ReaderRenderExtras, render_reader_view, render_reader_view_mapped,
+    PageScene, ReaderAction, ReaderContentStatus, ReaderRenderExtras, render_reader_view,
+    render_reader_view_mapped,
 };
 
 use crate::domain::Chapter;
@@ -70,7 +72,7 @@ pub(crate) fn search_rows_per_page(t: &ThemeMetrics, ime_open: bool) -> usize {
 }
 
 pub(crate) fn detail_chapters_per_page(t: &ThemeMetrics) -> usize {
-    shell_detail_chapters_per_page(t)
+    shell_detail_episodes_per_page(t)
 }
 
 pub(crate) fn history_rows_per_page(t: &ThemeMetrics) -> usize {
@@ -233,7 +235,7 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                 title: &book.title,
                 subtitle_with_progress: Some(subs_with_prog[i].as_str()),
                 subtitle_plain: (!book.author.is_empty()).then_some(book.author.as_str()),
-                badge: badge_labels[i].as_deref().or(Some(finished_lbl)),
+                badge: badge_labels[i].as_deref(),
                 cover: app.images.get_cached_cover(&book.id),
                 on_tap,
                 on_long_press,
@@ -245,9 +247,11 @@ pub fn view_library(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let manage_actions = if app.sort_popover_open {
         vec![
             PopoverItem::new(tr_ref("unread_only"), Action::ToggleUnreadFilter)
-                .with_selected(app.filter_unread),
+                .with_selected(app.filter_unread)
+                .with_trailing_value(tr_ref(if app.filter_unread { "on" } else { "off" })),
             PopoverItem::new(tr_ref("downloaded_only"), Action::ToggleDownloadedFilter)
-                .with_selected(app.filter_downloaded),
+                .with_selected(app.filter_downloaded)
+                .with_trailing_value(tr_ref(if app.filter_downloaded { "on" } else { "off" })),
             PopoverItem::new(tr_ref("import_local"), Action::ImportLocalDirectory),
             PopoverItem::new(tr_ref("downloads"), Action::Navigate(Screen::Downloads)),
             PopoverItem::new(tr_ref("sleep"), Action::EnterSleepCover),
@@ -334,14 +338,26 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         let start = current_page * page_size;
         let slice = &app.browse_books[start..(start + page_size).min(app.browse_books.len())];
 
+        let mut browse_hdr = ShellHeader::simple(
+            source_name,
+            Some((IconId::Back, Action::BackFromSourceCatalog)),
+            Some((IconId::Search, Action::Navigate(Screen::Search))),
+        );
+        if !slice.is_empty() && total_pages > 1 {
+            browse_hdr = browse_hdr.with_pager(HeaderPager {
+                current_page: current_page + 1,
+                total_pages,
+                jump_open: false,
+                on_prev: (current_page > 0).then_some(Action::BrowsePrevPage),
+                on_open_jump: None,
+                on_next: (current_page + 1 < total_pages).then_some(Action::BrowseNextPage),
+            });
+        }
+
         render_shell_frame(
             ui,
             Some(&app.status_snapshot),
-            Some(ShellHeader::simple(
-                source_name,
-                Some((IconId::Back, Action::BackFromSourceCatalog)),
-                Some((IconId::Search, Action::Navigate(Screen::Search))),
-            )),
+            Some(browse_hdr),
             Some((&nav_tabs, 1)),
             app.toast_message.as_deref(),
             |ui| {
@@ -426,18 +442,6 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                         }
                     },
                 );
-
-                if total_pages > 1 {
-                    pager(
-                        ui,
-                        current_page + 1,
-                        total_pages,
-                        false,
-                        (current_page > 0).then_some(Action::BrowsePrevPage),
-                        None,
-                        (current_page + 1 < total_pages).then_some(Action::BrowseNextPage),
-                    );
-                }
             },
         );
         return;
@@ -450,14 +454,26 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let start = current_page * per_page;
     let source_slice = &app.sources[start..(start + per_page).min(app.sources.len())];
 
+    let mut discover_hdr = ShellHeader::simple(
+        tr_ref("discover"),
+        None,
+        Some((IconId::Search, Action::Navigate(Screen::Search))),
+    );
+    if !source_slice.is_empty() && total_pages > 1 {
+        discover_hdr = discover_hdr.with_pager(HeaderPager {
+            current_page: current_page + 1,
+            total_pages,
+            jump_open: false,
+            on_prev: (current_page > 0).then_some(Action::SourcesPrevPage),
+            on_open_jump: None,
+            on_next: (current_page + 1 < total_pages).then_some(Action::SourcesNextPage),
+        });
+    }
+
     render_shell_frame(
         ui,
         Some(&app.status_snapshot),
-        Some(ShellHeader::simple(
-            tr_ref("discover"),
-            None,
-            Some((IconId::Search, Action::Navigate(Screen::Search))),
-        )),
+        Some(discover_hdr),
         Some((&nav_tabs, 1)),
         app.toast_message.as_deref(),
         |ui| {
@@ -493,17 +509,6 @@ pub fn view_browse(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     }
                 },
             );
-            if total_pages > 1 {
-                pager(
-                    ui,
-                    current_page + 1,
-                    total_pages,
-                    false,
-                    (current_page > 0).then_some(Action::SourcesPrevPage),
-                    None,
-                    (current_page + 1 < total_pages).then_some(Action::SourcesNextPage),
-                );
-            }
         },
     );
 }
@@ -519,14 +524,26 @@ pub fn view_sources(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let start = current_page * per_page;
     let source_slice = &app.sources[start..(start + per_page).min(app.sources.len())];
 
+    let mut src_hdr = ShellHeader::simple(
+        tr_ref("source_management"),
+        None,
+        Some((IconId::Search, Action::Navigate(Screen::Search))),
+    );
+    if total_pages > 1 {
+        src_hdr = src_hdr.with_pager(HeaderPager {
+            current_page: current_page + 1,
+            total_pages,
+            jump_open: false,
+            on_prev: (current_page > 0).then_some(Action::SourcesPrevPage),
+            on_open_jump: None,
+            on_next: (current_page + 1 < total_pages).then_some(Action::SourcesNextPage),
+        });
+    }
+
     render_shell_frame(
         ui,
         Some(&app.status_snapshot),
-        Some(ShellHeader::simple(
-            tr_ref("source_management"),
-            None,
-            Some((IconId::Search, Action::Navigate(Screen::Search))),
-        )),
+        Some(src_hdr),
         Some((&nav_tabs, 2)),
         app.toast_message.as_deref(),
         |ui| {
@@ -633,17 +650,6 @@ pub fn view_sources(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     }
                 },
             );
-            if total_pages > 1 {
-                pager(
-                    ui,
-                    current_page + 1,
-                    total_pages,
-                    false,
-                    (current_page > 0).then_some(Action::SourcesPrevPage),
-                    None,
-                    (current_page + 1 < total_pages).then_some(Action::SourcesNextPage),
-                );
-            }
         },
     );
 }
@@ -735,11 +741,10 @@ pub fn view_search(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     } else if app.search_results.is_empty() {
         SearchBodyState::Empty {
             query: app.search_input.text(),
-            secondary_cta: None,
-            on_clear_query: Action::ClearSearchInput,
         }
     } else {
         SearchBodyState::Results {
+            summary: None,
             items: &items,
             current_page: current_page + 1,
             total_pages,
@@ -811,7 +816,13 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         return;
     };
 
-    let per_page = detail_chapters_per_page(&t).max(1);
+    let is_bookmarks = app.detail_filter == DetailFilter::Bookmarks;
+    let per_page = if is_bookmarks {
+        shell_detail_chapters_per_page(&t)
+    } else {
+        shell_detail_episodes_per_page(&t)
+    }
+    .max(1);
     let total_ch = app.detail_chapters.len();
     let read_ch = app.detail_chapters.iter().filter(|c| c.read).count();
     let pct = if total_ch > 0 {
@@ -820,15 +831,20 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         0
     };
     let pct_str = format!("{pct}%");
+    // Only accept `current_ch_id` if it actually exists in `app.detail_chapters`,
+    // falling back cleanly to the first unread chapter so `pos_label` and
+    // `is_current` highlighting stay 100% in sync (`I4-ComicDetail`).
     let current_ch_id: Option<&str> = app
         .detail_current_chapter_id
         .as_deref()
+        .filter(|cid| app.detail_chapters.iter().any(|c| c.id == *cid))
         .or_else(|| {
             app.reader
                 .as_ref()
                 .filter(|s| s.book.id == book.id)
                 .and_then(|s| s.chapters.get(s.chapter_idx))
                 .map(|c| c.id.as_str())
+                .filter(|cid| app.detail_chapters.iter().any(|c| c.id == *cid))
         })
         .or_else(|| {
             if read_ch > 0 {
@@ -892,7 +908,7 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
             Action::SetDetailFilter(DetailFilter::Unread),
         ),
         (
-            strings.detail.filter_cached.as_str(),
+            strings.detail.filter_downloaded.as_str(),
             Action::SetDetailFilter(DetailFilter::Cached),
         ),
         (
@@ -907,7 +923,6 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         DetailFilter::Bookmarks => 3,
     };
 
-    let is_bookmarks = app.detail_filter == DetailFilter::Bookmarks;
     let mut filtered_chapters: Vec<(usize, &Chapter)> = app
         .detail_chapters
         .iter()
@@ -932,18 +947,22 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let start = current_page * per_page;
     let end = (start + per_page).min(total_items);
 
-    let cached_lbl = strings.detail.status_cached.as_str();
-    let read_lbl = strings.detail.status_read.as_str();
-    let unread_lbl = strings.detail.status_unread.as_str();
-    let ch_indices: Vec<String> = if is_bookmarks {
+    let ep_labels: Vec<String> = if is_bookmarks {
         Vec::new()
     } else {
         filtered_chapters[start..end]
             .iter()
-            .map(|(orig_idx, _)| format!("{}", orig_idx + 1))
+            .map(|(orig_idx, ch)| {
+                let num = if ch.number >= 1.0 {
+                    ch.number.round() as usize
+                } else {
+                    orig_idx + 1
+                };
+                strings.ui.list.episode_num(num)
+            })
             .collect()
     };
-    let ch_rows: Vec<ChapterRowModel<'_, Action>> = if is_bookmarks {
+    let ep_cells: Vec<EpisodeCellModel<'_, Action>> = if is_bookmarks {
         Vec::new()
     } else {
         filtered_chapters[start..end]
@@ -954,21 +973,15 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     .detail_bookmarks
                     .iter()
                     .any(|bm| bm.chapter_id == ch.id);
-                ChapterRowModel {
-                    index_label: ch_indices[i].as_str(),
-                    title: &ch.title,
-                    sub_line: t
-                        .scribe
-                        .then_some(if ch.read { read_lbl } else { unread_lbl }),
+                EpisodeCellModel {
+                    label: ep_labels[i].as_str(),
                     is_current: current_ch_id == Some(ch.id.as_str()),
                     is_read: ch.read,
+                    is_locked: false,
                     has_bookmark: has_bm,
-                    trailing: if ch.downloaded {
-                        ChapterTrailing::Text(cached_lbl)
-                    } else {
-                        ChapterTrailing::None
-                    },
-                    batch_selected: None,
+                    is_downloaded: ch.downloaded,
+                    download_progress: None,
+                    batch_selected: false,
                     enabled: true,
                     on_tap: Some(Action::OpenReader {
                         book_id: book.id.clone(),
@@ -1009,16 +1022,18 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
             .map(|(i, bm)| DetailBookmarkItem {
                 excerpt: bm_rows_data[i].0,
                 location_meta: bm_rows_data[i].1.as_str(),
-                on_jump: Action::OpenReader {
+                deleted: false,
+                on_jump: Some(Action::OpenReader {
                     book_id: book.id.clone(),
                     chapter_id: Some(bm.chapter_id.clone()),
                     page: Some(bm.page as usize),
-                },
-                on_delete: Action::DeleteDetailBookmark {
+                }),
+                on_delete: Some(Action::DeleteDetailBookmark {
                     book_id: bm.book_id.clone(),
                     chapter_id: bm.chapter_id.clone(),
                     page: bm.page,
-                },
+                }),
+                on_restore: None,
             })
             .collect()
     } else {
@@ -1028,7 +1043,7 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let catalog = if is_bookmarks {
         DetailCatalogContent::Bookmarks(&bm_rows)
     } else {
-        DetailCatalogContent::Chapters(&ch_rows)
+        DetailCatalogContent::Episodes(&ep_cells)
     };
 
     let jump_lbls = if app.detail_jump_open {
@@ -1067,6 +1082,7 @@ pub fn view_detail(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         },
         position_label: pos_label.as_deref(),
         position_pct: Some(pct_str.as_str()),
+        position_progress: Some(pct as u8),
         primary_label,
         on_primary: Action::OpenReader {
             book_id: book.id.clone(),
@@ -1116,6 +1132,8 @@ pub fn render_unified_comic_reader(
         author: (!session.book.author.is_empty()).then_some(session.book.author.as_str()),
         discovered_fonts: &[],
         toast_msg: app.toast_message.as_deref(),
+        content_status: ReaderContentStatus::Ready,
+        search_highlight: None,
     };
     Some(render_reader_view(
         ui,
@@ -1165,6 +1183,8 @@ pub fn view_reader(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         author: (!session.book.author.is_empty()).then_some(session.book.author.as_str()),
         discovered_fonts: &[],
         toast_msg: app.toast_message.as_deref(),
+        content_status: ReaderContentStatus::Ready,
+        search_highlight: None,
     };
     render_reader_view_mapped(
         ui,
@@ -1204,6 +1224,14 @@ pub fn view_history(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
         Some(ShellHeader {
             title: tr_ref("reading_history"),
             left: None,
+            pager: (!slice.is_empty() && total_pages > 1).then(|| HeaderPager {
+                current_page: current_page + 1,
+                total_pages,
+                jump_open: false,
+                on_prev: (current_page > 0).then_some(Action::HistoryPrevPage),
+                on_open_jump: None,
+                on_next: (current_page + 1 < total_pages).then_some(Action::HistoryNextPage),
+            }),
             right,
         }),
         Some((&nav_tabs, 3)),
@@ -1263,22 +1291,11 @@ pub fn view_history(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     }
                 },
             );
-            if total_pages > 1 {
-                pager(
-                    ui,
-                    current_page + 1,
-                    total_pages,
-                    false,
-                    (current_page > 0).then_some(Action::HistoryPrevPage),
-                    None,
-                    (current_page + 1 < total_pages).then_some(Action::HistoryNextPage),
-                );
-            }
         },
     );
 }
 
-/// 8. Downloads queue screen (`render_transfer_queue` + B1 status bar + borderless pager).
+/// 8. Downloads queue screen (`render_transfer_queue` + B1 status bar + head-row pager).
 pub fn view_downloads(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let t = *ui.theme();
     let per_page = downloads_rows_per_page(&t).max(1);
@@ -1287,14 +1304,26 @@ pub fn view_downloads(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
     let start = current_page * per_page;
     let slice = &app.downloads[start..(start + per_page).min(app.downloads.len())];
 
+    let mut dl_hdr = ShellHeader::simple(
+        tr_ref("downloads"),
+        Some((IconId::Back, Action::NavigateBack)),
+        None,
+    );
+    if !slice.is_empty() && total_pages > 1 {
+        dl_hdr = dl_hdr.with_pager(HeaderPager {
+            current_page: current_page + 1,
+            total_pages,
+            jump_open: false,
+            on_prev: (current_page > 0).then_some(Action::DownloadsPrevPage),
+            on_open_jump: None,
+            on_next: (current_page + 1 < total_pages).then_some(Action::DownloadsNextPage),
+        });
+    }
+
     render_shell_frame(
         ui,
         Some(&app.status_snapshot),
-        Some(ShellHeader::simple(
-            tr_ref("downloads"),
-            Some((IconId::Back, Action::NavigateBack)),
-            None,
-        )),
+        Some(dl_hdr),
         None,
         app.toast_message.as_deref(),
         |ui| {
@@ -1357,17 +1386,6 @@ pub fn view_downloads(app: &AidokuEinkApp, ui: &mut Ui<'_, Action>) {
                     render_transfer_queue(ui, &items);
                 }
             });
-            if total_pages > 1 {
-                pager(
-                    ui,
-                    current_page + 1,
-                    total_pages,
-                    false,
-                    (current_page > 0).then_some(Action::DownloadsPrevPage),
-                    None,
-                    (current_page + 1 < total_pages).then_some(Action::DownloadsNextPage),
-                );
-            }
         },
     );
 }

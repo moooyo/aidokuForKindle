@@ -522,7 +522,11 @@ fn seed_primary_chapters(store: &Store, book: &Book, artwork: &Path) -> Result<(
             } else {
                 titles[(86 - number) as usize % titles.len()].clone()
             };
-            make_chapter(book, number, title, 40, number <= 33)
+            let mut ch = make_chapter(book, number, title, 40, number <= 33);
+            if (27..=35).contains(&number) {
+                ch.downloaded = true;
+            }
+            ch
         })
         .collect();
     store.save_chapters(&book.id, &chapters)?;
@@ -594,7 +598,11 @@ pub fn seed_for_startup(store: &Store, data_dir: &Path) -> Result<()> {
                         } else {
                             titles[(86 - number) as usize % titles.len()].clone()
                         };
-                        make_chapter(book, number, title, 40, number <= 33)
+                        let mut ch = make_chapter(book, number, title, 40, number <= 33);
+                        if (27..=35).contains(&number) {
+                            ch.downloaded = true;
+                        }
+                        ch
                     })
                     .collect();
                 store.save_chapters(&book.id, &chapters)?;

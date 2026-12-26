@@ -1334,6 +1334,7 @@ impl AidokuEinkApp {
                     byte_offset: 0,
                     label: ch.title.clone(),
                     location_meta,
+                    deleted: false,
                 })
             })
             .collect();
@@ -1359,6 +1360,7 @@ impl AidokuEinkApp {
         ReaderAppConfig {
             search: false,
             script: false,
+            source_label: None,
             tabs: vec![
                 ReaderAppTab {
                     id: "download".to_owned(),
@@ -1673,7 +1675,11 @@ impl AidokuEinkApp {
             .or_else(|| self.search_results.iter().find(|b| b.id == book_id).cloned());
         if let Some(book) = book {
             let _ = self.store.upsert_book(&book);
-            let chapters = self.store.chapters(&book.id).unwrap_or_default();
+            let mut chapters = self.store.chapters(&book.id).unwrap_or_default();
+            // `Store::chapters` queries `ORDER BY number DESC`; sort ascending
+            // so `detail_sort_asc = true` ("正序") genuinely orders `1..=N` and
+            // `initial_ch_page` lands on the page containing `current_ch_id`.
+            chapters.sort_by(|a, b| a.number.total_cmp(&b.number).then_with(|| a.id.cmp(&b.id)));
             let bookmarks = self.store.bookmarks(&book.id).unwrap_or_default();
             let current_ch_id = self
                 .store
@@ -1701,15 +1707,28 @@ impl AidokuEinkApp {
             }
             self.ime.close();
             self.search_input.set_focused(false);
-            let per_page = if self.device.is_scribe() { 13 } else { 7 };
-            let initial_ch_page = current_ch_id
+            let resolved_current_id = current_ch_id
+                .filter(|cid| chapters.iter().any(|c| c.id == *cid))
+                .or_else(|| {
+                    if chapters.iter().any(|c| c.read) {
+                        chapters
+                            .iter()
+                            .find(|c| !c.read)
+                            .or_else(|| chapters.last())
+                            .map(|c| c.id.clone())
+                    } else {
+                        None
+                    }
+                });
+            let per_page = if self.device.is_scribe() { 48 } else { 24 };
+            let initial_ch_page = resolved_current_id
                 .as_deref()
                 .and_then(|cid| chapters.iter().position(|c| c.id == cid))
                 .map_or(0, |pos| pos / per_page);
             self.detail_book = Some(book);
             self.detail_chapters = chapters;
             self.detail_bookmarks = bookmarks;
-            self.detail_current_chapter_id = current_ch_id;
+            self.detail_current_chapter_id = resolved_current_id;
             self.detail_filter = DetailFilter::All;
             self.detail_sort_asc = true;
             self.detail_synopsis_open = false;
@@ -2346,36 +2365,6 @@ impl AidokuEinkApp {
                 ctx.dispatch(Action::ToggleBookmark);
                 return;
             }
-            ReaderAction::RemoveBookmark(idx) => {
-                let mut removed_book_id: Option<String> = None;
-                if let Some(ref mut session) = self.reader
-                    && let Some(entry) = session.unified.bookmarks().get(idx).cloned()
-                    && let Some(ch) = session.chapters.get(entry.chapter_index)
-                {
-                    let bm = Bookmark {
-                        book_id: session.book.id.clone(),
-                        chapter_id: ch.id.clone(),
-                        page: entry.page_index as u32,
-                        created_at: 0,
-                    };
-                    let _ = self.store.toggle_bookmark(&bm);
-                    if entry.chapter_index == session.chapter_idx {
-                        session.bookmarked_pages.remove(&bm.page);
-                        session.bookmarked =
-                            session.bookmarked_pages.contains(&(session.page_idx as u32));
-                    }
-                    removed_book_id = Some(session.book.id.clone());
-                }
-                if let Some(book_id) = removed_book_id
-                    && self.detail_book.as_ref().is_some_and(|b| b.id == book_id)
-                {
-                    self.detail_bookmarks = self.store.bookmarks(&book_id).unwrap_or_default();
-                }
-                self.sync_unified_bookmarks();
-                self.toast_message = Some(tr("bookmark_removed"));
-                ctx.request_refresh(RefreshIntent::UiNormal);
-                return;
-            }
             ReaderAction::PrevPage => {
                 ctx.dispatch(Action::ReaderPrevPage { swipe: None });
                 return;
@@ -2399,6 +2388,35 @@ impl AidokuEinkApp {
         }) else {
             return;
         };
+
+        // Persist any C8 soft-deleted bookmarks finalized when leaving Bookmarks / closing drawer.
+        if !res.committed_deleted_bookmarks.is_empty() {
+            let mut affected_book_id: Option<String> = None;
+            if let Some(ref mut session) = self.reader {
+                for entry in &res.committed_deleted_bookmarks {
+                    if let Some(ch) = session.chapters.get(entry.chapter_index) {
+                        let bm = Bookmark {
+                            book_id: session.book.id.clone(),
+                            chapter_id: ch.id.clone(),
+                            page: entry.page_index as u32,
+                            created_at: 0,
+                        };
+                        let _ = self.store.toggle_bookmark(&bm);
+                        if entry.chapter_index == session.chapter_idx {
+                            session.bookmarked_pages.remove(&bm.page);
+                            session.bookmarked =
+                                session.bookmarked_pages.contains(&(session.page_idx as u32));
+                        }
+                        affected_book_id = Some(session.book.id.clone());
+                    }
+                }
+            }
+            if let Some(book_id) = affected_book_id
+                && self.detail_book.as_ref().is_some_and(|b| b.id == book_id)
+            {
+                self.detail_bookmarks = self.store.bookmarks(&book_id).unwrap_or_default();
+            }
+        }
 
         // Keep legacy `reader_chrome_visible` / `reader_panel` fields synchronized.
         if let Some(ref session) = self.reader {
